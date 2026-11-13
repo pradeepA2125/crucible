@@ -335,7 +335,9 @@ class ChatThreadStore:
         ).fetchall()
         return ([dict(row) for row in threads], [dict(row) for row in agents], [dict(row) for row in teams])
 
-    def list_threads(self, workspace_path: str) -> list[ChatThread]:
+    def list_threads(self, workspace_path: str, *, light: bool = False) -> list[ChatThread]:
+        """`light` leaves out what only a running turn needs (model history, retrieval seed,
+        todos, active skill, memory state): a status list reads every chat of a project."""
         rows = self._conn.execute(
             "SELECT * FROM chat_threads WHERE workspace_path = ? ORDER BY created_at DESC",
             (workspace_path,),
@@ -348,16 +350,16 @@ class ChatThreadStore:
                 recap=row["recap"] or "",
                 last_activity_at=(datetime.fromisoformat(row["last_activity_at"])
                                   if row["last_activity_at"] else None),
-                memory_state=json.loads(row["memory_state_json"] or "{}"),
+                memory_state={} if light else json.loads(row["memory_state_json"] or "{}"),
                 created_at=datetime.fromisoformat(row["created_at"]),
                 messages=[ChatMessage.model_validate(m) for m in json.loads(row["messages_json"])],
                 touched_files=json.loads(row["touched_files_json"]),
                 active_task_id=row["active_task_id"],
                 pending_controller_gates=self._gates_from_row(row),
-                controller_conversation_history=self._history_from_row(row),
-                controller_retrieval_seed=self._seed_from_row(row),
-                controller_todos=self._todos_from_row(row),
-                controller_active_skill=self._active_skill_from_row(row),
+                controller_conversation_history=None if light else self._history_from_row(row),
+                controller_retrieval_seed=None if light else self._seed_from_row(row),
+                controller_todos=None if light else self._todos_from_row(row),
+                controller_active_skill=None if light else self._active_skill_from_row(row),
                 last_turn=self._last_turn_from_row(row),
             )
             for row in rows

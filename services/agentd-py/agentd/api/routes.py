@@ -1615,7 +1615,11 @@ def build_router(
         async def list_chat_threads(workspace: str) -> dict:
             from agentd.chat.live_state import thread_status_chip
 
+            from agentd.chat_history.status import activity_line
+
             threads = _chat_agent._store.list_threads(workspace)
+            # Only the reactive controller tracks a running turn's progress.
+            conversation = getattr(_chat_agent, "_conversation", None)
             summaries: list[dict] = []
             for t in threads:
                 status: str | None = None
@@ -1639,6 +1643,10 @@ def build_router(
                 summary["updated_at"] = last_ts
                 summary["status"] = thread_status_chip(status)
                 summary["agents_running"] = _chat_agent._store.count_live_agents(t.thread_id)
+                snapshot = (conversation.active_snapshot(t.thread_id)
+                            if conversation is not None else None)
+                summary["turn_started_at"] = snapshot.get("started_at") if snapshot else None
+                summary["doing"] = activity_line(snapshot)
                 summaries.append(summary)
             return {"threads": summaries}
 

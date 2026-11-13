@@ -16,6 +16,7 @@ from agentd.chat_history.reader import (
     list_chats,
     read_page,
     search_chats,
+    state_label,
     summarize_chat,
 )
 from agentd.tools.registry import ToolDefinition, ToolOutput
@@ -159,7 +160,7 @@ class ChatHistoryToolSource:
             return "No other chats in this project." if not offset else "No more chats."
         rows = []
         for item in listings:
-            state = item.state + (f" ({', '.join(item.gate_kinds)})" if item.gate_kinds else "")
+            state = state_label(item.state, item.gate_kinds, item.last_outcome)
             rows.append(f"{item.thread_id} | {item.title} | {state} | "
                         f"{item.message_count} messages | {_stamp(item.updated_at)}")
 
@@ -187,10 +188,12 @@ class ChatHistoryToolSource:
 
     def _summary(self, args: dict[str, object]) -> str:
         thread = self._other_chat(args)
-        state, _ = chat_state(thread, self._active_turns())
+        state, gate_kinds = chat_state(thread, self._active_turns())
+        label = state_label(state, gate_kinds,
+                            thread.last_turn.outcome if thread.last_turn else None)
         body = summarize_chat(thread, anchor_md=self._anchor(thread.thread_id),
                               progress=self._progress(thread.thread_id))
-        return f"{thread.title} ({state})\n{body}"
+        return f"{thread.title} ({label})\n{body}"
 
     def _read(self, args: dict[str, object]) -> str:
         thread = self._other_chat(args)

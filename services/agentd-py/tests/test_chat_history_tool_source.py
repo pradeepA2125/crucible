@@ -203,3 +203,22 @@ def test_search_results_are_cut_at_whole_hits(tmp_path: Path) -> None:
     lines = out.splitlines()
     assert lines[-1] == "More matches not shown; narrow the search."
     assert all(line.startswith("chat-") and line.endswith("…") for line in lines[:-1])
+
+
+def test_idle_chat_shows_how_its_last_turn_ended(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from agentd.chat.models import LastTurn
+
+    store = _store(tmp_path)
+    t = store.create_thread("/ws", "Deploy")
+    _say(store, t.thread_id, "user", "ship it")
+    now = datetime.now(UTC)
+    store.set_last_turn(t.thread_id, LastTurn(outcome="failed", started_at=now, ended_at=now))
+    src = _source(store)
+    assert f"{t.thread_id} | Deploy | idle, last turn failed | 1 messages | " in _run(
+        src, "list_chats").output
+    summary = _run(src, "chat_summary", chat_id=t.thread_id).output
+    assert summary.splitlines()[0] == "Deploy (idle, last turn failed)"
+    working = _source(store, active={t.thread_id})
+    assert "| Deploy | working | " in _run(working, "list_chats").output

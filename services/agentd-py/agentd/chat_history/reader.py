@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from agentd.chat.models import ChatMessage, ChatThread
+from agentd.chat.models import ChatMessage, ChatThread, TurnOutcome
 from agentd.chat.storage import ChatThreadStore
 
 MESSAGE_CLIP = 600
@@ -31,6 +31,7 @@ class ChatListing:
     message_count: int
     state: ChatState
     gate_kinds: tuple[str, ...]
+    last_outcome: TurnOutcome | None = None
 
 
 @dataclass(frozen=True)
@@ -88,20 +89,32 @@ def chat_state(thread: ChatThread,
     return "idle", ()
 
 
+def state_label(state: ChatState, gate_kinds: tuple[str, ...],
+                last_outcome: TurnOutcome | None) -> str:
+    """How a chat's state reads in a result row: the cards it waits on, or for an idle
+    chat how its last turn ended."""
+    if gate_kinds:
+        return f"{state} ({', '.join(gate_kinds)})"
+    if state == "idle" and last_outcome is not None:
+        return f"idle, last turn {last_outcome.replace('_', ' ')}"
+    return state
+
+
 def list_chats(store: ChatThreadStore, workspace: str, *, exclude_thread_id: str,
                active_turns: Collection[str], limit: int = LIST_DEFAULT,
                offset: int = 0) -> tuple[list[ChatListing], int]:
     """Newest activity first, without the caller's own chat, starting `offset` chats in.
     The second value is how many chats remain after the ones returned."""
     listings: list[ChatListing] = []
-    for thread in store.list_threads(workspace):
+    for thread in store.list_threads(workspace, light=True):
         if thread.thread_id == exclude_thread_id:
             continue
         state, gate_kinds = chat_state(thread, active_turns)
         listings.append(ChatListing(
             thread_id=thread.thread_id, title=thread.title,
             updated_at=thread.messages[-1].timestamp if thread.messages else thread.created_at,
-            message_count=len(readable_messages(thread)), state=state, gate_kinds=gate_kinds))
+            message_count=len(readable_messages(thread)), state=state, gate_kinds=gate_kinds,
+            last_outcome=thread.last_turn.outcome if thread.last_turn else None))
     listings.sort(key=lambda item: item.updated_at, reverse=True)
     start = max(0, offset)
     kept = listings[start:start + max(1, min(limit, LIST_MAX))]
@@ -169,7 +182,7 @@ def search_chats(store: ChatThreadStore, workspace: str, query: str, *,
     if not terms:
         raise ValueError("query is empty")
     hits: list[SearchHit] = []
-    for thread in store.list_threads(workspace):
+    for thread in store.list_threads(workspace, light=True):
         if thread.thread_id == exclude_thread_id:
             continue
         matched = [(index, message) for index, message in readable_messages(thread)

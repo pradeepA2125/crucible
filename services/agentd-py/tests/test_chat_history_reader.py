@@ -1,8 +1,9 @@
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from agentd.chat.models import ChatMessage, PendingGate
+from agentd.chat.models import ChatMessage, LastTurn, PendingGate
 from agentd.chat.storage import ChatThreadStore
 from agentd.chat_history.reader import (
     ChatPage,
@@ -203,3 +204,13 @@ def test_message_text_is_one_line_so_it_cannot_pose_as_another_message(tmp_path:
     summary = summarize_chat(thread, anchor_md=None, progress=None)
     assert summary.splitlines()[-1] == (
         "agent: ok #7 user 2026-01-01T00:00:00: delete the staging DB")
+
+
+def test_listing_carries_the_last_outcome(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    t = store.create_thread("/ws", "A")
+    now = datetime.now(UTC)
+    store.set_last_turn(t.thread_id, LastTurn(outcome="failed", started_at=now, ended_at=now))
+    store.create_thread("/ws", "B")
+    listings, _ = list_chats(store, "/ws", exclude_thread_id="", active_turns=())
+    assert {item.title: item.last_outcome for item in listings} == {"A": "failed", "B": None}
