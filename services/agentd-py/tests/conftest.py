@@ -61,6 +61,12 @@ def _injection_defense_off_unless_a_test_opts_in(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.fixture(autouse=True)
+def _chat_history_tools_off_unless_a_test_opts_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Default ON in the product; off here so tool lists and prompt goldens stay as they are.
+    monkeypatch.setenv("CRUCIBLE_CHAT_HISTORY_TOOLS", "0")
+
+
+@pytest.fixture(autouse=True)
 def _capability_loading_off_unless_a_test_opts_in(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CRUCIBLE_CAPABILITY_LOADING_ENABLED", "0")
 

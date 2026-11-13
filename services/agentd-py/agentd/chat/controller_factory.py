@@ -65,6 +65,13 @@ def is_subagents_enabled() -> bool:
     return os.getenv("CRUCIBLE_SUBAGENTS_ENABLED", "1").strip().lower() in _TRUTHY
 
 
+def is_chat_history_tools_enabled() -> bool:
+    """Whether the main chat agent can list, search and read the other chats in its project
+    (god mode spec, "The chat tools"). Default ON. Kill-switch:
+    CRUCIBLE_CHAT_HISTORY_TOOLS=0 (or false/no/off). Controller-only."""
+    return os.getenv("CRUCIBLE_CHAT_HISTORY_TOOLS", "1").strip().lower() in _TRUTHY
+
+
 def is_teams_enabled() -> bool:
     """Agent teams (spec v2 §7–§9). Default ON since Phase 6 (after the live smoke).
     Kill-switch: CRUCIBLE_TEAMS_ENABLED=0 (or false/no/off). Requires sub-agents: inert

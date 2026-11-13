@@ -39,6 +39,7 @@ from agentd.chat.approval import (
 )
 from agentd.chat.controller_factory import (
     is_capability_loading_enabled,
+    is_chat_history_tools_enabled,
     is_project_instructions_enabled,
     is_skills_enabled,
     is_subagents_enabled,
@@ -952,6 +953,15 @@ class ChatController:
                 enabled=is_web_fetch_enabled))
         if todo_ledger is not None:
             sources.append(TodoToolSource(todo_ledger, on_mutate=todo_persist_cb))
+        if is_chat_history_tools_enabled() and thread_id:
+            from agentd.chat_history.tool_source import ChatHistoryToolSource
+
+            # Main agent only: sub-agents and team members build their own sources.
+            sources.append(ChatHistoryToolSource(
+                self._store, self._workspace_path, thread_id,
+                active_turns=lambda: self._active_turns.keys(),
+                anchor=self._memory_harness.anchor_markdown,
+                progress=self._conversation.active_snapshot))
         # run_id = thread_id tags explicit remembers so a rewind can retire them.
         mts = self._memory_harness.memory_tool_source(  # None unless enabled
             thread_id, taint=taint)
