@@ -50,6 +50,17 @@ class ChatMessage(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+TurnOutcome = Literal["completed", "failed", "stopped", "provider_stopped"]
+
+
+class LastTurn(BaseModel):
+    """How a chat's most recent turn ended (god mode spec, "New backend data"). A turn that
+    ends by raising a clarify or mode card records nothing: the card is the chat's state."""
+    outcome: TurnOutcome
+    started_at: datetime
+    ended_at: datetime
+
+
 # metadata["voice"] on a message saved only for the user to read. A spoken request that
 # started work carries `True` instead: it is an ordinary user message (the task's goal).
 VOICE_MESSAGE_KINDS = ("exchange", "narration")
@@ -273,6 +284,7 @@ class ChatThread(BaseModel):
     # drop it right when the next turn needs it most. The natural eviction is a
     # DIFFERENT skill being read (e.g. brainstorming handing off to writing-plans).
     controller_active_skill: dict[str, Any] | None = None
+    last_turn: LastTurn | None = None
 
 
 class ChatEvent(BaseModel):

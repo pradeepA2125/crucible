@@ -14,6 +14,7 @@ from agentd.chat.models import (
     ChatMessage,
     ChatThread,
     Checkpoint,
+    LastTurn,
     NoticeRecord,
     PendingGate,
     is_voice_message,
@@ -108,6 +109,8 @@ class ChatThreadStore:
         if "controller_active_skill_json" not in existing:
             self._conn.execute(
                 "ALTER TABLE chat_threads ADD COLUMN controller_active_skill_json TEXT")
+        if "last_turn_json" not in existing:
+            self._conn.execute("ALTER TABLE chat_threads ADD COLUMN last_turn_json TEXT")
         # Rewind checkpoints: one row per turn, holding the thread state from just
         # before it started. File bytes live on disk under .crucible/state/rewind/.
         self._conn.execute("""
@@ -355,6 +358,7 @@ class ChatThreadStore:
                 controller_retrieval_seed=self._seed_from_row(row),
                 controller_todos=self._todos_from_row(row),
                 controller_active_skill=self._active_skill_from_row(row),
+                last_turn=self._last_turn_from_row(row),
             )
             for row in rows
         ]
@@ -382,7 +386,24 @@ class ChatThreadStore:
             controller_retrieval_seed=self._seed_from_row(row),
             controller_todos=self._todos_from_row(row),
             controller_active_skill=self._active_skill_from_row(row),
+            last_turn=self._last_turn_from_row(row),
         )
+
+    @staticmethod
+    def _last_turn_from_row(row: sqlite3.Row) -> LastTurn | None:
+        raw = row["last_turn_json"]
+        if not raw:
+            return None
+        try:
+            return LastTurn.model_validate_json(raw)
+        except ValueError:
+            return None  # a damaged record is no record; the chat still lists
+
+    def set_last_turn(self, thread_id: str, last_turn: LastTurn) -> None:
+        self._conn.execute(
+            "UPDATE chat_threads SET last_turn_json = ? WHERE thread_id = ?",
+            (last_turn.model_dump_json(), thread_id))
+        self._conn.commit()
 
     def set_controller_seed(self, thread_id: str, seed: dict | None) -> None:
         """Pin the thread's retrieval seed (frozen cache-prefix head). Written once on

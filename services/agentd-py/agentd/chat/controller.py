@@ -70,8 +70,10 @@ from agentd.chat.models import (
     GateAmbiguousError,
     GateNotFoundError,
     GateTeam,
+    LastTurn,
     NoticeRecord,
     PendingGate,
+    TurnOutcome,
     is_voice_message,
 )
 from agentd.chat.protected_paths import (
@@ -894,6 +896,8 @@ class ChatController:
             raise  # stop_turn / shutdown — re-raise so the task is marked cancelled
         except Exception:
             logger.exception("[controller] turn failed (thread=%s)", thread_id)
+            # The loop records its own endings; this is a turn that died outside it.
+            self._record_last_turn(thread_id, "failed", datetime.now(UTC))
             if channel_id is not None:
                 self._broadcaster.broadcast(
                     channel_id, {"type": "chat_done", "payload": {}})
@@ -1291,16 +1295,40 @@ class ChatController:
                 request_id=request_id,
                 trace_id=traced.ids[0] if traced is not None else None,
                 span_id=traced.ids[1] if traced is not None else None)
-            outcome = await self._run_loop_body(
-                thread_id, channel_id, goal, seed_history=seed_history,
-                step_review=step_review, phase=phase, turn_id=turn_id,
-                edit_is_resume=edit_is_resume, forced_skills=forced_skills,
-                notice_turn=notice_turn, image_attachments=image_attachments,
-                turn_info=info)
+            started = datetime.fromisoformat(info.started_at)
+            try:
+                outcome = await self._run_loop_body(
+                    thread_id, channel_id, goal, seed_history=seed_history,
+                    step_review=step_review, phase=phase, turn_id=turn_id,
+                    edit_is_resume=edit_is_resume, forced_skills=forced_skills,
+                    notice_turn=notice_turn, image_attachments=image_attachments,
+                    turn_info=info)
+            except asyncio.CancelledError:
+                # Sync write before the re-raise, so the stop is on record.
+                self._record_last_turn(thread_id, "stopped", started)
+                raise
+            if outcome.system_notice:
+                self._record_last_turn(
+                    thread_id,
+                    "provider_stopped" if thread_id in self._provider_access else "failed",
+                    started)
+            elif outcome.kind in ("answer", "submit_changes"):
+                self._record_last_turn(thread_id, "completed", started)
             if traced is not None:
                 traced.set_outcome(outcome.kind, outcome.text or "",
                                    failed=outcome.system_notice)
             return outcome
+
+    def _record_last_turn(self, thread_id: str, outcome: TurnOutcome,
+                          started_at: datetime) -> None:
+        """How this chat's latest turn ended, for other chats and the driver to report.
+        Best-effort: a status record never fails the turn it describes."""
+        try:
+            self._store.set_last_turn(thread_id, LastTurn(
+                outcome=outcome, started_at=started_at, ended_at=datetime.now(UTC)))
+        except Exception:
+            logger.warning("[controller] could not record the last turn (thread=%s)",
+                           thread_id, exc_info=True)
 
     async def _run_loop_body(
         self, thread_id: str, channel_id: str, goal: str, *,
