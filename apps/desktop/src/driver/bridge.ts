@@ -57,6 +57,21 @@ type Operation = (args: Args) => Promise<Record<string, unknown>>;
 type ChatRow = Record<string, unknown> & { updated_at: string };
 
 const INCOMPLETE = "That request was not complete.";
+/** What the user must have said themself before a stop that follows a read of chat content
+ * is carried out. Nothing downstream checks a stop, so text the driver read must not be able
+ * to cause one (plan 3 review). A plain word match: it assumes English. */
+const STOP_WORD = /\b(stop|cancel|halt|abort|kill|pause)\b/i;
+
+/** What a routed request carries (plan 3's host contract), validated. */
+interface Routed { utterance: string; reading: string; marked: boolean }
+function routed(args: Args): Routed {
+  const { utterance, reading, marked } = args;
+  if (typeof utterance !== "string" || !utterance.trim() || typeof reading !== "string" || !reading.trim() || typeof marked !== "boolean")
+    throw new Refusal(INCOMPLETE);
+  return { utterance, reading, marked };
+}
+function detailOf(reply: BackendReply): Record<string, unknown> { return record(record(reply.body).detail); }
+
 const LIST_DEFAULT = 20, LIST_MAX = 50, SEARCH_DEFAULT = 8, SEARCH_MAX = 20;
 
 function wholeNumber(value: unknown): number | undefined {
@@ -86,6 +101,10 @@ export class DriverBridge {
       search_chats: args => this.searchChats(args),
       chat_summary: args => this.oneChat(args, "summary"),
       read_chat: args => this.oneChat(args, "page", { before: wholeNumber(args.before), limit: wholeNumber(args.limit) }),
+      start_chat: args => this.startChat(args),
+      send_to_chat: args => this.sendToChat(args),
+      stop_chat: args => this.stopChat(args),
+      open_chat: args => this.openChat(args),
     };
   }
 
@@ -213,6 +232,88 @@ export class DriverBridge {
     if (reply.status === 404) throw new Refusal("That chat no longer exists.");
     if (reply.status !== 200) throw new Refusal(`${project.name} did not answer.`);
     return record(reply.body);
+  }
+
+  /** A project named in a request, checked for driving and started if it was paused. */
+  private async drivable(args: Args): Promise<DriverProject> {
+    const project = this.project(args);
+    const admission = await this.admission(project);
+    if (!admission.drive) throw new Refusal(admission.reason);
+    await this.awake(project);
+    return project;
+  }
+
+  /** Pass the user's request to a chat. The bridge never repeats a send whose outcome it
+   * cannot confirm: a second copy of a request is worse than being told to check. */
+  private async deliver(project: DriverProject, chat: string, sent: Routed): Promise<"started" | "correction"> {
+    const unclear = new Refusal(`I couldn't confirm that ${project.name} got it. It may have been delivered: check the chat before sending again.`);
+    const driver = { reading: sent.reading, marked: sent.marked };
+    const expected_process_id = await project.processId();
+    const base = `/v1/chat/threads/${encodeURIComponent(chat)}`;
+    const send = async (): Promise<BackendReply> => {
+      try { return await project.request("POST", `${base}/message`, { detach: true, body: { content: sent.utterance, driver, expected_process_id } }); }
+      catch (error) { this.ports.log(`[god mode] send to ${project.name} unconfirmed: ${String(error)}\n`); throw unclear; }
+    };
+    let reply = await send();
+    // The chat is working: the request becomes a correction to exactly the turn that is
+    // running. If that turn ended meanwhile, the chat is idle again and one more send
+    // starts a turn; a second conflict is left to the user.
+    for (let attempt = 0; reply.status === 409 && detailOf(reply).code === "turn_active"; attempt++) {
+      if (attempt === 1) throw new Refusal(`${project.name} is busy; try again in a moment.`);
+      let correction: BackendReply;
+      try {
+        correction = await project.request("POST", `${base}/conversation`, { body: {
+          message_id: crypto.randomUUID(), text: sent.utterance, intent: "steer",
+          expected_turn_id: detailOf(reply).active_turn_id, expected_process_id, driver } });
+      } catch (error) { this.ports.log(`[god mode] correction to ${project.name} unconfirmed: ${String(error)}\n`); throw unclear; }
+      if (correction.status === 200) return "correction";
+      if (correction.status !== 409 || detailOf(correction).code !== "turn_not_active") throw unclear;
+      reply = await send();
+    }
+    if (reply.status === 200) return "started";
+    if (reply.status === 404) throw new Refusal("That chat no longer exists.");
+    throw unclear;
+  }
+
+  private async sendToChat(args: Args): Promise<Record<string, unknown>> {
+    const chat = this.chatId(args), sent = routed(args);
+    const project = await this.drivable(args);
+    const delivered = await this.deliver(project, chat, sent);
+    project.refreshed();
+    return { delivered };
+  }
+
+  private async startChat(args: Args): Promise<Record<string, unknown>> {
+    const sent = routed(args);
+    const project = await this.drivable(args);
+    const created = await this.ask(project, "POST", "/v1/chat/threads", { body: { workspace: project.root, title: "New Chat" } });
+    const chat = record(created.body).thread_id;
+    if (created.status !== 200 || typeof chat !== "string" || !CHAT_ID.test(chat)) throw new Refusal(`${project.name} could not start a chat.`);
+    await this.deliver(project, chat, sent);
+    project.refreshed();
+    return { chat_id: chat, title: sent.reading.split(/\s+/).filter(Boolean).join(" ").slice(0, 50) };
+  }
+
+  private async stopChat(args: Args): Promise<Record<string, unknown>> {
+    const chat = this.chatId(args);
+    const { utterance, marked } = args;
+    if (typeof utterance !== "string" || typeof marked !== "boolean") throw new Refusal(INCOMPLETE);
+    if (marked && !STOP_WORD.test(utterance)) throw new Refusal("I can only stop a chat when you ask me to stop it.");
+    const project = await this.drivable(args);
+    const reply = await this.ask(project, "POST", `/v1/chat/threads/${encodeURIComponent(chat)}/stop`);
+    if (reply.status === 404) throw new Refusal("That chat no longer exists.");
+    if (reply.status !== 200) throw new Refusal(`${project.name} did not answer.`);
+    project.refreshed();
+    return { stopped: record(reply.body).ok === true };
+  }
+
+  /** Looking is not driving: opening needs read access only. */
+  private async openChat(args: Args): Promise<Record<string, unknown>> {
+    const chat = this.chatId(args);
+    const project = this.project(args);
+    const admission = await this.admission(project);
+    if (!admission.read) throw new Refusal(admission.reason);
+    return { opened: await this.ports.openChat(project.id, chat) };
   }
 
   private async listProjects(): Promise<Record<string, unknown>> {

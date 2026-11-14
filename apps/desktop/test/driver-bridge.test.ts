@@ -194,3 +194,128 @@ describe("god mode bridge: reading chats", () => {
     expect(closed.requests).toEqual([]);
   });
 });
+
+const SEND = { project: "a", chat_id: CHAT, utterance: "tell it to run tests", reading: "Run pytest", marked: true };
+const UNCLEAR = "I couldn't confirm that crucible got it. It may have been delivered: check the chat before sending again.";
+const active = (turn = "turn-1"): BackendReply => ({ status: 409, body: { detail: { code: "turn_active", active_turn_id: turn } } });
+const ended: BackendReply = { status: 409, body: { detail: { code: "turn_not_active" } } };
+/** Answers each request in order from a list. */
+const sequence = (...replies: Reply[]): Script => { let n = 0; return () => replies[Math.min(n++, replies.length - 1)]!; };
+
+describe("god mode bridge: actions", () => {
+  it("a send starts a turn with the user's words and the reading as advice", async () => {
+    const a = project({ id: "a", script: () => ({ status: 200, body: null }) });
+    const { b } = bridge([a]);
+    expect(await b.handle("send_to_chat", SEND)).toEqual({ ok: true, result: { delivered: "started" } });
+    expect(a.requests).toEqual([{ method: "POST", path: `/v1/chat/threads/${CHAT}/message`, detach: true,
+      body: { content: "tell it to run tests", driver: { reading: "Run pytest", marked: true }, expected_process_id: "proc-1" } }]);
+    expect(a.refreshes).toBe(1);
+  });
+
+  it("a send to a running chat becomes a correction for exactly that turn", async () => {
+    const a = project({ id: "a", script: sequence(active("turn-9"), { status: 200, body: {} }) });
+    const { b } = bridge([a]);
+    expect(await b.handle("send_to_chat", SEND)).toEqual({ ok: true, result: { delivered: "correction" } });
+    const correction = a.requests[1]!;
+    expect(correction.path).toBe(`/v1/chat/threads/${CHAT}/conversation`);
+    expect(correction.body).toMatchObject({ text: "tell it to run tests", intent: "steer", expected_turn_id: "turn-9",
+      expected_process_id: "proc-1", driver: { reading: "Run pytest", marked: true } });
+    expect((correction.body as { message_id: string }).message_id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("a turn that ended in between gets one more send, not a loop", async () => {
+    const lucky = project({ id: "a", script: sequence(active(), ended, { status: 200, body: null }) });
+    expect(await bridge([lucky]).b.handle("send_to_chat", SEND)).toEqual({ ok: true, result: { delivered: "started" } });
+    expect(lucky.requests.map(r => r.path.split("/").pop())).toEqual(["message", "conversation", "message"]);
+    const busy = project({ id: "a", script: sequence(active(), ended, active()) });
+    expect(await bridge([busy]).b.handle("send_to_chat", SEND)).toEqual({ ok: false, error: "crucible is busy; try again in a moment." });
+    expect(busy.requests.length).toBe(3);
+  });
+
+  it("an unclear outcome says it may have been delivered and is not retried", async () => {
+    for (const reply of [new Error("socket hang up"), { status: 500, body: {} }]) {
+      const a = project({ id: "a", script: () => reply });
+      expect(await bridge([a]).b.handle("send_to_chat", SEND)).toEqual({ ok: false, error: UNCLEAR });
+      expect(a.requests.length).toBe(1);
+      expect(a.refreshes).toBe(0);
+    }
+    const lostCorrection = project({ id: "a", script: sequence(active(), new Error("timeout")) });
+    expect(await bridge([lostCorrection]).b.handle("send_to_chat", SEND)).toEqual({ ok: false, error: UNCLEAR });
+    const gone = project({ id: "a", script: () => ({ status: 404, body: {} }) });
+    expect(await bridge([gone]).b.handle("send_to_chat", SEND)).toEqual({ ok: false, error: "That chat no longer exists." });
+  });
+
+  it("starting a chat creates it, sends to it, and titles it from the reading", async () => {
+    const a = project({ id: "a", script: (_m, path) => path === "/v1/chat/threads"
+      ? { status: 200, body: { thread_id: "chat-00000000beef" } } : { status: 200, body: null } });
+    const { b } = bridge([a]);
+    const reading = "Add a hello\nfunction to util.py and cover it with a unit test please";
+    expect(await b.handle("start_chat", { project: "a", utterance: "start one that adds hello", reading, marked: false }))
+      .toEqual({ ok: true, result: { chat_id: "chat-00000000beef", title: "Add a hello function to util.py and cover it with " } });
+    expect(a.requests[0]).toEqual({ method: "POST", path: "/v1/chat/threads", body: { workspace: "/work/crucible", title: "New Chat" } });
+    expect(a.requests[1]).toMatchObject({ path: "/v1/chat/threads/chat-00000000beef/message",
+      body: { content: "start one that adds hello", driver: { reading, marked: false } } });
+    const odd = project({ id: "a", script: () => ({ status: 200, body: { thread_id: "../x" } }) });
+    expect((await bridge([odd]).b.handle("start_chat", { project: "a", utterance: "u", reading: "r", marked: false })).ok).toBe(false);
+    expect(odd.requests.length).toBe(1);
+  });
+
+  it("actions on a project that cannot be driven make no request", async () => {
+    const cases: Array<[Parameters<typeof project>[0], string]> = [
+      [{ facts: { setUp: true, role: "observer", trusted: true } }, "crucible is open in another Crucible client; I can read it but not drive it."],
+      [{ facts: { setUp: true, role: "owner", trusted: false } }, "crucible is not trusted yet; trust it in the app before I can drive it."],
+      [{ facts: { setUp: false, role: "owner", trusted: true } }, "crucible is not set up yet."],
+      [{ open: false }, "crucible is not open; open it in the app first."]];
+    for (const [over, reason] of cases) {
+      const a = project({ id: "a", ...over });
+      const { b } = bridge([a]);
+      for (const [op, args] of [["send_to_chat", SEND], ["start_chat", SEND], ["stop_chat", { ...SEND, utterance: "stop it" }]] as const)
+        expect(await b.handle(op, args)).toEqual({ ok: false, error: reason });
+      expect(a.requests).toEqual([]);
+    }
+  });
+
+  it("an action wakes a paused project first, and a project that cannot start says so", async () => {
+    const paused = project({ id: "a", running: false, script: () => ({ status: 200, body: null }) });
+    expect((await bridge([paused]).b.handle("send_to_chat", SEND)).ok).toBe(true);
+    expect(paused.woken).toBe(1);
+    const removed = project({ id: "a", running: false, wake: async () => { throw new Error("crucible was removed."); } });
+    expect(await bridge([removed]).b.handle("send_to_chat", SEND)).toEqual({ ok: false, error: "crucible was removed." });
+    expect(removed.requests).toEqual([]);
+  });
+
+  it("a marked stop needs the user's own stop word", async () => {
+    const a = project({ id: "a", script: () => ({ status: 200, body: { ok: true } }) });
+    const { b } = bridge([a]);
+    const stop = (utterance: string, marked: boolean) => b.handle("stop_chat", { project: "a", chat_id: CHAT, utterance, marked });
+    expect(await stop("what's going on?", true)).toEqual({ ok: false, error: "I can only stop a chat when you ask me to stop it." });
+    expect(await stop("unstoppable progress, nice", true)).toEqual({ ok: false, error: "I can only stop a chat when you ask me to stop it." });
+    expect(a.requests).toEqual([]);
+    expect(await stop("please STOP the crucible one", true)).toEqual({ ok: true, result: { stopped: true } });
+    expect(await stop("what's going on?", false)).toEqual({ ok: true, result: { stopped: true } });
+    expect(a.requests.map(r => [r.method, r.path])).toEqual([["POST", `/v1/chat/threads/${CHAT}/stop`], ["POST", `/v1/chat/threads/${CHAT}/stop`]]);
+    const idle = project({ id: "a", script: () => ({ status: 200, body: { ok: false } }) });
+    expect(await bridge([idle]).b.handle("stop_chat", { project: "a", chat_id: CHAT, utterance: "cancel that", marked: true }))
+      .toEqual({ ok: true, result: { stopped: false } });
+  });
+
+  it("open asks the app and needs only read access", async () => {
+    const observer = project({ id: "a", facts: { setUp: true, role: "observer", trusted: true } });
+    const { b, openChat } = bridge([observer]);
+    expect(await b.handle("open_chat", { project: "a", chat_id: CHAT, utterance: "open it", marked: true })).toEqual({ ok: true, result: { opened: true } });
+    expect(openChat).toHaveBeenCalledWith("a", CHAT);
+    const closed = project({ id: "a", open: false });
+    const second = bridge([closed], vi.fn(async () => false));
+    expect((await second.b.handle("open_chat", { project: "a", chat_id: CHAT, utterance: "open it", marked: false })).ok).toBe(false);
+    expect(second.openChat).not.toHaveBeenCalled();
+  });
+
+  it("an incomplete request makes no request", async () => {
+    const a = project({ id: "a" });
+    const { b } = bridge([a]);
+    for (const bad of [{ utterance: "" }, { reading: "  " }, { marked: "yes" }, { utterance: 7 }])
+      expect(await b.handle("send_to_chat", { ...SEND, ...bad })).toEqual({ ok: false, error: "That request was not complete." });
+    expect(await b.handle("stop_chat", { project: "a", chat_id: CHAT })).toEqual({ ok: false, error: "That request was not complete." });
+    expect(a.requests).toEqual([]);
+  });
+});
