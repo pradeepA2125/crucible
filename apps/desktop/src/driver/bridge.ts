@@ -1,0 +1,228 @@
+/** God mode's bridge: carries out the driver backend's requests against the open projects
+ * (god mode spec, "The desktop host carries out the driver's tool calls").
+ *
+ * The driver backend belongs to no project and holds no other backend's credentials. It
+ * asks; this answers, through a small port each project host provides. Nothing here
+ * imports Electron or calls fetch, so every rule below is tested directly. */
+
+export type Answer = { ok: true; result: Record<string, unknown> } | { ok: false; error: string };
+
+export interface ProjectFacts {
+  /** The runtime is installed and a provider is configured. */
+  setUp: boolean;
+  /** From the project's own session: only the owner may start or change work. */
+  role: "owner" | "observer" | "unknown";
+  trusted: boolean;
+}
+export interface BackendReply { status: number; body: unknown }
+export interface RequestOptions {
+  query?: Record<string, string | number | undefined>;
+  body?: unknown;
+  /** The answer is an event stream for a detached turn: read the status, drop the body. */
+  detach?: boolean;
+}
+export interface DriverProject {
+  readonly id: string;
+  readonly name: string;
+  readonly root: string;
+  /** Has a host in the app. */
+  open(): boolean;
+  /** Its backend is up. */
+  running(): boolean;
+  facts(): Promise<ProjectFacts>;
+  /** Start a paused backend. Throws an Error whose message is a sentence for the user. */
+  wake(): Promise<void>;
+  request(method: "GET" | "POST", path: string, options?: RequestOptions): Promise<BackendReply>;
+  /** The approval process id this app owns for the project. */
+  processId(): Promise<string>;
+  /** The project's chat list changed. */
+  refreshed(): void;
+}
+export interface BridgePorts {
+  /** Every project in Recents except the driver's own. */
+  projects(): DriverProject[];
+  openChat(projectId: string, chatId: string): Promise<boolean>;
+  log(text: string): void;
+}
+export interface Admission { read: boolean; drive: boolean; reason: string }
+
+/** The backend's thread id shape. Ids come from a model: nothing else reaches a URL. */
+export const CHAT_ID = /^chat-[0-9a-f]{12}$/;
+
+/** A refusal: its message is the one sentence the driver passes on. */
+class Refusal extends Error {}
+
+type Args = Record<string, unknown>;
+type Operation = (args: Args) => Promise<Record<string, unknown>>;
+type ChatRow = Record<string, unknown> & { updated_at: string };
+
+const INCOMPLETE = "That request was not complete.";
+const LIST_DEFAULT = 20, LIST_MAX = 50, SEARCH_DEFAULT = 8, SEARCH_MAX = 20;
+
+function wholeNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+function rows(value: unknown): Array<Record<string, unknown>> {
+  return Array.isArray(value) ? value.filter(item => typeof item === "object" && item !== null) as Array<Record<string, unknown>> : [];
+}
+/** Newest first; ISO timestamps from one backend family compare as strings. */
+function newestFirst<T>(items: T[], stamp: (item: T) => string): T[] {
+  return [...items].sort((left, right) => stamp(right).localeCompare(stamp(left)));
+}
+
+export class DriverBridge {
+  private readonly operations: Record<string, Operation>;
+  /** A project's chats as last listed, so a paused project still shows what it was doing
+   * without being started just to be looked at. */
+  private readonly lastListing = new Map<string, ChatRow[]>();
+
+  constructor(private readonly ports: BridgePorts) {
+    this.operations = {
+      list_projects: () => this.listProjects(),
+      list_chats: args => this.listChats(args),
+      search_chats: args => this.searchChats(args),
+      chat_summary: args => this.oneChat(args, "summary"),
+      read_chat: args => this.oneChat(args, "page", { before: wholeNumber(args.before), limit: wholeNumber(args.limit) }),
+    };
+  }
+
+  /** Never throws: the driver gets an answer it can say, whatever happened here. */
+  async handle(op: string, args: Args): Promise<Answer> {
+    const operation = Object.hasOwn(this.operations, op) ? this.operations[op] : undefined;
+    if (!operation) return { ok: false, error: "God mode cannot do that." };
+    try {
+      return { ok: true, result: await operation(args) };
+    } catch (error) {
+      if (error instanceof Refusal) return { ok: false, error: error.message };
+      this.ports.log(`[god mode] ${op} failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+      return { ok: false, error: "Something went wrong in the app while doing that." };
+    }
+  }
+
+  /** What god mode may do in a project (spec Trust rule 6). Reading needs an open, set-up
+   * project; driving also needs this app to own it and the user to have trusted it. */
+  async admission(project: DriverProject): Promise<Admission> {
+    const no = (reason: string, read = false): Admission => ({ read, drive: false, reason });
+    if (!project.open()) return no(`${project.name} is not open; open it in the app first.`);
+    const facts = await project.facts();
+    if (!facts.setUp) return no(`${project.name} is not set up yet.`);
+    if (facts.role !== "owner") return no(`${project.name} is open in another Crucible client; I can read it but not drive it.`, true);
+    if (!facts.trusted) return no(`${project.name} is not trusted yet; trust it in the app before I can drive it.`, true);
+    return { read: true, drive: true, reason: "" };
+  }
+
+  protected project(args: Args): DriverProject {
+    const found = typeof args.project === "string" ? this.ports.projects().find(p => p.id === args.project) : undefined;
+    if (!found) throw new Refusal("I don't know that project.");
+    return found;
+  }
+
+  protected chatId(args: Args): string {
+    if (typeof args.chat_id !== "string" || !CHAT_ID.test(args.chat_id)) throw new Refusal("I don't know that chat.");
+    return args.chat_id;
+  }
+
+  /** A project named in a request, checked for reading and started if it was paused. */
+  private async readable(args: Args): Promise<DriverProject> {
+    const project = this.project(args);
+    const admission = await this.admission(project);
+    if (!admission.read) throw new Refusal(admission.reason);
+    await this.awake(project);
+    return project;
+  }
+
+  private async awake(project: DriverProject): Promise<void> {
+    if (project.running()) return;
+    try { await project.wake(); }
+    catch (error) { throw new Refusal(error instanceof Error && error.message ? error.message : `${project.name} could not be started.`); }
+  }
+
+  /** One request to a project's own backend. A project that cannot be reached is named. */
+  private async ask(project: DriverProject, method: "GET" | "POST", path: string, options?: RequestOptions): Promise<BackendReply> {
+    try { return await project.request(method, path, options); }
+    catch (error) {
+      this.ports.log(`[god mode] ${project.name} did not answer ${path}: ${error instanceof Error ? error.message : String(error)}\n`);
+      throw new Refusal(`${project.name} did not answer.`);
+    }
+  }
+
+  private async chatsOf(project: DriverProject): Promise<ChatRow[]> {
+    const reply = await this.ask(project, "GET", "/v1/chat/threads", { query: { workspace: project.root } });
+    if (reply.status !== 200) throw new Refusal(`${project.name} did not answer.`);
+    const listed = rows(record(reply.body).threads).map((thread): ChatRow => ({
+      project: project.id, project_name: project.name, chat_id: thread.thread_id, title: thread.title,
+      state: Number(thread.pending_gates) > 0 ? "waiting" : thread.turn_active === true ? "working" : "idle",
+      gate_kinds: Array.isArray(thread.gate_kinds) ? thread.gate_kinds : [],
+      last_outcome: record(thread.last_turn).outcome ?? null,
+      updated_at: String(thread.updated_at ?? ""), message_count: thread.message_count }));
+    this.lastListing.set(project.id, listed);
+    return listed;
+  }
+
+  private async listChats(args: Args): Promise<Record<string, unknown>> {
+    const offset = wholeNumber(args.offset) ?? 0;
+    const limit = Math.min(Math.max(wholeNumber(args.limit) ?? LIST_DEFAULT, 1), LIST_MAX);
+    let all: ChatRow[];
+    if (args.project != null) {
+      all = await this.chatsOf(await this.readable(args));
+    } else {
+      all = [];
+      for (const project of this.ports.projects()) {
+        if (!(await this.admission(project)).read) continue;
+        // Looking across everything starts nothing: a paused project shows its last listing.
+        if (!project.running()) { all.push(...this.lastListing.get(project.id) ?? []); continue; }
+        try { all.push(...await this.chatsOf(project)); }
+        catch (error) { if (!(error instanceof Refusal)) throw error; }
+      }
+    }
+    const ordered = newestFirst(all, chat => chat.updated_at);
+    const chats = ordered.slice(offset, offset + limit);
+    return { chats, remaining: Math.max(0, ordered.length - offset - chats.length) };
+  }
+
+  private async searchChats(args: Args): Promise<Record<string, unknown>> {
+    const query = typeof args.query === "string" ? args.query.trim() : "";
+    if (!query) throw new Refusal(INCOMPLETE);
+    const limit = Math.min(Math.max(wholeNumber(args.limit) ?? SEARCH_DEFAULT, 1), SEARCH_MAX);
+    const searchIn = async (project: DriverProject) => {
+      const reply = await this.ask(project, "GET", "/v1/chat/history/search", { query: { workspace: project.root, query, limit } });
+      if (reply.status !== 200) throw new Refusal(`${project.name} did not answer.`);
+      return rows(record(reply.body).hits).map(hit => ({ ...hit, project: project.id, project_name: project.name }));
+    };
+    let hits: Array<Record<string, unknown>>;
+    if (args.project != null) {
+      hits = await searchIn(await this.readable(args));
+    } else {
+      hits = [];
+      for (const project of this.ports.projects()) {
+        if (!project.running() || !(await this.admission(project)).read) continue;
+        try { hits.push(...await searchIn(project)); }
+        catch (error) { if (!(error instanceof Refusal)) throw error; }
+      }
+    }
+    return { hits: newestFirst(hits, hit => String(hit.timestamp ?? "")).slice(0, limit) };
+  }
+
+  private async oneChat(args: Args, view: "summary" | "page", query?: RequestOptions["query"]): Promise<Record<string, unknown>> {
+    const chat = this.chatId(args);
+    const project = await this.readable(args);
+    const reply = await this.ask(project, "GET", `/v1/chat/threads/${encodeURIComponent(chat)}/${view}`, query ? { query } : undefined);
+    if (reply.status === 404) throw new Refusal("That chat no longer exists.");
+    if (reply.status !== 200) throw new Refusal(`${project.name} did not answer.`);
+    return record(reply.body);
+  }
+
+  private async listProjects(): Promise<Record<string, unknown>> {
+    const projects = [];
+    for (const project of this.ports.projects()) {
+      const admission = await this.admission(project);
+      projects.push({ id: project.id, name: project.name,
+        state: !project.open() ? "not_loaded" : project.running() ? "loaded" : "paused",
+        drivable: admission.drive, reason: admission.reason });
+    }
+    return { projects };
+  }
+}
