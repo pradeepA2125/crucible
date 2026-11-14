@@ -1,0 +1,52 @@
+"""HTTP surface of the driver backend: the desktop app takes requests, answers them, and
+asks for the reserved conversation. Every route is a POST: taking requests and creating the
+thread change state, and a GET must never write (backend auth spec §4)."""
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException
+
+from agentd.chat.storage import ChatThreadStore
+from agentd.driver.requests import AlreadyAnswered, HostRequests, UnknownRequest
+from agentd.driver.thread import driver_thread_id, reset_driver_thread
+
+
+def build_driver_router(requests: HostRequests, store: ChatThreadStore,
+                        workspace: str) -> APIRouter:
+    router = APIRouter(prefix="/v1/driver")
+
+    @router.post("/requests/take")
+    async def take_requests(body: dict[str, object] | None = None) -> dict[str, object]:
+        """Requests waiting for the app. `wait` (seconds) holds the call open until one
+        arrives; polling this is also what tells the driver the app is connected."""
+        wait = (body or {}).get("wait", 0)
+        if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0:
+            raise HTTPException(status_code=422, detail="wait must be a non-negative number")
+        taken = await requests.take(float(wait))
+        return {"requests": [{"id": r.id, "op": r.op, "args": r.args} for r in taken]}
+
+    @router.post("/requests/{request_id}/result")
+    async def answer_request(request_id: str, body: dict[str, object]) -> dict[str, object]:
+        ok, result, error = body.get("ok"), body.get("result"), body.get("error", "")
+        if (not isinstance(ok, bool) or not isinstance(error, str)
+                or (ok and not isinstance(result, dict))):
+            raise HTTPException(
+                status_code=422,
+                detail="an answer is {ok: true, result: {...}} or {ok: false, error: '...'}")
+        try:
+            requests.answer(request_id, ok=ok,
+                            result=result if isinstance(result, dict) else None, error=error)
+        except AlreadyAnswered as exc:
+            raise HTTPException(status_code=409, detail="already answered") from exc
+        except UnknownRequest as exc:
+            raise HTTPException(status_code=404, detail="no such request") from exc
+        return {}
+
+    @router.post("/thread")
+    async def current_thread() -> dict[str, str]:
+        return {"thread_id": driver_thread_id(store, workspace)}
+
+    @router.post("/thread/reset")
+    async def new_thread() -> dict[str, str]:
+        return {"thread_id": reset_driver_thread(store, workspace)}
+
+    return router

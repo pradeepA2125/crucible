@@ -1,0 +1,109 @@
+"""HTTP surface of the driver's request queue and its reserved thread (plan 3, task 3)."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+
+from agentd.chat.storage import ChatThreadStore
+from agentd.driver.requests import HostRequests
+from agentd.driver.routes import build_driver_router
+from agentd.driver.thread import DRIVER_THREAD_TITLE
+
+
+def _app(tmp_path: Path, queue: HostRequests | None = None,
+         store: ChatThreadStore | None = None) -> tuple[FastAPI, HostRequests, ChatThreadStore]:
+    queue = queue or HostRequests()
+    store = store or ChatThreadStore(tmp_path / "chat.sqlite3")
+    app = FastAPI()
+    app.include_router(build_driver_router(queue, store, str(tmp_path)))
+    return app, queue, store
+
+
+async def _post(app: FastAPI, path: str, body: object = None) -> tuple[int, dict]:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+        response = await client.post(f"/v1/driver{path}", json=body)
+    return response.status_code, response.json()
+
+
+@pytest.mark.asyncio
+async def test_poll_then_answer_round_trip(tmp_path: Path) -> None:
+    app, queue, _ = _app(tmp_path)
+    assert await _post(app, "/requests/take", {}) == (200, {"requests": []})
+    call = asyncio.create_task(queue.call("list_chats", {"project": None}))
+    status, body = await _post(app, "/requests/take", {"wait": 1})
+    assert status == 200
+    (request,) = body["requests"]
+    assert (request["op"], request["args"]) == ("list_chats", {"project": None})
+    answer = {"ok": True, "result": {"chats": [], "remaining": 0}}
+    assert await _post(app, f"/requests/{request['id']}/result", answer) == (200, {})
+    assert await call == {"chats": [], "remaining": 0}
+    status, _ = await _post(app, f"/requests/{request['id']}/result", answer)
+    assert status == 409
+    status, _ = await _post(app, "/requests/nope/result", answer)
+    assert status == 404
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_reaches_the_caller(tmp_path: Path) -> None:
+    app, queue, _ = _app(tmp_path)
+    await _post(app, "/requests/take", {})
+    call = asyncio.create_task(queue.call("stop_chat", {}))
+    _, body = await _post(app, "/requests/take", {"wait": 1})
+    request_id = body["requests"][0]["id"]
+    refusal = {"ok": False, "error": "That chat no longer exists."}
+    assert (await _post(app, f"/requests/{request_id}/result", refusal))[0] == 200
+    with pytest.raises(Exception, match="That chat no longer exists."):
+        await call
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [
+    {"ok": "yes"}, {"ok": True}, {"ok": True, "result": "x"}, {}, {"ok": False, "error": 7}])
+async def test_malformed_answers_are_422(tmp_path: Path, body: dict) -> None:
+    app, queue, _ = _app(tmp_path)
+    await _post(app, "/requests/take", {})
+    call = asyncio.create_task(queue.call("list_projects", {}))
+    _, taken = await _post(app, "/requests/take", {"wait": 1})
+    request_id = taken["requests"][0]["id"]
+    status, _ = await _post(app, f"/requests/{request_id}/result", body)
+    assert status == 422
+    queue.answer(request_id, ok=True, result={})  # still waiting: a bad answer changed nothing
+    await call
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [-1, "abc", True])
+async def test_bad_wait_is_422(tmp_path: Path, wait: object) -> None:
+    app, _, _ = _app(tmp_path)
+    status, _ = await _post(app, "/requests/take", {"wait": wait})
+    assert status == 422
+
+
+@pytest.mark.asyncio
+async def test_thread_is_stable_until_reset_and_survives_a_restart(tmp_path: Path) -> None:
+    app, _, store = _app(tmp_path)
+    _, first = await _post(app, "/thread")
+    _, again = await _post(app, "/thread")
+    assert first == again
+    threads = store.list_threads(str(tmp_path))
+    assert [(t.thread_id, t.title) for t in threads] == [
+        (first["thread_id"], DRIVER_THREAD_TITLE)]
+    restarted, _, _ = _app(tmp_path, store=store)
+    assert (await _post(restarted, "/thread"))[1] == first
+    _, fresh = await _post(app, "/thread/reset")
+    assert fresh["thread_id"] != first["thread_id"]
+    assert (await _post(app, "/thread"))[1] == fresh
+    assert store.get_thread(first["thread_id"]) is not None  # the old conversation is kept
+
+
+def test_every_driver_route_is_a_post(tmp_path: Path) -> None:
+    """A GET must never write (cross-site GETs carry no Origin). Taking requests and
+    creating the thread both change state, so nothing here is a GET."""
+    app, _, _ = _app(tmp_path)
+    methods = {method for route in app.routes for method in getattr(route, "methods", set())
+               if getattr(route, "path", "").startswith("/v1/driver")}
+    assert methods == {"POST"}
