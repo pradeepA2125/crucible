@@ -62,6 +62,12 @@ from agentd.chat.conversation import (
 )
 from agentd.chat.edit_session import TurnEditSession
 from agentd.chat.gate_claims import GateClaim
+from agentd.chat.driven import (
+    DrivenThreads,
+    carries_driver_note,
+    driver_request_block,
+    title_from_reading,
+)
 from agentd.chat.models import (
     AgentRecord,
     ChatMessage,
@@ -442,7 +448,8 @@ def turn_starts_tainted(plan_context: dict[str, object]) -> bool:
     said" memory, or let Auto send anything off the machine without asking (Phase 3a)."""
     return bool(plan_context.get("notice_turn")
                 or plan_context.get("untrusted_project_notes")
-                or carries_mentions(str(plan_context.get("goal") or "")))
+                or carries_mentions(str(plan_context.get("goal") or ""))
+                or carries_driver_note(str(plan_context.get("goal") or "")))
 
 
 def referenced_files_block(mentioned_files: list[dict[str, str]] | None) -> str:
@@ -566,6 +573,7 @@ class ChatController:
         # controller_loop._decide_state_change_correction). Mirrors the task path's
         # CRUCIBLE_SHELL_POLICY / CRUCIBLE_COMMAND_DECISION_TIMEOUT_SEC.
         self._shell_policy = shell_policy
+        self._driven = DrivenThreads()
         # Auto mode's decision order. The judge is attached once the reasoning engine's
         # transport is known; until then it stays None, which makes Auto ask instead.
         self._auto_gate = AutoGate(Path(workspace_path), Path.home(), judge=None)
@@ -1052,7 +1060,11 @@ class ChatController:
         message_id: str | None = None,
         _claimed_feedback: PendingGate | None = None,
         voice_request: str | None = None,
+        driver_reading: str | None = None,
+        driver_marked: bool = False,
     ) -> None:
+        """`driver_reading` marks a request the god mode driver routed here: `message` is
+        still the user's own words, and the reading only advises (see chat/driven.py)."""
         thread = self._store.get_thread(thread_id)
         if thread is None:
             raise ValueError(f"Thread {thread_id!r} not found")
@@ -1064,7 +1076,8 @@ class ChatController:
             self._set_legacy_review(not step_review)
         # Auto-name the thread from its first user message (mirrors ChatAgent).
         if not any(m.role == "user" and not is_voice_message(m) for m in thread.messages):
-            title = message.strip().replace("\n", " ")[:50]
+            title = (title_from_reading(driver_reading) if driver_reading
+                     else message.strip().replace("\n", " ")[:50])
             self._store.update_title(thread_id, title)
             self._broadcaster.broadcast(channel_id, {
                 "type": "thread_title_updated",
@@ -1080,8 +1093,16 @@ class ChatController:
             role="user", content=message, id=message_id,
             metadata={**({"mentioned_files": mentioned_paths} if mentioned_paths else {}),
                       **({"image_attachments": image_attachments} if image_attachments else {}),
-                      **({"voice": True} if voice_request else {})}))
+                      **({"voice": True} if voice_request else {}),
+                      **({"driver": True} if driver_reading else {})}))
+        # Driven from here until the user writes in this chat themself.
+        if driver_reading:
+            self._driven.mark(thread_id)
+        else:
+            self._driven.release(thread_id)
         turn_message = _with_mentioned_files(message, mentioned_files)
+        if driver_reading:
+            turn_message += driver_request_block(driver_reading, marked=driver_marked)
         if voice_request:
             reading, basis = self._voice_basis.pop(thread_id, ("", ""))
             turn_message += voice_request_block(

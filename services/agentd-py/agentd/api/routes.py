@@ -1963,6 +1963,21 @@ def build_router(
                             headers={"Cache-Control": "private, no-store",
                                      "X-Content-Type-Options": "nosniff"})
 
+        def _driver_field(request: dict) -> tuple[str, bool] | None:
+            """The god mode driver's reading of a routed request, and whether the driver had
+            read other conversations first. Absent for every ordinary message."""
+            from agentd.chat.driven import READING_MAX_CHARS
+
+            raw = request.get("driver")
+            if raw is None:
+                return None
+            reading = raw.get("reading") if isinstance(raw, dict) else None
+            marked = raw.get("marked") if isinstance(raw, dict) else None
+            if (not isinstance(reading, str) or not reading.strip()
+                    or len(reading) > READING_MAX_CHARS or not isinstance(marked, bool)):
+                raise HTTPException(status_code=422, detail="driver is not valid")
+            return reading.strip(), marked
+
         @router.post("/chat/threads/{thread_id}/message")
         async def post_chat_message(thread_id: str, request: dict) -> StreamingResponse:
             require_approval(request.get("expected_process_id"))
@@ -2004,6 +2019,10 @@ def build_router(
                              if isinstance(_raw_voice_request, str) else "") or None
             if voice_request is not None and len(voice_request) > 4000:
                 raise HTTPException(status_code=422, detail="voice_request is too long")
+            driver = _driver_field(request)
+            if driver is not None and voice_request is not None:
+                raise HTTPException(
+                    status_code=422, detail="driver and voice_request cannot be combined")
             channel_id = f"chat:{thread_id}"
 
             # Flag-tolerant: only the ChatController detaches turns. The legacy
@@ -2015,7 +2034,7 @@ def build_router(
                 # the FE already blocks it via disabled input; isBenignConflict swallows
                 # it). Check+launch have no await between → race-safe in asyncio.
                 if thread_id in _active:
-                    if request.get("voice_requires_idle") is True:
+                    if request.get("voice_requires_idle") is True or driver is not None:
                         # Speech that began on an idle thread must not be queued into (or
                         # bounced off) a turn that started since: refuse it before notice
                         # queue admission so the client can route it as conversation.
@@ -2047,6 +2066,8 @@ def build_router(
                         **({"image_attachments": image_attachments} if image_attachments else {}),
                         # Only the ChatController reaches this branch; ChatAgent has no voice.
                         **({"voice_request": voice_request} if voice_request else {}),  # type: ignore[arg-type]
+                        **({"driver_reading": driver[0], "driver_marked": driver[1]}  # type: ignore[arg-type]
+                           if driver is not None else {}),
                         plan_mode=plan_mode, message_id=_message_id),
                     channel_id=channel_id,
                 )
