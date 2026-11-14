@@ -1,0 +1,44 @@
+/** Connects god mode's bridge to the app's projects (god mode plan 4), without Electron. */
+import type { Answer, DriverProject } from "./bridge.js";
+
+type Port = Omit<DriverProject, "id" | "name" | "open">;
+export interface WiringInput {
+  recents: Array<{ id: string; name: string; root: string }>;
+  hostOf(id: string): { driverPort(): Port } | undefined;
+  isDriver(root: string): boolean;
+}
+
+/** Every project in Recents except god mode's own, as the bridge sees them. The host is
+ * looked up on each call: a project can be removed or reopened between two requests, and a
+ * request must never reach the host that was there a moment ago. */
+export function driverProjects(input: WiringInput): DriverProject[] {
+  return input.recents.filter(entry => !input.isDriver(entry.root)).map(entry => {
+    const port = (): Port => {
+      const host = input.hostOf(entry.id);
+      if (!host) throw new Error(`${entry.name} is not open; open it in the app first.`);
+      return host.driverPort();
+    };
+    return {
+      id: entry.id, name: entry.name, root: entry.root,
+      open: () => input.hostOf(entry.id) !== undefined,
+      running: () => input.hostOf(entry.id)?.driverPort().running() ?? false,
+      facts: async () => port().facts(),
+      wake: async () => port().wake(),
+      request: async (method, path, options) => port().request(method, path, options),
+      processId: async () => port().processId(),
+      refreshed: () => { input.hostOf(entry.id)?.driverPort().refreshed(); },
+    };
+  });
+}
+
+interface GodMode { isDriver(root: string): boolean; handle(op: string, args: Record<string, unknown>): Promise<Answer> }
+let godMode: GodMode | undefined;
+
+/** Set once at startup when god mode is enabled; undefined turns it off (tests). */
+export function enableGodMode(value: GodMode | undefined): void { godMode = value; }
+
+/** The driver handler for a project host, when that host is god mode's own project. The
+ * host asks instead of being told, so opening a project is the same code for every project. */
+export function driverHandlerFor(root: string): { handle: GodMode["handle"] } | undefined {
+  return godMode?.isDriver(root) ? { handle: godMode.handle } : undefined;
+}

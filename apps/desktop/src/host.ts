@@ -35,6 +35,7 @@ import type { VoiceThread } from "./voice/host.js";
 import type { ThemeSettings } from "../../vscode-extension/src/theme-settings.js";
 import type { Answer, BackendReply, DriverProject, ProjectFacts, RequestOptions } from "./driver/bridge.js";
 import { DriverPoller } from "./driver/poller.js";
+import { driverHandlerFor } from "./driver/wiring.js";
 export interface HostPorts {
   draftPersistence(): boolean;
   provisionRuntime?: Parameters<typeof createDesktopRuntime>[1];
@@ -92,7 +93,7 @@ export function createProjectHost(ports: HostPorts) {
     statusBar: { set text(text: string) { post({ type: "desktop/status", text }); }, show() {}, hide() {} },
     authStatus: { text: "", show: () => notice("Backend authorization failed. Reopen the project after checking the runtime logs."), hide() {} },
     showError: async message => { notice(message); return undefined; },
-  },ports.provisionRuntime,ports.canStartRuntime,{driver:!!ports.driver});
+  },ports.provisionRuntime,ports.canStartRuntime,{driver:!!(ports.driver ?? driverHandlerFor(root))});
   // Only a packaged app provisions its own runtime; a development build uses whatever is installed.
   const runtimeUpdate = () => ports.provisionRuntime ? runtimeUpdateNeeded(runtime.installedRuntime(), runtime.bundledManifest()) : null;
   const gate = new BackendGate({ fetch: (input, init) => fetch(input, init), readToken: readBackendToken,
@@ -102,13 +103,16 @@ export function createProjectHost(ports: HostPorts) {
   // What god mode may do here is decided from this project's own session. A paused project
   // has no session to read, so the last answer is kept; the bridge reads it again after waking.
   let knownRole: ProjectFacts["role"]="unknown", knownTrusted=false;
-  const poller = ports.driver ? new DriverPoller({
+  // God mode's own project is recognised by its folder, so it is opened by the same code
+  // as every other project.
+  const driver = ports.driver ?? driverHandlerFor(root);
+  const poller = driver ? new DriverPoller({
     request: async (_method, path, body, signal) => {
       const base=backendURL; if(!base)throw new Error("The driver backend is not running.");
       const response=await gate.authedFetchFor(base)(`${base}${path}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.any([signal,AbortSignal.timeout(40000)])});
       return {status:response.status,body:await response.json().catch(()=>null)};
     },
-    handle: ports.driver.handle, log: ports.log,
+    handle: driver.handle, log: ports.log,
     delay: (ms, signal) => new Promise<void>((resolve, reject) => {
       const timer=setTimeout(resolve,ms); signal.addEventListener("abort",()=>{clearTimeout(timer);reject(new Error("stopped"));},{once:true}); }),
   }) : undefined;

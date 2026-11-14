@@ -48,6 +48,9 @@ import { LayoutPreferences } from "./layout-store.js";
 import type { DesktopLayout } from "./layout.js";
 import { DraftFlusher, projectReplyAllowed, quitFlushCommand } from "./draft-flush.js";
 import { createProjectHost } from "./host.js";
+import { DriverBridge } from "./driver/bridge.js";
+import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
+import { driverHandlerFor, driverProjects, enableGodMode } from "./driver/wiring.js";
 import { normalizeThemeSettings } from "../../vscode-extension/src/theme-settings.js";
 import { assertProjectAvailable, desktopRuntimeStarting } from "./runtime.js";
 import { createNodeProcessDeps } from "../../vscode-extension/src/runtime/node-runtime-deps.js";
@@ -439,6 +442,7 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
     if(payload.type==="desktop/removeProject"){
       const entry=registry.get(payload.projectId as string);
       if(pool.isSelected(entry.id))throw new Error("Switch to another project before removing this project.");
+      if(driverHandlerFor(entry.root))throw new Error("God mode's own project cannot be removed while god mode is on.");
       if(payload.confirmed!==true || !requestCurrent())return{};
       await pool.remove(entry.id);DraftVault.remove(draftDirectory(),entry.id);registry.remove(entry.id);slots.delete(entry.id);await publishProjects();return{};
     }
@@ -579,6 +583,23 @@ else {
       await meta.update("desktop.legacyCredentialCandidate",candidate);
     }
     registry=new ProjectRegistry(join(app.getPath("userData"),"projects.json"),meta.get<string>("lastProject"));
+    if(godModeEnabled(process.env)){
+      // God mode (typed, pre-Stage): its backend is a project of its own in the profile, and
+      // this bridge carries out what that backend asks for against the open projects.
+      // Recents holds real paths, so the folder is compared by its real path as well.
+      const profile=app.getPath("userData"),driverPath=await realpath(driverRoot(profile));
+      const isDriver=(root:string)=>root===driverPath || isDriverRoot(profile,root);
+      const bridge=new DriverBridge({
+        projects:()=>driverProjects({recents:registry.list(),hostOf:id=>pool.get(id),isDriver}),
+        // Opening reports its own failures to the user and does not throw, so what counts
+        // is whether that project is the one on screen afterwards.
+        openChat:(projectId,chatId)=>selectRecent(projectId,chatId).then(()=>pool.isSelected(projectId),()=>false),
+        log:text=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600}),
+      });
+      enableGodMode({isDriver,handle:(op,args)=>bridge.handle(op,args)});
+      try{await registry.add(driverPath);}
+      catch(error){console.error("[god mode] could not be listed:",error);}
+    }
     const voiceDiagnostics = join(app.getPath("userData"), "voice", "diagnostics.jsonl");
     console.info("[voice] diagnostics:", voiceDiagnostics);
     voice = new VoiceHost({
