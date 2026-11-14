@@ -574,6 +574,7 @@ class ChatController:
         # CRUCIBLE_SHELL_POLICY / CRUCIBLE_COMMAND_DECISION_TIMEOUT_SEC.
         self._shell_policy = shell_policy
         self._driven = DrivenThreads()
+        self._driven_agents: set[str] = set()
         # Auto mode's decision order. The judge is attached once the reasoning engine's
         # transport is known; until then it stays None, which makes Auto ask instead.
         self._auto_gate = AutoGate(Path(workspace_path), Path.home(), judge=None)
@@ -1604,7 +1605,7 @@ class ChatController:
                 inbox_drain=partial(self._drain_main, thread_id, turn_id) if turn_id else None,
                 terminal_guard=partial(self._main_terminal_guard, thread_id),
                 live_work=partial(self._live_work, thread_id),
-                approval_mode=self._approval_mode_value,
+                approval_mode=partial(self._policy_value_for, thread_id),
                 sandbox_state=self._sandbox_state, steering=steering)
         except asyncio.CancelledError:
             # /stop cancels the turn's asyncio.Task, raising here BEFORE the normal post-run
@@ -2182,14 +2183,14 @@ class ChatController:
         otherwise raise a durable kind="command" gate and await /command-decision. The
         gate clears in place in the finally (Class-A); on approve+remember the rule is
         persisted via the shared rule_from_decision derivation."""
-        if self._shell_policy == ShellPolicy.ALLOW_ALL:
+        if self._policy_for(thread_id, child) == ShellPolicy.ALLOW_ALL:
             return ApprovalOutcome.allow()
         auto_reason: str | None = None
-        if self._shell_policy == ShellPolicy.AUTO:
+        if self._policy_for(thread_id, child) == ShellPolicy.AUTO:
             decision = await self._auto_gate.decide_command(
                 command, args, self._judge_request(thread_id, child), agent_reason=reason,
                 cwd=cwd, sandboxed=self._sandbox_active())
-            if self._shell_policy != ShellPolicy.AUTO:
+            if self._policy_for(thread_id, child) != ShellPolicy.AUTO:
                 # The user switched modes while the judge was deciding: the new mode rules.
                 return await self._command_approval_cb(
                     thread_id, channel_id, command, args, cwd, child=child, reason=reason)
@@ -2215,13 +2216,13 @@ class ChatController:
         """Leaving the sandbox or reaching hosts it blocks. Full access lets it through;
         Auto asks the judge (the deny list still denies); otherwise the user decides on a
         card. A remembered command rule never covers it."""
-        if self._shell_policy == ShellPolicy.ALLOW_ALL:
+        if self._policy_for(thread_id, child) == ShellPolicy.ALLOW_ALL:
             return ApprovalOutcome.allow()
         auto_reason: str | None = None
-        if self._shell_policy == ShellPolicy.AUTO:
+        if self._policy_for(thread_id, child) == ShellPolicy.AUTO:
             decision = await self._auto_gate.decide_escalation(
                 escalation, command, args, self._judge_request(thread_id, child))
-            if self._shell_policy != ShellPolicy.AUTO:
+            if self._policy_for(thread_id, child) != ShellPolicy.AUTO:
                 return await self._escalation_approval_cb(
                     thread_id, channel_id, escalation, command, args, cwd, child=child)
             if decision.kind == "run":
@@ -2325,15 +2326,15 @@ class ChatController:
 
         in_sandbox = (isinstance(self._exec_sessions, SessionManager)
                       and self._exec_sessions.session_sandbox(thread_id, session_id) is not None)
-        if self._shell_policy != ShellPolicy.AUTO:
-            if (self._shell_policy == ShellPolicy.ASK and self._sandbox_active()
+        if self._policy_for(thread_id) != ShellPolicy.AUTO:
+            if (self._policy_for(thread_id) == ShellPolicy.ASK and self._sandbox_active()
                     and not in_sandbox and not is_control_key(chars)):
                 return await self._ask_command(
                     thread_id, channel_id, "write_stdin", [session_id, chars], "", remember=False)
             return ApprovalOutcome.allow()
         decision = await self._auto_gate.decide_stdin(
             session_command, chars, self._judge_request(thread_id, None), sandboxed=in_sandbox)
-        if self._shell_policy != ShellPolicy.AUTO or decision.kind == "run":
+        if self._policy_for(thread_id) != ShellPolicy.AUTO or decision.kind == "run":
             if decision.note:
                 self._auto_ask_streak.pop(thread_id, None)
             return ApprovalOutcome.allow(note=decision.note)
@@ -2747,6 +2748,32 @@ class ChatController:
     def _approval_mode_value(self) -> str:
         return self._shell_policy.value
 
+    def _policy_for(self, thread_id: str, child: AgentHandle | None = None) -> ShellPolicy:
+        """The approval mode that applies to this chat's commands. Work the god mode driver
+        started never runs in Full access: it is treated as Auto, whose judge checks each
+        risky action against what the user asked (spec Trust rule 5). Stricter modes are
+        left alone, and the configured mode itself does not change. MCP and web approvals
+        keep the configured mode: Auto can let the judge run a call Full access would ask
+        about, and driving must never loosen anything."""
+        if self._shell_policy is not ShellPolicy.ALLOW_ALL:
+            return self._shell_policy
+        if thread_id in self._driven or (
+                child is not None and child.agent_id in self._driven_agents):
+            return ShellPolicy.AUTO
+        return self._shell_policy
+
+    def _policy_value_for(self, thread_id: str, child: AgentHandle | None = None) -> str:
+        return self._policy_for(thread_id, child).value
+
+    def _note_driven_agent(self, handle: AgentHandle) -> None:
+        """A sub-agent started while its chat was driven stays under Auto until it ends,
+        even after the user takes the chat back: it is still doing the driver's work."""
+        if handle.thread_id in self._driven:
+            self._driven_agents.add(handle.agent_id)
+
+    def _forget_driven_agent(self, handle: AgentHandle) -> None:
+        self._driven_agents.discard(handle.agent_id)
+
     def _attach_judge(self, transport_source: TransportSource) -> None:
         self._auto_judge = AutoJudge(
             transport_source=transport_source, context_source=self._judge_context,
@@ -2818,20 +2845,20 @@ class ChatController:
     ) -> ApprovalOutcome:
         if self._team_tool_refusal(child, "run_command"):
             return ApprovalOutcome.deny("policy")
-        if self._shell_policy == ShellPolicy.ALLOW_ALL:
+        if self._policy_for(child.thread_id, child) == ShellPolicy.ALLOW_ALL:
             return ApprovalOutcome.allow()
-        if self._shell_policy == ShellPolicy.AUTO and child.context.no_ask:
+        if self._policy_for(child.thread_id, child) == ShellPolicy.AUTO and child.context.no_ask:
             # dontAsk: nobody is asked, so what Auto would ask about is denied instead.
             decision = await self._auto_gate.decide_command(
                 command, args, self._judge_request(child.thread_id, child), cwd=cwd,
                 sandboxed=self._sandbox_active())
-            if self._shell_policy != ShellPolicy.AUTO:
+            if self._policy_for(child.thread_id, child) != ShellPolicy.AUTO:
                 # The mode changed while the judge decided: apply the new mode's rules.
                 return await self._child_command_approval_cb(child, command, args, cwd)
             if decision.kind == "run":
                 return ApprovalOutcome.allow(note=decision.note)
             return ApprovalOutcome.deny("policy", reason=decision.reason)
-        if (self._shell_policy != ShellPolicy.AUTO
+        if (self._policy_for(child.thread_id, child) != ShellPolicy.AUTO
                 and CommandRuleStore(self._workspace_path).matches(command, args)):
             return ApprovalOutcome.allow()
         if child.context.no_ask:
@@ -2847,11 +2874,11 @@ class ChatController:
     ) -> ApprovalOutcome:
         if self._team_tool_refusal(child, "run_command"):
             return ApprovalOutcome.deny("policy")
-        if child.context.no_ask and self._shell_policy != ShellPolicy.ALLOW_ALL:
-            if self._shell_policy == ShellPolicy.AUTO:
+        if child.context.no_ask and self._policy_for(child.thread_id, child) != ShellPolicy.ALLOW_ALL:
+            if self._policy_for(child.thread_id, child) == ShellPolicy.AUTO:
                 decision = await self._auto_gate.decide_escalation(
                     escalation, command, args, self._judge_request(child.thread_id, child))
-                if self._shell_policy != ShellPolicy.AUTO:
+                if self._policy_for(child.thread_id, child) != ShellPolicy.AUTO:
                     return await self._child_escalation_approval_cb(
                         child, escalation, command, args, cwd)
                 if decision.kind == "run":
@@ -4655,6 +4682,7 @@ class ChatController:
         log = self._write_log_for(thread_id)
         assert log is not None and self._subagents is not None
         log.ensure_agent(ctx.agent_id)
+        self._note_driven_agent(handle)
         handle.write_start_seq = log.seq
         record = self._store.get_agent(ctx.agent_id)
         assert record is not None  # rows are written before any activation runs
@@ -4860,7 +4888,7 @@ class ChatController:
             names -= MEMBER_TOOL_NAMES - {"team_read", "team_reply_main"}
         render_ctx = RenderContext.for_agent(
             ctx, tools=names,
-            shell_policy=self._shell_policy.value,
+            shell_policy=self._policy_value_for(handle.thread_id, handle),
             team_brief=(self._teams.brief(membership.team_id, membership.label)
                         if membership is not None and self._teams is not None else ""))
         registry = AggregatingToolRegistry(
@@ -5037,7 +5065,7 @@ class ChatController:
                 edit_decision_cb=partial(self._child_edit_decision_cb, handle),
                 edit_record_cb=partial(self._child_edit_record_cb, handle),
                 on_pills_update=transcript.upsert_pills,
-                approval_mode=self._approval_mode_value,
+                approval_mode=partial(self._policy_value_for, handle.thread_id, handle),
                 sandbox_state=self._sandbox_state,
             )
             if outcome.kind == "report":
@@ -5118,6 +5146,7 @@ class ChatController:
     def _close_child(self, handle: AgentHandle, status: str, report: str) -> ChildResult:
         """The activation's final bookkeeping on every exit (spec §3.2, §5.5, §8)."""
         ctx = handle.context
+        self._forget_driven_agent(handle)
         log = self._write_log_for(handle.thread_id)
         ids = self._store.subtree_agent_ids(ctx.agent_id)
         this_activation = log.files_changed_by(ids) if log is not None else []
