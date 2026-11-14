@@ -53,3 +53,17 @@ describe("god mode wiring", () => {
     expect(driverHandlerFor("/work/crucible")).toBeUndefined();
   });
 });
+
+describe("god mode wiring: waking", () => {
+  it("tells the app when it has started a project's backend, so the app stops treating it as paused", async () => {
+    const woken = vi.fn(), live = port(false);
+    const [project] = driverProjects({ recents: [{ id: "a", name: "crucible", root: "/work/crucible" }],
+      hostOf: () => ({ driverPort: () => live }), isDriver: () => false, woken });
+    await project!.wake();
+    expect(live.wake).toHaveBeenCalledOnce();
+    expect(woken).toHaveBeenCalledWith("a");
+    live.wake.mockRejectedValueOnce(new Error("crucible could not be started."));
+    await expect(project!.wake()).rejects.toThrow("could not be started");
+    expect(woken).toHaveBeenCalledOnce();   // a failed wake reports nothing
+  });
+});

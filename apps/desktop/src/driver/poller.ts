@@ -15,6 +15,12 @@ export interface PollerPorts {
 /** Under the driver backend's 30 s "app is connected" window, so one poll renews it. */
 export const TAKE_WAIT_SEC = 25;
 export const RETRY_DELAYS_MS = [1000, 2000, 5000];
+/** How long one request may take in the app. Under the driver backend's 90 s limit, so the
+ * driver hears from the app first; a wake or a project switch that hangs must not block
+ * every later request, or keep the app from pausing or quitting. */
+export const HANDLE_TIMEOUT_MS = 80_000;
+const FAILED: Answer = { ok: false, error: "Something went wrong in the app while doing that." };
+const TOO_LONG: Answer = { ok: false, error: "That took too long in the app. It may still have been done: check before trying again." };
 /** Request ids are the backend's own uuid hex; nothing else is put into a URL. */
 const REQUEST_ID = /^[0-9a-f]{1,64}$/;
 
@@ -31,14 +37,35 @@ export class DriverPoller {
   private abort: AbortController | undefined;
   private loop: Promise<void> | undefined;
 
-  constructor(private readonly ports: PollerPorts) {}
+  constructor(private readonly ports: PollerPorts, private readonly handleTimeoutMs = HANDLE_TIMEOUT_MS) {}
+
+  /** Logging must never end the loop: the log is a file and can fail. */
+  private note(text: string): void {
+    try { this.ports.log(`[god mode] ${text}\n`); } catch { /* keep polling */ }
+  }
+
+  /** One request, answered whatever happens: a handler that throws or never finishes
+   * still gets the driver an answer, and the next request its turn. */
+  private async answerFor(request: Taken): Promise<Answer> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLong = new Promise<Answer>(resolve => { timer = setTimeout(() => resolve(TOO_LONG), this.handleTimeoutMs); });
+    try {
+      return await Promise.race([this.ports.handle(request.op, request.args), tooLong]);
+    } catch (error) {
+      this.note(`${request.op} threw: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+      return FAILED;
+    } finally { clearTimeout(timer); }
+  }
 
   get running(): boolean { return this.abort !== undefined; }
 
   start(): void {
     if (this.abort) return;
     const abort = this.abort = new AbortController();
-    this.loop = this.run(abort.signal).catch(error => this.ports.log(`[god mode] poller stopped unexpectedly: ${String(error)}\n`));
+    this.loop = this.run(abort.signal)
+      .catch(error => this.note(`poller stopped unexpectedly: ${String(error)}`))
+      // A loop that ended on its own must not look alive, or start() would do nothing.
+      .finally(() => { if (this.abort === abort) { this.abort = undefined; this.loop = undefined; } });
   }
 
   /** Ends the open poll and waits for the loop. Work already being handled finishes, but
@@ -64,18 +91,20 @@ export class DriverPoller {
       } catch (error) {
         if (signal.aborted) return;
         // One line per run of failures: a driver backend that is restarting fails every poll.
-        if (failures === 0) this.ports.log(`[god mode] cannot reach the driver backend: ${String(error)}\n`);
+        if (failures === 0) this.note(`cannot reach the driver backend: ${String(error)}`);
         const wait = RETRY_DELAYS_MS[Math.min(failures, RETRY_DELAYS_MS.length - 1)]!;
         failures++;
         try { await this.ports.delay(wait, signal); } catch { return; }
         continue;
       }
       for (const request of taken) {
-        const answer = await this.ports.handle(request.op, request.args);
+        const answer = await this.answerFor(request);
         if (signal.aborted) return;
-        try { await this.ports.request("POST", `/v1/driver/requests/${request.id}/result`, answer, signal); }
         // Not retried: the driver times the request out and tells the user so.
-        catch (error) { if (!signal.aborted) this.ports.log(`[god mode] could not answer request ${request.id}: ${String(error)}\n`); }
+        try {
+          const posted = await this.ports.request("POST", `/v1/driver/requests/${request.id}/result`, answer, signal);
+          if (posted.status !== 200) this.note(`the driver backend refused the answer to request ${request.id} (${posted.status})`);
+        } catch (error) { if (!signal.aborted) this.note(`could not answer request ${request.id}: ${String(error)}`); }
       }
     }
   }

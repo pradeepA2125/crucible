@@ -3,14 +3,16 @@ import type { Answer, BackendReply } from "../src/driver/bridge.js";
 import { DriverPoller, RETRY_DELAYS_MS, TAKE_WAIT_SEC } from "../src/driver/poller.js";
 
 type Take = BackendReply | Error | "hang";
-function harness(takes: Take[], handle = vi.fn(async (): Promise<Answer> => ({ ok: true, result: {} }))) {
-  const calls: Array<{ path: string; body: unknown }> = [], delays: number[] = [], log = vi.fn();
+function harness(takes: Take[], handle = vi.fn(async (): Promise<Answer> => ({ ok: true, result: {} })),
+  options: { handleTimeoutMs?: number; resultStatus?: number; logThrows?: boolean } = {}) {
+  const calls: Array<{ path: string; body: unknown }> = [], delays: number[] = [];
+  const log = vi.fn((_text: string) => { if (options.logThrows) throw new Error("disk full"); });
   let n = 0;
   const idle = { status: 200, body: { requests: [] } };
   const poller = new DriverPoller({
     request: async (_method, path, body, signal) => {
       calls.push({ path, body });
-      if (!path.endsWith("/take")) return { status: 200, body: {} };
+      if (!path.endsWith("/take")) return { status: options.resultStatus ?? 200, body: {} };
       const next = n < takes.length ? takes[n++]! : "hang";
       if (next === "hang") return new Promise<BackendReply>((_resolve, reject) =>
         signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true }));
@@ -19,7 +21,7 @@ function harness(takes: Take[], handle = vi.fn(async (): Promise<Answer> => ({ o
     },
     handle, log,
     delay: async ms => { delays.push(ms); },
-  });
+  }, options.handleTimeoutMs);
   return { poller, calls, delays, log, handle, idle };
 }
 const take = (...requests: Array<{ id: string; op: string; args?: object }>): BackendReply =>
@@ -95,6 +97,43 @@ describe("god mode poller", () => {
     await poller.stop(); await poller.stop();
     poller.start(); await settle();
     expect(poller.running).toBe(true);
+    await poller.stop();
+  });
+});
+
+describe("god mode poller: review fixes", () => {
+  it("a handler that throws is answered as a failure and the loop goes on", async () => {
+    const handle = vi.fn(async (op: string): Promise<Answer> => { if (op === "bad") throw new Error("boom"); return { ok: true, result: {} }; });
+    const { poller, calls, log } = harness([take({ id: "a1", op: "bad" }, { id: "a2", op: "good" })], handle);
+    poller.start(); await settle(); await poller.stop();
+    expect(calls.filter(c => c.path.endsWith("/result"))).toEqual([
+      { path: "/v1/driver/requests/a1/result", body: { ok: false, error: "Something went wrong in the app while doing that." } },
+      { path: "/v1/driver/requests/a2/result", body: { ok: true, result: {} } }]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("boom"));
+  });
+
+  it("a handler that never finishes is given up on, so later requests are not blocked", async () => {
+    const handle = vi.fn((op: string) => op === "stuck" ? new Promise<Answer>(() => {}) : Promise.resolve<Answer>({ ok: true, result: {} }));
+    const { poller, calls } = harness([take({ id: "a1", op: "stuck" }, { id: "a2", op: "good" })], handle, { handleTimeoutMs: 10 });
+    poller.start(); await new Promise(resolve => setTimeout(resolve, 60)); await poller.stop();
+    expect(calls.filter(c => c.path.endsWith("/result"))).toEqual([
+      { path: "/v1/driver/requests/a1/result", body: { ok: false, error: "That took too long in the app. It may still have been done: check before trying again." } },
+      { path: "/v1/driver/requests/a2/result", body: { ok: true, result: {} } }]);
+  });
+
+  it("an answer the driver backend refuses is logged", async () => {
+    const { poller, log } = harness([take({ id: "a1", op: "x" })], undefined, { resultStatus: 404 });
+    poller.start(); await settle(); await poller.stop();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("a1"));
+  });
+
+  it("survives a handler that throws while the log is failing too", async () => {
+    const handle = vi.fn(async (op: string): Promise<Answer> => { if (op === "bad") throw new Error("boom"); return { ok: true, result: {} }; });
+    const { poller, calls } = harness([take({ id: "a1", op: "bad" }), take({ id: "a2", op: "good" })], handle, { logThrows: true });
+    poller.start(); await settle();
+    expect(poller.running).toBe(true);
+    expect(calls.filter(c => c.path.endsWith("/result")).map(c => c.path)).toEqual([
+      "/v1/driver/requests/a1/result", "/v1/driver/requests/a2/result"]);
     await poller.stop();
   });
 });

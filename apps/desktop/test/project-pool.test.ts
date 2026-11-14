@@ -54,3 +54,13 @@ it("a project with no backend running has nothing to pause and never blocks the 
  expect(a.activity).not.toHaveBeenCalled();expect(a.pause).not.toHaveBeenCalled();
 });
 
+
+it("a project god mode woke is tracked again: polled, counted as busy, and paused only after it is idle",async()=>{
+ let clock=0;const a=host(),b=host(),pool=new ProjectPool(()=>clock);pool.add("a",a);pool.add("b",b);await pool.select("a",async()=>{},async()=>{});
+ await pool.poll();clock=300001;await pool.poll();expect(pool.summaries().find(s=>s.id==="b")?.paused).toBe(true);
+ b.set({state:"busy",attention:[]});await pool.poll();expect(pool.summaries().find(s=>s.id==="b")?.state).not.toBe("busy");
+ pool.resumed("b");expect(pool.summaries().find(s=>s.id==="b")?.paused).toBe(false);
+ await pool.poll();expect(pool.summaries().find(s=>s.id==="b")?.state).toBe("busy");
+ clock+=600000;await pool.poll();expect(b.pause).toHaveBeenCalledOnce();
+ pool.resumed("nope");
+});

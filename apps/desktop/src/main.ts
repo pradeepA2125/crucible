@@ -590,15 +590,18 @@ else {
       const profile=app.getPath("userData"),driverPath=await realpath(driverRoot(profile));
       const isDriver=(root:string)=>root===driverPath || isDriverRoot(profile,root);
       const bridge=new DriverBridge({
-        projects:()=>driverProjects({recents:registry.list(),hostOf:id=>pool.get(id),isDriver}),
+        projects:()=>driverProjects({recents:registry.list(),hostOf:id=>pool.get(id),isDriver,woken:id=>pool.resumed(id)}),
         // Opening reports its own failures to the user and does not throw, so what counts
         // is whether that project is the one on screen afterwards.
         openChat:(projectId,chatId)=>selectRecent(projectId,chatId).then(()=>pool.isSelected(projectId),()=>false),
         log:text=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600}),
       });
       enableGodMode({isDriver,handle:(op,args)=>bridge.handle(op,args)});
-      try{await registry.add(driverPath);}
-      catch(error){console.error("[god mode] could not be listed:",error);}
+      // Listed once: adding it on every launch would put it first in Recents each time.
+      if(!registry.list().some(entry=>entry.root===driverPath)){
+        try{await registry.add(driverPath);}
+        catch(error){console.error("[god mode] could not be listed (Recents may be full):",error);}
+      }
     }
     const voiceDiagnostics = join(app.getPath("userData"), "voice", "diagnostics.jsonl");
     console.info("[voice] diagnostics:", voiceDiagnostics);

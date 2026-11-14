@@ -2515,6 +2515,13 @@ await this.runProjectWork(this.activeThreadId ?? "", "task", undefined, async (v
     return this.approval?.ready();
   }
 
+  /** The approval process id this client has confirmed with the backend, claiming the
+   * approval mode first if a restarted backend has not been claimed yet. For a host that
+   * sends on the user's behalf from outside the chat view (god mode's bridge). */
+  async confirmedApprovalProcess(): Promise<string | undefined> {
+    return this.approvalReady();
+  }
+
   async setSandboxEnabled(enabled: boolean): Promise<void> {
     if (!this.approval) throw new Error("The sandbox needs the chat controller");
     await this.approval.setSandboxEnabled(enabled);

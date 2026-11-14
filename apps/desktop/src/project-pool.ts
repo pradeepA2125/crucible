@@ -34,6 +34,12 @@ export class ProjectPool<T extends RetainedProject> {
       await attach(next.host);
     } finally { this.changing = false; }
   }
+  /** A paused project's backend was started outside navigation (god mode woke it). It is
+   *  tracked again from now: polled, counted in quit and install checks, paused once idle. */
+  resumed(id: string): void {
+    const slot = this.slots.get(id); if (!slot || !slot.paused) return;
+    slot.paused = false; slot.backgroundAt = this.now(); delete slot.idleAt; slot.status = { state: "unknown", attention: [] };
+  }
   summaries(): Array<{ id: string; paused: boolean } & ProjectActivity> { return [...this.slots].map(([id,s]) => ({ id, paused:s.paused, state:s.status.state,attention:s.status.attention })); }
   observations(): Array<{id:string;paused:boolean;activity:ProjectActivity}> { return [...this.slots].map(([id,s])=>({id,paused:s.paused,activity:s.status})); }
   async refresh():Promise<Array<{id:string;paused:boolean;activity:ProjectActivity}>> {

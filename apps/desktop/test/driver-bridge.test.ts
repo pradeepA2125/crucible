@@ -338,3 +338,55 @@ describe("god mode bridge: after waking", () => {
     expect(a.requests.length).toBe(1);
   });
 });
+
+describe("god mode bridge: review fixes", () => {
+  const NOT_READY = "crucible is not ready for god mode yet; open it in the app once, then try again.";
+  const NOT_SENT = "crucible did not accept that request; it was not sent.";
+
+  it("a project whose approval mode this app has not confirmed is refused before anything is created", async () => {
+    const a = project({ id: "a" });
+    a.processId = async () => { throw new Error("approval is not confirmed"); };
+    const { b } = bridge([a]);
+    expect(await b.handle("send_to_chat", SEND)).toEqual({ ok: false, error: NOT_READY });
+    expect(await b.handle("start_chat", SEND)).toEqual({ ok: false, error: NOT_READY });
+    expect(a.requests).toEqual([]);   // in particular no empty chat was created
+  });
+
+  it("a definite refusal says it was not sent; only an unknown outcome says it may have been", async () => {
+    for (const reply of [{ status: 422, body: { detail: "driver is not valid" } },
+      { status: 409, body: { detail: { code: "driver_unsupported" } } },
+      { status: 409, body: { detail: { code: "project_owner_required" } } },
+      { status: 403, body: {} }]) {
+      const a = project({ id: "a", script: () => reply });
+      expect(await bridge([a]).b.handle("send_to_chat", SEND)).toEqual({ ok: false, error: NOT_SENT });
+      expect(a.requests.length).toBe(1);
+    }
+    const preflight = Object.assign(new Error("401"), { name: "BackendAuthError" });
+    expect(await bridge([project({ id: "a", script: () => preflight })]).b.handle("send_to_chat", SEND)).toEqual({ ok: false, error: NOT_SENT });
+    for (const reply of [new Error("socket hang up"), { status: 500, body: {} }, { status: 502, body: {} }])
+      expect(await bridge([project({ id: "a", script: () => reply })]).b.handle("send_to_chat", SEND)).toEqual({ ok: false, error: UNCLEAR });
+    const badCorrection = project({ id: "a", script: sequence(active(), { status: 422, body: {} }) });
+    expect(await bridge([badCorrection]).b.handle("send_to_chat", SEND)).toEqual({ ok: false, error: NOT_SENT });
+  });
+
+  it("a running chat that names no turn is busy, with no correction attempted", async () => {
+    const a = project({ id: "a", script: () => ({ status: 409, body: { detail: { code: "turn_active", active_turn_id: null } } }) });
+    expect(await bridge([a]).b.handle("send_to_chat", SEND)).toEqual({ ok: false, error: "crucible is busy; try again in a moment." });
+    expect(a.requests.length).toBe(1);
+  });
+
+  it("a stop needs the user's words even when unmarked", async () => {
+    const a = project({ id: "a" });
+    for (const utterance of ["", "   "])
+      expect(await bridge([a]).b.handle("stop_chat", { project: "a", chat_id: CHAT, utterance, marked: false }))
+        .toEqual({ ok: false, error: "That request was not complete." });
+    expect(a.requests).toEqual([]);
+  });
+
+  it("still answers when writing the log fails", async () => {
+    const broken = project();
+    broken.facts = async () => { throw new Error("boom"); };
+    const b = new DriverBridge({ projects: () => [broken], openChat: async () => true, log: () => { throw new Error("disk full"); } });
+    expect(await b.handle("list_projects", {})).toEqual({ ok: false, error: "Something went wrong in the app while doing that." });
+  });
+});

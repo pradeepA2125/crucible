@@ -120,7 +120,8 @@ export function createProjectHost(ports: HostPorts) {
     root, running: () => !!backendURL, refreshed: () => { void listPoller?.refresh(true); },
     facts: async () => {
       const setUp=runtime.isInstalled() && !runtimeUpdate() && !!await runtime.getProviderSettings();
-      if(setUp && backendURL)await readAccess(false);
+      // A running backend is asked now; what was remembered only stands for a paused one.
+      if(setUp && backendURL && !await readAccess(false))return {setUp,role:"unknown",trusted:false};
       return {setUp,role:knownRole,trusted:knownTrusted};
     },
     wake: async () => {
@@ -137,10 +138,14 @@ export function createProjectHost(ports: HostPorts) {
       if(options.detach && response.ok){void response.body?.cancel().catch(()=>{});return {status:response.status,body:null};}
       return {status:response.status,body:await response.json().catch(()=>null)};
     },
+    // The approval process, not the session's: /message checks the id the approval mode
+    // was claimed under, which is a different id from the one that names the owner.
     processId: async () => {
       const access=await readAccess(false);
       if(!access || access.role!=="owner")throw new Error("This app does not control the project.");
-      return access.process_id;
+      const confirmed=await controller.confirmedApprovalProcess();
+      if(!confirmed)throw new Error("This project's approval mode is not confirmed.");
+      return confirmed;
     },
   });
   const readAccess=async(publish=true)=>{
@@ -158,7 +163,7 @@ export function createProjectHost(ports: HostPorts) {
       knownRole=access.role==="owner" && !!ownerFor(backendURL)?"owner":"observer";knownTrusted=projectTrusted;
       if(publish)post({type:"desktop/access",state:access.role,workspace:root,processId:access.process_id,pid:access.pid,client:access.client_name,trusted:projectTrusted,message:access.role==="observer"?"Read only. Use the controlling client, or close it and reopen this project here.":"This client controls the project. Trust never selects Full access automatically."});
       return access;
-    }catch(error){if(!current())return;projectTrusted=false;post({type:"desktop/access",state:"unavailable",workspace:root,message:error instanceof Error?error.message:"Ownership is unavailable."});return;}
+    }catch(error){if(!current())return;projectTrusted=false;knownRole="unknown";knownTrusted=false;post({type:"desktop/access",state:"unavailable",workspace:root,message:error instanceof Error?error.message:"Ownership is unavailable."});return;}
   };
   const clientFactory = (url: string) => { const { base } = normalizeBackendUrl(url); return new HttpBackendClient({ baseUrl: base, fetchFn: gate.fetchFor(base), authToken: gate.tokenFor(base) }); };
   let controller: CrucibleController;
@@ -391,7 +396,9 @@ export function createProjectHost(ports: HostPorts) {
       if (!canDetach() || (await activity()).state!=="idle" || !ownerFor(backendURL)) return false;
       // The driver's requests stop with its backend; a pause that does not happen resumes them.
       await poller?.stop();
-      const paused=await runtime.pause(root); if(paused){backendURL="";projectTrusted=false;}else if(backendURL)poller?.start();return paused;
+      // Whatever the pause does, a backend that is still running keeps being polled.
+      try { const paused=await runtime.pause(root); if(paused){backendURL="";projectTrusted=false;} return paused; }
+      finally { if(backendURL)poller?.start(); }
     }, inspectorSource: () => ({ client: controller.configClient(), threadId: controller.memoryThreadId(), root,
       buildIndex: () => controller.buildDependencyIndex(() => requestProjectIndex(gate, backendURL, root)) }), baselineBackend: currentBaselineBackend(() => controller.configClient()), rejectDraft, hasDraftSubmission: () => drafts.hasSubmission,
     rejectBoundaryDraft: (id: string) => drafts.rejectPrepared(id),

@@ -6,6 +6,8 @@ export interface WiringInput {
   recents: Array<{ id: string; name: string; root: string }>;
   hostOf(id: string): { driverPort(): Port } | undefined;
   isDriver(root: string): boolean;
+  /** God mode started this project's backend: the app must stop treating it as paused. */
+  woken?(id: string): void;
 }
 
 /** Every project in Recents except god mode's own, as the bridge sees them. The host is
@@ -23,7 +25,7 @@ export function driverProjects(input: WiringInput): DriverProject[] {
       open: () => input.hostOf(entry.id) !== undefined,
       running: () => input.hostOf(entry.id)?.driverPort().running() ?? false,
       facts: async () => port().facts(),
-      wake: async () => port().wake(),
+      wake: async () => { await port().wake(); input.woken?.(entry.id); },
       request: async (method, path, options) => port().request(method, path, options),
       processId: async () => port().processId(),
       refreshed: () => { input.hostOf(entry.id)?.driverPort().refreshed(); },

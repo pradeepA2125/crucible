@@ -116,9 +116,14 @@ export class DriverBridge {
       return { ok: true, result: await operation(args) };
     } catch (error) {
       if (error instanceof Refusal) return { ok: false, error: error.message };
-      this.ports.log(`[god mode] ${op} failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+      this.note(`${op} failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
       return { ok: false, error: "Something went wrong in the app while doing that." };
     }
+  }
+
+  /** Logging must never be why an answer is lost: the log is a file and can fail. */
+  private note(text: string): void {
+    try { this.ports.log(`[god mode] ${text}\n`); } catch { /* the answer matters more than the log line */ }
   }
 
   /** What god mode may do in a project (spec Trust rule 6). Reading needs an open, set-up
@@ -163,7 +168,7 @@ export class DriverBridge {
   private async ask(project: DriverProject, method: "GET" | "POST", path: string, options?: RequestOptions): Promise<BackendReply> {
     try { return await project.request(method, path, options); }
     catch (error) {
-      this.ports.log(`[god mode] ${project.name} did not answer ${path}: ${error instanceof Error ? error.message : String(error)}\n`);
+      this.note(`${project.name} did not answer ${path}: ${error instanceof Error ? error.message : String(error)}`);
       throw new Refusal(`${project.name} did not answer.`);
     }
   }
@@ -249,45 +254,67 @@ export class DriverBridge {
     return project;
   }
 
+  /** The approval process id this app has confirmed for the project. A send carries it so
+   * the backend refuses one from an app that has not claimed the project's approval mode.
+   * It is NOT the id in the project's session: that names the owner, this names the policy. */
+  private async confirmed(project: DriverProject): Promise<string> {
+    try { return await project.processId(); }
+    catch (error) {
+      this.note(`${project.name} has no confirmed approval mode: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Refusal(`${project.name} is not ready for god mode yet; open it in the app once, then try again.`);
+    }
+  }
+
+  /** One request that starts or changes work, sorted by what is known about its outcome.
+   * Only an unknown outcome says "may have been delivered": a refusal the backend stated,
+   * or a failure before anything was sent, is a plain "not sent". */
+  private async attempt(project: DriverProject, path: string, options: RequestOptions): Promise<BackendReply> {
+    const notSent = new Refusal(`${project.name} did not accept that request; it was not sent.`);
+    let reply: BackendReply;
+    try { reply = await project.request("POST", path, options); }
+    catch (error) {
+      this.note(`request to ${project.name} ${path} failed: ${String(error)}`);
+      // The gate refuses before a byte leaves; anything else may have reached the backend.
+      if (error instanceof Error && error.name === "BackendAuthError") throw notSent;
+      throw new Refusal(`I couldn't confirm that ${project.name} got it. It may have been delivered: check the chat before sending again.`);
+    }
+    if (reply.status === 200 || reply.status === 409) return reply;
+    if (reply.status === 404) throw new Refusal("That chat no longer exists.");
+    if (reply.status >= 500) throw new Refusal(`I couldn't confirm that ${project.name} got it. It may have been delivered: check the chat before sending again.`);
+    throw notSent;
+  }
+
   /** Pass the user's request to a chat. The bridge never repeats a send whose outcome it
    * cannot confirm: a second copy of a request is worse than being told to check. */
-  private async deliver(project: DriverProject, chat: string, sent: Routed): Promise<"started" | "correction"> {
-    const unclear = new Refusal(`I couldn't confirm that ${project.name} got it. It may have been delivered: check the chat before sending again.`);
+  private async deliver(project: DriverProject, chat: string, sent: Routed, expected_process_id: string): Promise<"started" | "correction"> {
     const driver = { reading: sent.reading, marked: sent.marked };
-    const expected_process_id = await project.processId();
     const base = `/v1/chat/threads/${encodeURIComponent(chat)}`;
-    const send = async (): Promise<BackendReply> => {
-      try { return await project.request("POST", `${base}/message`, { detach: true, body: { content: sent.utterance, driver, expected_process_id } }); }
-      catch (error) { this.ports.log(`[god mode] send to ${project.name} unconfirmed: ${String(error)}\n`); throw unclear; }
-    };
+    const busy = new Refusal(`${project.name} is busy; try again in a moment.`);
+    const notSent = new Refusal(`${project.name} did not accept that request; it was not sent.`);
+    const send = () => this.attempt(project, `${base}/message`, { detach: true, body: { content: sent.utterance, driver, expected_process_id } });
     let reply = await send();
     // The chat is working: the request becomes a correction to exactly the turn that is
     // running. If that turn ended meanwhile, the chat is idle again and one more send
     // starts a turn; a second conflict is left to the user.
-    for (let attempt = 0; reply.status === 409 && detailOf(reply).code === "turn_active"; attempt++) {
-      if (attempt === 1) throw new Refusal(`${project.name} is busy; try again in a moment.`);
-      let correction: BackendReply;
-      try {
-        correction = await project.request("POST", `${base}/conversation`, { body: {
-          message_id: crypto.randomUUID(), text: sent.utterance, intent: "steer",
-          expected_turn_id: detailOf(reply).active_turn_id, expected_process_id, driver } });
-      } catch (error) { this.ports.log(`[god mode] correction to ${project.name} unconfirmed: ${String(error)}\n`); throw unclear; }
+    for (let attempt = 0; reply.status === 409; attempt++) {
+      const detail = detailOf(reply);
+      if (detail.code === "approval_not_confirmed") throw new Refusal(`${project.name} is not ready for god mode yet; open it in the app once, then try again.`);
+      if (detail.code !== "turn_active") throw notSent;
+      if (attempt === 1 || typeof detail.active_turn_id !== "string") throw busy;
+      const correction = await this.attempt(project, `${base}/conversation`, { body: {
+        message_id: crypto.randomUUID(), text: sent.utterance, intent: "steer",
+        expected_turn_id: detail.active_turn_id, expected_process_id, driver } });
       if (correction.status === 200) return "correction";
-      if (correction.status !== 409 || detailOf(correction).code !== "turn_not_active") throw unclear;
+      if (detailOf(correction).code !== "turn_not_active") throw notSent;
       reply = await send();
     }
-    if (reply.status === 200) return "started";
-    if (reply.status === 404) throw new Refusal("That chat no longer exists.");
-    // Refused before anything started: the app has not claimed this project's approval mode.
-    if (reply.status === 409 && detailOf(reply).code === "approval_not_confirmed")
-      throw new Refusal(`${project.name} is not ready for god mode yet; open it in the app once, then try again.`);
-    throw unclear;
+    return "started";
   }
 
   private async sendToChat(args: Args): Promise<Record<string, unknown>> {
     const chat = this.chatId(args), sent = routed(args);
     const project = await this.drivable(args);
-    const delivered = await this.deliver(project, chat, sent);
+    const delivered = await this.deliver(project, chat, sent, await this.confirmed(project));
     project.refreshed();
     return { delivered };
   }
@@ -295,10 +322,13 @@ export class DriverBridge {
   private async startChat(args: Args): Promise<Record<string, unknown>> {
     const sent = routed(args);
     const project = await this.drivable(args);
+    // Before the chat exists: a project that would refuse the send must not be left with
+    // an empty chat for every attempt.
+    const expected = await this.confirmed(project);
     const created = await this.ask(project, "POST", "/v1/chat/threads", { body: { workspace: project.root, title: "New Chat" } });
     const chat = record(created.body).thread_id;
     if (created.status !== 200 || typeof chat !== "string" || !CHAT_ID.test(chat)) throw new Refusal(`${project.name} could not start a chat.`);
-    await this.deliver(project, chat, sent);
+    await this.deliver(project, chat, sent, expected);
     project.refreshed();
     return { chat_id: chat, title: sent.reading.split(/\s+/).filter(Boolean).join(" ").slice(0, 50) };
   }
@@ -306,11 +336,10 @@ export class DriverBridge {
   private async stopChat(args: Args): Promise<Record<string, unknown>> {
     const chat = this.chatId(args);
     const { utterance, marked } = args;
-    if (typeof utterance !== "string" || typeof marked !== "boolean") throw new Refusal(INCOMPLETE);
+    if (typeof utterance !== "string" || !utterance.trim() || typeof marked !== "boolean") throw new Refusal(INCOMPLETE);
     if (marked && !STOP_WORD.test(utterance)) throw new Refusal("I can only stop a chat when you ask me to stop it.");
     const project = await this.drivable(args);
     const reply = await this.ask(project, "POST", `/v1/chat/threads/${encodeURIComponent(chat)}/stop`);
-    if (reply.status === 404) throw new Refusal("That chat no longer exists.");
     if (reply.status !== 200) throw new Refusal(`${project.name} did not answer.`);
     project.refreshed();
     return { stopped: record(reply.body).ok === true };
