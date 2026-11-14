@@ -1614,7 +1614,6 @@ def build_router(
         @router.get("/chat/threads")
         async def list_chat_threads(workspace: str) -> dict:
             from agentd.chat.live_state import thread_status_chip
-
             from agentd.chat_history.status import activity_line
 
             threads = _chat_agent._store.list_threads(workspace)
@@ -1645,6 +1644,8 @@ def build_router(
                 summary["agents_running"] = _chat_agent._store.count_live_agents(t.thread_id)
                 snapshot = (conversation.active_snapshot(t.thread_id)
                             if conversation is not None else None)
+                if t.last_turn is not None and t.last_turn.outcome == "running":
+                    summary["last_turn"] = None  # no outcome yet; turn_active says the rest
                 summary["turn_started_at"] = snapshot.get("started_at") if snapshot else None
                 summary["doing"] = activity_line(snapshot)
                 summaries.append(summary)
@@ -2040,6 +2041,10 @@ def build_router(
             if driver is not None and voice_request is not None:
                 raise HTTPException(
                     status_code=422, detail="driver and voice_request cannot be combined")
+            if driver is not None and not hasattr(_chat_agent, "_driven"):
+                # The legacy handler has no driven state: running the request as a plain
+                # message would skip the rule that driven work is never Full access.
+                raise HTTPException(status_code=409, detail={"code": "driver_unsupported"})
             channel_id = f"chat:{thread_id}"
 
             # Flag-tolerant: only the ChatController detaches turns. The legacy

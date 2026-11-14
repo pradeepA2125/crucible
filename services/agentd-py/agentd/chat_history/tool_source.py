@@ -13,6 +13,7 @@ from agentd.chat_history.reader import (
     PAGE_DEFAULT,
     SEARCH_DEFAULT,
     chat_state,
+    finished_outcome,
     list_chats,
     read_page,
     search_chats,
@@ -189,8 +190,7 @@ class ChatHistoryToolSource:
     def _summary(self, args: dict[str, object]) -> str:
         thread = self._other_chat(args)
         state, gate_kinds = chat_state(thread, self._active_turns())
-        label = state_label(state, gate_kinds,
-                            thread.last_turn.outcome if thread.last_turn else None)
+        label = state_label(state, gate_kinds, finished_outcome(thread))
         body = summarize_chat(thread, anchor_md=self._anchor(thread.thread_id),
                               progress=self._progress(thread.thread_id))
         return f"{thread.title} ({label})\n{body}"

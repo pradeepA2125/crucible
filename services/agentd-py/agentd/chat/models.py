@@ -55,8 +55,12 @@ TurnOutcome = Literal["completed", "failed", "stopped", "provider_stopped"]
 
 class LastTurn(BaseModel):
     """How a chat's most recent turn ended (god mode spec, "New backend data"). A turn that
-    ends by raising a clarify or mode card records nothing: the card is the chat's state."""
-    outcome: TurnOutcome
+    ends by raising a clarify or mode card records nothing: the card is the chat's state.
+
+    "running" is written when a turn starts and replaced when it ends, so a turn the
+    process died in is found at the next startup instead of leaving the outcome of the
+    turn before it. Readers outside the store treat it as "no outcome yet"."""
+    outcome: TurnOutcome | Literal["running"]
     started_at: datetime
     ended_at: datetime
 

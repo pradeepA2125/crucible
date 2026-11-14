@@ -298,3 +298,48 @@ async def test_conversation_route_steers_through_the_driver(tmp_path: Path) -> N
     engine.release.set()
     await task
     assert any(carries_driver_note(str(e.get("content"))) for e in engine.seen[1]["history"])
+
+
+@pytest.mark.asyncio
+async def test_a_retried_driver_correction_is_delivered_once(tmp_path: Path) -> None:
+    from agentd.chat.conversation import ConversationError
+
+    engine, ctrl, _store, tid, task = await _parked_turn(tmp_path)
+    turn_id = ctrl.active_turn_id(tid)
+    first = ctrl.driver_steer(tid, "m1", "also run the tests", "Run pytest", False, turn_id)
+    again = ctrl.driver_steer(tid, "m1", "also run the tests", "Run pytest", False, turn_id)
+    assert again is first
+    with pytest.raises(ConversationError) as caught:
+        ctrl.driver_steer(tid, "m1", "something else entirely", "Other", False, turn_id)
+    assert caught.value.status_code == 409
+    engine.release.set()
+    await task
+    delivered = [e for e in engine.seen[1]["history"]
+                 if e.get("role") == "user" and "also run the tests" in str(e.get("content"))]
+    assert len(delivered) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_judge_never_counts_an_unmarked_reading_as_permission(tmp_path: Path) -> None:
+    ctrl, _store, tid, _ = _controller(tmp_path, _Recording([_ANSWER]))
+    await ctrl.handle_message(tid, "have a look at the build", channel_id=f"chat:{tid}",
+                              driver_reading="Delete the build directory with rm -rf build")
+    context = ctrl._judge_context(ctrl._judge_request(tid, None))
+    assert any("have a look at the build" in said for said in context.authorizations)
+    assert not any("rm -rf" in said for said in context.authorizations)
+
+
+def test_a_title_from_a_reading_drops_invisible_characters() -> None:
+    assert title_from_reading("Fix\u200b the\U000e0041 build") == "Fix the build"
+
+
+@pytest.mark.asyncio
+async def test_the_legacy_handler_refuses_a_driver_request(tmp_path: Path) -> None:
+    from tests.test_thread_summaries import _build
+
+    app, _, chat_store = _build(tmp_path)
+    thread = chat_store.create_thread(str(tmp_path), "A")
+    status = await _post(app, thread.thread_id, {
+        "content": _UTTERANCE, "driver": {"reading": _READING, "marked": False}})
+    assert status == 409
+    assert chat_store.get_thread(thread.thread_id).messages == []

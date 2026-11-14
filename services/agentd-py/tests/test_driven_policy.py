@@ -104,17 +104,94 @@ def test_the_configured_mode_is_unchanged_while_driven(tmp_path: Path) -> None:
         assert ctrl._policy_for(tid) is stricter
 
 
-def test_a_sub_agent_of_a_driven_turn_keeps_auto_after_the_user_takes_the_chat_back(
+def _child(tid: str, turn_id: str, *, no_ask: bool = True):  # type: ignore[no-untyped-def]
+    return SimpleNamespace(thread_id=tid, agent_id=f"agent-{turn_id}", turn_id=turn_id,
+                           team_run_id=None, team_activation_kind=None,
+                           context=SimpleNamespace(no_ask=no_ask, label="worker", name="gp"))
+
+
+def test_work_started_by_a_driven_turn_stays_auto_after_the_user_takes_the_chat_back(
         tmp_path: Path) -> None:
+    """Sub-agents and team members carry the id of the turn that created them. Every later
+    activation of them, and any helper they dispatch, is still the driver's work."""
     ctrl, _store, tid, _ = _full_access(tmp_path)
-    child = SimpleNamespace(thread_id=tid, agent_id="a1")
-    late = SimpleNamespace(thread_id=tid, agent_id="a2")
-    ctrl._driven.mark(tid)
-    ctrl._note_driven_agent(child)
-    ctrl._driven.release(tid)
-    ctrl._note_driven_agent(late)  # started after the user took the chat back
-    assert ctrl._policy_for(tid, child) is ShellPolicy.AUTO
-    assert ctrl._policy_for(tid, late) is ShellPolicy.ALLOW_ALL
+    ctrl._driven_turns.add("driven-turn")
+    assert tid not in ctrl._driven
+    assert ctrl._policy_for(tid, _child(tid, "driven-turn")) is ShellPolicy.AUTO
+    assert ctrl._policy_for(tid, _child(tid, "the-users-own-turn")) is ShellPolicy.ALLOW_ALL
     assert ctrl._policy_for(tid) is ShellPolicy.ALLOW_ALL
-    ctrl._forget_driven_agent(child)
-    assert ctrl._policy_for(tid, child) is ShellPolicy.ALLOW_ALL
+
+
+@pytest.mark.asyncio
+async def test_a_driven_turn_is_remembered_and_a_plain_turn_is_not(tmp_path: Path) -> None:
+    from tests.test_driven_send import _ANSWER, _Recording
+
+    ctrl, _store, tid, _ = _controller(tmp_path, _Recording([_ANSWER]))
+    await ctrl.handle_message(tid, "tell it to tidy up", channel_id=f"chat:{tid}",
+                              driver_reading="Tidy up")
+    assert len(ctrl._driven_turns) == 1
+    await ctrl.handle_message(tid, "thanks", channel_id=f"chat:{tid}")
+    assert len(ctrl._driven_turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_child_command_from_a_driven_turn_is_judged_in_full_access(
+        tmp_path: Path) -> None:
+    ctrl, _store, tid, judge = _full_access(tmp_path)
+    cwd = str(ctrl._workspace_path)
+    plain = await ctrl._child_command_approval_cb(_child(tid, "own"), *_CURL, cwd)
+    assert plain.approved
+    assert judge.actions == []
+    ctrl._driven_turns.add("driven-turn")
+    driven = await ctrl._child_command_approval_cb(_child(tid, "driven-turn"), *_CURL, cwd)
+    # Under Auto a never-ask sub-agent counts as having read untrusted content, so a
+    # command that sends data off the machine is refused instead of run.
+    assert not driven.approved
+    assert driven.denied_by == "policy"
+
+
+@pytest.mark.asyncio
+async def test_typing_into_a_session_is_judged_for_a_driven_chat_in_full_access(
+        tmp_path: Path) -> None:
+    ctrl, _store, tid, judge = _full_access(tmp_path)
+    typed = "rm -rf build && make deploy\n"
+    assert (await ctrl._stdin_approval_cb(tid, f"chat:{tid}", "s1", "bash", typed)).approved
+    assert judge.actions == []
+    ctrl._driven.mark(tid)
+    await ctrl._stdin_approval_cb(tid, f"chat:{tid}", "s1", "bash", typed)
+    assert len(judge.actions) == 1
+
+
+@pytest.mark.asyncio
+async def test_driven_state_survives_a_restart_and_follows_the_stored_messages(
+        tmp_path: Path) -> None:
+    from agentd.chat.controller import ChatController
+    from agentd.orchestrator.broadcaster import EventBroadcaster
+    from tests.test_driven_send import _ANSWER, _Recording
+
+    def restarted(store):  # type: ignore[no-untyped-def]
+        return ChatController(
+            workspace_path=str(tmp_path), reasoning_engine=_Recording([_ANSWER]),
+            thread_store=store, orchestrator=None, broadcaster=EventBroadcaster(),
+            retrieval_client=None, shell_policy=ShellPolicy.ALLOW_ALL)
+
+    ctrl, store, tid, _ = _controller(tmp_path, _Recording([_ANSWER]))
+    await ctrl.handle_message(tid, "tell it to tidy up", channel_id=f"chat:{tid}",
+                              driver_reading="Tidy up")
+    after_driven = restarted(store)
+    assert tid in after_driven._driven
+    assert after_driven._policy_for(tid) is ShellPolicy.AUTO
+    await ctrl.handle_message(tid, "thanks, I'll take it from here", channel_id=f"chat:{tid}")
+    assert tid not in restarted(store)._driven
+
+
+@pytest.mark.asyncio
+async def test_a_message_the_user_queued_takes_the_chat_back(tmp_path: Path) -> None:
+    from tests.test_driven_send import _ANSWER, _Recording
+
+    ctrl, _store, tid, _ = _controller(tmp_path, _Recording([_ANSWER]))
+    ctrl._driven.mark(tid)
+    queued = ctrl.queue_message(tid, "my own follow-up", message_id=None, step_review=None,
+                                plan_mode=None, mentioned_files=None, forced_skills=None)
+    await ctrl.handle_queued_message(tid, queued)
+    assert tid not in ctrl._driven

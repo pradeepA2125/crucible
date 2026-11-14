@@ -113,3 +113,78 @@ def test_set_last_turn_round_trips(tmp_path: Path) -> None:
     assert store.get_thread(t.thread_id).last_turn == LastTurn(
         outcome="failed", started_at=now, ended_at=now)
     assert store.list_threads("/ws")[0].last_turn.outcome == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_running_turn_is_marked_so_a_killed_one_is_not_left_looking_finished(
+        tmp_path: Path) -> None:
+    never = asyncio.Event()
+
+    class _Slow:
+        async def create_controller_step(self, **_kwargs):  # type: ignore[no-untyped-def]
+            await never.wait()
+
+    ctrl, store, tid, _ = _controller(tmp_path, _Slow())
+    now = datetime.now(UTC)
+    store.set_last_turn(tid, LastTurn(outcome="completed", started_at=now, ended_at=now))
+    task = ctrl.launch_turn(tid, ctrl.handle_message(tid, "go", channel_id=f"chat:{tid}"))
+    await asyncio.sleep(0.05)
+    assert store.get_thread(tid).last_turn.outcome == "running"
+    # The process dies here: a fresh controller over the same store reconciles at startup.
+    fresh, _, _, _ = _controller(tmp_path, _Script([_ANSWER]))
+    fresh._store = store
+    assert fresh.reconcile_interrupted_turns() == 1
+    assert store.get_thread(tid).last_turn.outcome == "failed"
+    assert fresh.reconcile_interrupted_turns() == 0
+    await ctrl.stop_turn(tid)
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_a_stop_before_the_loop_starts_records_stopped(tmp_path: Path) -> None:
+    ctrl, store, tid, _ = _controller(tmp_path, _Script([_ANSWER]))
+    now = datetime.now(UTC)
+    store.set_last_turn(tid, LastTurn(outcome="completed", started_at=now, ended_at=now))
+
+    async def stuck_before_the_loop() -> None:
+        await asyncio.Event().wait()
+
+    task = ctrl.launch_turn(tid, stuck_before_the_loop(), channel_id=f"chat:{tid}")
+    await asyncio.sleep(0.02)
+    assert await ctrl.stop_turn(tid)
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    assert store.get_thread(tid).last_turn.outcome == "stopped"
+
+
+def _no_vision(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    async def unsupported(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        return SimpleNamespace(supported=False, reason="no vision")
+
+    monkeypatch.setattr("agentd.providers.image_capabilities.resolve_image_capability",
+                        unsupported)
+
+
+@pytest.mark.asyncio
+async def test_an_image_the_model_cannot_read_records_failed_before_the_loop(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_vision(monkeypatch)
+    ctrl, store, tid, _ = _controller(tmp_path, _Script([_ANSWER]))
+    monkeypatch.setattr(ctrl, "_message_image_refs", lambda *_a, **_k: [{"asset_id": "a"}])
+    await _turn(ctrl, tid)
+    assert store.get_thread(tid).last_turn.outcome == "failed"
+
+
+@pytest.mark.asyncio
+async def test_an_image_in_history_the_model_cannot_read_records_failed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_vision(monkeypatch)
+    ctrl, store, tid, _ = _controller(tmp_path, _Script([_ANSWER]))
+    seed = [{"role": "user", "content": "see this", "image_refs": [{"asset_id": "a"}]}]
+    outcome = await ctrl._run_loop(tid, f"chat:{tid}", "go", seed_history=seed,
+                                   step_review=None)
+    assert outcome.kind == "answer"
+    assert store.get_thread(tid).last_turn.outcome == "failed"

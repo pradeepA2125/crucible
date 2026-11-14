@@ -463,6 +463,12 @@ _reap_subagents = getattr(_chat_agent, "reap_subagents", None)
 if _reap_subagents is not None:
     app.router.add_event_handler("startup", _reap_subagents)
 
+# A turn that was running when the last process died is recorded as failed, so its chat
+# does not keep showing the outcome of the turn before it.
+_reconcile_turns = getattr(_chat_agent, "reconcile_interrupted_turns", None)
+if _reconcile_turns is not None:
+    app.router.add_event_handler("startup", _reconcile_turns)
+
 _chat_memory = getattr(_chat_agent, "_memory_harness", None)
 if _chat_memory is not None:
     _curator = _chat_memory.configure_curator(

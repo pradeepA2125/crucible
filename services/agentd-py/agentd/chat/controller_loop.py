@@ -720,6 +720,9 @@ class ControllerOutcome:
     # pills so the ThinkingBlock reconstructs on reload (mirrors agent.py/ToolLoop).
     thinking_log: list[str] | None = None
     system_notice: bool = False
+    # The turn could not do what was asked (for example the model cannot read an attached
+    # image): shown as a normal answer, recorded as a failed turn.
+    turn_failed: bool = False
 
 
 class ControllerLoop:

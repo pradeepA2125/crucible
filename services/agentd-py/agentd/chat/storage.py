@@ -407,6 +407,27 @@ class ChatThreadStore:
             (last_turn.model_dump_json(), thread_id))
         self._conn.commit()
 
+    def clear_last_turn(self, thread_id: str) -> None:
+        self._conn.execute(
+            "UPDATE chat_threads SET last_turn_json = NULL WHERE thread_id = ?", (thread_id,))
+        self._conn.commit()
+
+    def fail_running_turns(self, ended_at: datetime) -> int:
+        """Startup only: no turn survives a restart, so one still marked running died with
+        the last process. Returns how many were corrected."""
+        rows = self._conn.execute(
+            "SELECT thread_id, last_turn_json FROM chat_threads "
+            "WHERE last_turn_json LIKE '%running%'").fetchall()
+        fixed = 0
+        for row in rows:
+            last = self._last_turn_from_row(row)
+            if last is None or last.outcome != "running":
+                continue
+            self.set_last_turn(row["thread_id"], LastTurn(
+                outcome="failed", started_at=last.started_at, ended_at=ended_at))
+            fixed += 1
+        return fixed
+
     def set_controller_seed(self, thread_id: str, seed: dict | None) -> None:
         """Pin the thread's retrieval seed (frozen cache-prefix head). Written once on
         first compute; replayed verbatim thereafter so the KV prefix survives restart."""

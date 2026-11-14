@@ -196,6 +196,7 @@ async def test_child_command_permission_matrix_and_live_policy(
     child = SimpleNamespace(
         agent_id="child", thread_id=tid,
         context=SimpleNamespace(no_ask=permission == "dontAsk"),
+        turn_id="turn-1",  # every real AgentHandle carries the turn that created it
     )
     tools = child_tool_names(
         ["run_command"], definition_tools=None, permission=permission, may_dispatch=False

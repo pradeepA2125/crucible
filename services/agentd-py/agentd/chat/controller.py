@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from agentd.approvals.auto_gate import AutoGate, is_control_key
@@ -60,14 +60,14 @@ from agentd.chat.conversation import (
     ConversationService,
     progress_snapshot,
 )
-from agentd.chat.edit_session import TurnEditSession
-from agentd.chat.gate_claims import GateClaim
 from agentd.chat.driven import (
     DrivenThreads,
     carries_driver_note,
     driver_request_block,
     title_from_reading,
 )
+from agentd.chat.edit_session import TurnEditSession
+from agentd.chat.gate_claims import GateClaim
 from agentd.chat.models import (
     AgentRecord,
     ChatMessage,
@@ -573,8 +573,11 @@ class ChatController:
         # controller_loop._decide_state_change_correction). Mirrors the task path's
         # CRUCIBLE_SHELL_POLICY / CRUCIBLE_COMMAND_DECISION_TIMEOUT_SEC.
         self._shell_policy = shell_policy
-        self._driven = DrivenThreads()
-        self._driven_agents: set[str] = set()
+        self._driven = DrivenThreads(self._newest_user_message_is_driven)
+        # Turns that ran while their chat was driven. Sub-agents and team members carry
+        # the id of the turn that created them, so their later activations are
+        # recognised as the driver's work after the user takes the chat back.
+        self._driven_turns: set[str] = set()
         # Auto mode's decision order. The judge is attached once the reasoning engine's
         # transport is known; until then it stays None, which makes Auto ask instead.
         self._auto_gate = AutoGate(Path(workspace_path), Path.home(), judge=None)
@@ -745,9 +748,17 @@ class ChatController:
         """A correction the god mode driver routes to this chat's running turn: the user's
         words, with the driver's reading as advice (see chat/driven.py). Sync: the turn
         check and the enqueue have no await between them, as in voice_commit."""
+        text = utterance + driver_request_block(reading, marked=marked)
+        earlier = self._conversation.receipt(thread_id, message_id)
+        if earlier is not None:
+            # A retry of the same message returns its receipt; it is not delivered twice.
+            if earlier.text != text:
+                raise ConversationError(409, {
+                    "code": "message_id_conflict",
+                    "message": "This message_id was already used for a different message."})
+            return earlier
         receipt = self._conversation.enqueue_correction(
-            thread_id, message_id,
-            utterance + driver_request_block(reading, marked=marked), expected_turn_id)
+            thread_id, message_id, text, expected_turn_id)
         self._driven.mark(thread_id)
         taint = self._main_taints.get(thread_id)
         if marked and taint is not None:
@@ -1183,6 +1194,7 @@ class ChatController:
             self._broadcaster.broadcast(channel_id, {
                 "type": "chat_done", "payload": {"error": fallback},
             })
+            self._record_last_turn(thread_id, "failed", datetime.now(UTC))
             return
         if self._rewind is not None and anchor_message_id is not None:
             self._rewind.open_checkpoint(
@@ -1256,6 +1268,7 @@ class ChatController:
         if self._store.get_thread(thread_id) is None:
             return
         self._user_spoke(thread_id, None)
+        self._driven.release(thread_id)  # the user's own message takes the chat back
         # After everything the notice turn wrote: the checkpoint snapshot, the files and the
         # transcript position then agree (spec §5.3).
         self._store.move_message_to_end(thread_id, message_id)
@@ -1334,6 +1347,9 @@ class ChatController:
                 trace_id=traced.ids[0] if traced is not None else None,
                 span_id=traced.ids[1] if traced is not None else None)
             started = datetime.fromisoformat(info.started_at)
+            if turn_id and thread_id in self._driven:
+                self._driven_turns.add(turn_id)
+            self._record_last_turn(thread_id, "running", started)
             try:
                 outcome = await self._run_loop_body(
                     thread_id, channel_id, goal, seed_history=seed_history,
@@ -1345,19 +1361,22 @@ class ChatController:
                 # Sync write before the re-raise, so the stop is on record.
                 self._record_last_turn(thread_id, "stopped", started)
                 raise
-            if outcome.system_notice:
+            if outcome.system_notice or outcome.turn_failed:
                 self._record_last_turn(
                     thread_id,
                     "provider_stopped" if thread_id in self._provider_access else "failed",
                     started)
             elif outcome.kind in ("answer", "submit_changes"):
                 self._record_last_turn(thread_id, "completed", started)
+            else:
+                # Ended by asking (clarify, propose_mode): the card is the chat's state.
+                self._store.clear_last_turn(thread_id)
             if traced is not None:
                 traced.set_outcome(outcome.kind, outcome.text or "",
                                    failed=outcome.system_notice)
             return outcome
 
-    def _record_last_turn(self, thread_id: str, outcome: TurnOutcome,
+    def _record_last_turn(self, thread_id: str, outcome: TurnOutcome | Literal["running"],
                           started_at: datetime) -> None:
         """How this chat's latest turn ended, for other chats and the driver to report.
         Best-effort: a status record never fails the turn it describes."""
@@ -1384,7 +1403,7 @@ class ChatController:
                 getattr(self._reasoning, "_model", ""))
             if not capability.supported:
                 return ControllerOutcome(
-                    "answer", history=seed_history,
+                    "answer", history=seed_history, turn_failed=True,
                     text=("The selected model cannot process images in this conversation; "
                           "choose a supported vision model or rewind before the image. "
                           + capability.reason))
@@ -2670,6 +2689,15 @@ class ChatController:
             await task  # let the cancellation unwind (finally chain runs)
         except asyncio.CancelledError:
             pass
+        # The loop records its own stop; this covers a turn stopped before the loop began
+        # or after it returned, which would otherwise keep the outcome of the turn before.
+        stopped = self._store.get_thread(thread_id)
+        last = stopped.last_turn if stopped is not None else None
+        if last is None or last.outcome != "stopped":
+            self._record_last_turn(
+                thread_id, "stopped",
+                last.started_at if last is not None and last.outcome == "running"
+                else datetime.now(UTC))
         channel_id = f"chat:{thread_id}"
         self._write_breadcrumb(thread_id, channel_id, "✗ Stopped")
         self._broadcaster.broadcast(channel_id, {"type": "chat_done", "payload": {}})
@@ -2774,21 +2802,23 @@ class ChatController:
         if self._shell_policy is not ShellPolicy.ALLOW_ALL:
             return self._shell_policy
         if thread_id in self._driven or (
-                child is not None and child.agent_id in self._driven_agents):
+                child is not None and child.turn_id in self._driven_turns):
             return ShellPolicy.AUTO
         return self._shell_policy
 
     def _policy_value_for(self, thread_id: str, child: AgentHandle | None = None) -> str:
         return self._policy_for(thread_id, child).value
 
-    def _note_driven_agent(self, handle: AgentHandle) -> None:
-        """A sub-agent started while its chat was driven stays under Auto until it ends,
-        even after the user takes the chat back: it is still doing the driver's work."""
-        if handle.thread_id in self._driven:
-            self._driven_agents.add(handle.agent_id)
+    def _newest_user_message_is_driven(self, thread_id: str) -> bool:
+        thread = self._store.get_thread(thread_id)
+        for message in reversed(thread.messages if thread is not None else []):
+            if message.role == "user" and not is_voice_message(message):
+                return bool(message.metadata.get("driver"))
+        return False
 
-    def _forget_driven_agent(self, handle: AgentHandle) -> None:
-        self._driven_agents.discard(handle.agent_id)
+    def reconcile_interrupted_turns(self) -> int:
+        """Startup: a turn still marked running died with the previous process."""
+        return self._store.fail_running_turns(datetime.now(UTC))
 
     def _attach_judge(self, transport_source: TransportSource) -> None:
         self._auto_judge = AutoJudge(
@@ -2890,8 +2920,9 @@ class ChatController:
     ) -> ApprovalOutcome:
         if self._team_tool_refusal(child, "run_command"):
             return ApprovalOutcome.deny("policy")
-        if child.context.no_ask and self._policy_for(child.thread_id, child) != ShellPolicy.ALLOW_ALL:
-            if self._policy_for(child.thread_id, child) == ShellPolicy.AUTO:
+        policy = self._policy_for(child.thread_id, child)
+        if child.context.no_ask and policy != ShellPolicy.ALLOW_ALL:
+            if policy == ShellPolicy.AUTO:
                 decision = await self._auto_gate.decide_escalation(
                     escalation, command, args, self._judge_request(child.thread_id, child))
                 if self._policy_for(child.thread_id, child) != ShellPolicy.AUTO:
@@ -4698,7 +4729,6 @@ class ChatController:
         log = self._write_log_for(thread_id)
         assert log is not None and self._subagents is not None
         log.ensure_agent(ctx.agent_id)
-        self._note_driven_agent(handle)
         handle.write_start_seq = log.seq
         record = self._store.get_agent(ctx.agent_id)
         assert record is not None  # rows are written before any activation runs
@@ -5162,7 +5192,6 @@ class ChatController:
     def _close_child(self, handle: AgentHandle, status: str, report: str) -> ChildResult:
         """The activation's final bookkeeping on every exit (spec §3.2, §5.5, §8)."""
         ctx = handle.context
-        self._forget_driven_agent(handle)
         log = self._write_log_for(handle.thread_id)
         ids = self._store.subtree_agent_ids(ctx.agent_id)
         this_activation = log.files_changed_by(ids) if log is not None else []

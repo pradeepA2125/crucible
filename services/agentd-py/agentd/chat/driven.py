@@ -7,6 +7,9 @@ conversations before sending, the reading is framed as untrusted data and the tu
 marked, because the reading can then carry text from those conversations."""
 from __future__ import annotations
 
+import unicodedata
+from collections.abc import Callable
+
 from agentd.subagents.framing import frame
 from agentd.trust.invisible import scan_invisible
 
@@ -36,21 +39,33 @@ def carries_driver_note(text: str) -> bool:
 def title_from_reading(reading: str) -> str:
     """A new chat's title: the reading says what the chat is for; the user's words to the
     driver ("tell the payments one to…") do not."""
-    return " ".join(reading.split())[:50]
+    # Titles are listed in other chats' results: nothing invisible may ride along
+    # (format characters: zero-width, direction marks, tag characters).
+    visible = "".join(ch for ch in reading if unicodedata.category(ch) != "Cf")
+    return " ".join(visible.split())[:50]
 
 
 class DrivenThreads:
     """Chats the driver has sent to, until the user writes in them themself. A driven chat
-    never runs in Full access. In memory only: a restart ends every turn anyway."""
+    never runs in Full access.
 
-    def __init__(self) -> None:
-        self._ids: set[str] = set()
+    The answer is what the stored messages say: a chat is driven when its newest message
+    from the user was routed by the driver. `lookup` reads that once per chat, so the state
+    survives a restart; `mark` and `release` keep the cached answer current afterwards."""
+
+    def __init__(self, lookup: Callable[[str], bool] | None = None) -> None:
+        self._lookup = lookup
+        self._known: dict[str, bool] = {}
 
     def mark(self, thread_id: str) -> None:
-        self._ids.add(thread_id)
+        self._known[thread_id] = True
 
     def release(self, thread_id: str) -> None:
-        self._ids.discard(thread_id)
+        self._known[thread_id] = False
 
     def __contains__(self, thread_id: object) -> bool:
-        return thread_id in self._ids
+        if not isinstance(thread_id, str):
+            return False
+        if thread_id not in self._known:
+            self._known[thread_id] = bool(self._lookup(thread_id)) if self._lookup else False
+        return self._known[thread_id]

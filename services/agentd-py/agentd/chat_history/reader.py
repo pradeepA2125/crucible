@@ -89,6 +89,12 @@ def chat_state(thread: ChatThread,
     return "idle", ()
 
 
+def finished_outcome(thread: ChatThread) -> TurnOutcome | None:
+    """How the last turn ended; None while one is running or when none is on record."""
+    last = thread.last_turn
+    return last.outcome if last is not None and last.outcome != "running" else None
+
+
 def state_label(state: ChatState, gate_kinds: tuple[str, ...],
                 last_outcome: TurnOutcome | None) -> str:
     """How a chat's state reads in a result row: the cards it waits on, or for an idle
@@ -114,7 +120,7 @@ def list_chats(store: ChatThreadStore, workspace: str, *, exclude_thread_id: str
             thread_id=thread.thread_id, title=thread.title,
             updated_at=thread.messages[-1].timestamp if thread.messages else thread.created_at,
             message_count=len(readable_messages(thread)), state=state, gate_kinds=gate_kinds,
-            last_outcome=thread.last_turn.outcome if thread.last_turn else None))
+            last_outcome=finished_outcome(thread)))
     listings.sort(key=lambda item: item.updated_at, reverse=True)
     start = max(0, offset)
     kept = listings[start:start + max(1, min(limit, LIST_MAX))]
