@@ -1,0 +1,100 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Answer, BackendReply } from "../src/driver/bridge.js";
+import { DriverPoller, RETRY_DELAYS_MS, TAKE_WAIT_SEC } from "../src/driver/poller.js";
+
+type Take = BackendReply | Error | "hang";
+function harness(takes: Take[], handle = vi.fn(async (): Promise<Answer> => ({ ok: true, result: {} }))) {
+  const calls: Array<{ path: string; body: unknown }> = [], delays: number[] = [], log = vi.fn();
+  let n = 0;
+  const idle = { status: 200, body: { requests: [] } };
+  const poller = new DriverPoller({
+    request: async (_method, path, body, signal) => {
+      calls.push({ path, body });
+      if (!path.endsWith("/take")) return { status: 200, body: {} };
+      const next = n < takes.length ? takes[n++]! : "hang";
+      if (next === "hang") return new Promise<BackendReply>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true }));
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    handle, log,
+    delay: async ms => { delays.push(ms); },
+  });
+  return { poller, calls, delays, log, handle, idle };
+}
+const take = (...requests: Array<{ id: string; op: string; args?: object }>): BackendReply =>
+  ({ status: 200, body: { requests: requests.map(r => ({ args: {}, ...r })) } });
+const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+
+describe("god mode poller", () => {
+  it("takes, handles in order, and answers each request", async () => {
+    const order: string[] = [];
+    const handle = vi.fn(async (op: string): Promise<Answer> => { order.push(op); return op === "stop_chat"
+      ? { ok: false, error: "That chat no longer exists." } : { ok: true, result: { op } }; });
+    const { poller, calls } = harness([take({ id: "a1", op: "list_chats", args: { project: null } }, { id: "a2", op: "stop_chat" })], handle);
+    poller.start(); await settle(); await poller.stop();
+    expect(calls[0]).toEqual({ path: "/v1/driver/requests/take", body: { wait: TAKE_WAIT_SEC } });
+    expect(order).toEqual(["list_chats", "stop_chat"]);
+    expect(handle).toHaveBeenNthCalledWith(1, "list_chats", { project: null });
+    expect(calls.slice(1, 3)).toEqual([
+      { path: "/v1/driver/requests/a1/result", body: { ok: true, result: { op: "list_chats" } } },
+      { path: "/v1/driver/requests/a2/result", body: { ok: false, error: "That chat no longer exists." } }]);
+  });
+
+  it("backs off on failures, logs once per run of failures, and recovers", async () => {
+    const down = new Error("ECONNREFUSED");
+    const { poller, delays, log, handle } = harness([down, { status: 503, body: {} }, down, down, down,
+      take({ id: "a1", op: "list_projects" }), down]);
+    poller.start(); await settle(); await poller.stop();
+    expect(delays).toEqual([1000, 2000, 5000, 5000, 5000, 1000]);
+    expect(RETRY_DELAYS_MS).toEqual([1000, 2000, 5000]);
+    expect(handle).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledTimes(2);   // one per run of failures
+  });
+
+  it("a failed answer is logged and the loop goes on", async () => {
+    const { poller, calls, log } = harness([take({ id: "a1", op: "a" }), take({ id: "a2", op: "b" })]);
+    const original = calls.push.bind(calls);
+    let failed = false;
+    calls.push = (entry: { path: string; body: unknown }) => { const n = original(entry);
+      if (entry.path.endsWith("/a1/result") && !failed) { failed = true; throw new Error("reset"); } return n; };
+    poller.start(); await settle(); await poller.stop();
+    expect(calls.map(c => c.path)).toContain("/v1/driver/requests/a2/result");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("a1"));
+  });
+
+  it("ignores requests that are not well formed and ids that are not ids", async () => {
+    const { poller, calls, handle } = harness([{ status: 200, body: { requests: [
+      { id: "../x", op: "list_chats", args: {} }, { id: "a1", op: 7, args: {} }, { id: "a2", op: "list_chats", args: "x" }, { id: "r1", op: "list_chats", args: {} }, null,
+      { id: "0f3a", op: "list_projects", args: {} }] } }]);
+    poller.start(); await settle(); await poller.stop();
+    expect(handle).toHaveBeenCalledTimes(1);
+    expect(calls.filter(c => c.path.endsWith("/result")).map(c => c.path)).toEqual(["/v1/driver/requests/0f3a/result"]);
+  });
+
+  it("stop aborts the open poll and posts nothing for work in flight", async () => {
+    let release!: () => void;
+    const handle = vi.fn(() => new Promise<Answer>(resolve => { release = () => resolve({ ok: true, result: {} }); }));
+    const { poller, calls } = harness([take({ id: "a1", op: "send_to_chat" })], handle);
+    poller.start(); await settle();
+    expect(poller.running).toBe(true);
+    const stopping = poller.stop();
+    release(); await stopping;
+    expect(poller.running).toBe(false);
+    expect(calls.filter(c => c.path.endsWith("/result"))).toEqual([]);
+    const hung = harness([]);
+    hung.poller.start(); await settle(); await hung.poller.stop();   // the hanging take is aborted
+    expect(hung.poller.running).toBe(false);
+  });
+
+  it("start is idempotent, stop on a stopped poller is a no-op, and it can start again", async () => {
+    const { poller, calls } = harness([]);
+    await poller.stop();
+    poller.start(); poller.start(); await settle();
+    expect(calls.filter(c => c.path.endsWith("/take")).length).toBe(1);
+    await poller.stop(); await poller.stop();
+    poller.start(); await settle();
+    expect(poller.running).toBe(true);
+    await poller.stop();
+  });
+});
