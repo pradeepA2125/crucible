@@ -96,7 +96,7 @@ def _capped(text: str) -> str:
     return text
 
 
-def _fit(head: list[str], rows: list[str], tail: Callable[[int], list[str]]) -> str:
+def fit_rows(head: list[str], rows: list[str], tail: Callable[[int], list[str]]) -> str:
     """As many whole rows as fit the budget, with the tail for that many rows. The tail
     carries the cursor, so cutting characters off the end would strand the reader."""
     for shown in range(len(rows), -1, -1):
@@ -170,7 +170,7 @@ class ChatHistoryToolSource:
             return ([f"{left} more chats not shown. Call list_chats with offset={offset + shown}."]
                     if left else [])
 
-        return _fit([], rows, tail)
+        return fit_rows([], rows, tail)
 
     def _search(self, args: dict[str, object]) -> str:
         query = str(args.get("query") or "")
@@ -184,7 +184,7 @@ class ChatHistoryToolSource:
             return f'No chat in this project matches "{query.strip()}".'
         rows = [f"{hit.thread_id} | {hit.title} | #{hit.index} {hit.role} | "
                 f"{_stamp(hit.timestamp)} | {hit.snippet}" for hit in hits]
-        return _fit([], rows, lambda shown: (
+        return fit_rows([], rows, lambda shown: (
             ["More matches not shown; narrow the search."] if shown < len(rows) else []))
 
     def _summary(self, args: dict[str, object]) -> str:
@@ -211,4 +211,4 @@ class ChatHistoryToolSource:
                 lines.append(f"Older messages: call read_chat with before={cursor}.")
             return lines
 
-        return _fit([f"{thread.title}: messages newest first"], rows, tail)
+        return fit_rows([f"{thread.title}: messages newest first"], rows, tail)

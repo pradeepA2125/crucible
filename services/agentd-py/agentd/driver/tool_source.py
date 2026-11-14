@@ -1,0 +1,286 @@
+"""The god mode driver's tools (god mode spec, "The chat tools" and Trust rules 2 to 4).
+
+The driver reads and drives chats in every open project and can do nothing else. None of
+these tools does the work: each asks the desktop app through the request queue, and the app
+carries it out against the right project's backend.
+
+Two things are decided here and never by the model. A send carries the user's own latest
+message word for word, so the receiving chat stores what the user said, not a paraphrase.
+And a send says whether this conversation has read chat content, because from then on the
+driver's reading may carry text from another conversation."""
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from agentd.chat.driven import READING_MAX_CHARS
+from agentd.chat_history.tool_source import fit_rows
+from agentd.driver.requests import HostRequestError, HostRequests
+from agentd.tools.registry import ToolDefinition, ToolOutput
+
+DRIVER_TOOLS = ("list_projects", "list_chats", "search_chats", "chat_summary", "read_chat",
+                "start_chat", "send_to_chat", "stop_chat", "open_chat")
+CONTENT_READS = frozenset({"search_chats", "chat_summary", "read_chat"})
+ACTIONS = frozenset({"start_chat", "send_to_chat", "stop_chat", "open_chat"})
+
+_LIST_DEFAULT, _SEARCH_DEFAULT, _PAGE_DEFAULT = 20, 8, 10
+_NOT_THE_USERS_TURN = (
+    "only the user can start, change, stop or open work. Tell them what you would do and "
+    "wait for them to ask.")
+_BAD_READING = (
+    f"reading must say what the user asked for, in at most {READING_MAX_CHARS} characters.")
+_UNREADABLE = "the desktop app sent an answer this tool could not read."
+
+
+def _text() -> dict[str, object]:
+    return {"type": "string"}
+
+
+def _number() -> dict[str, object]:
+    return {"type": "integer"}
+
+
+def _definition(name: str, description: str, properties: dict[str, dict[str, object]],
+                required: list[str]) -> ToolDefinition:
+    # output_trust stays at its default, untrusted: every result is a record of other
+    # conversations (or names taken from them), framed as data for the driver.
+    return ToolDefinition(name=name, description=description, parameters={
+        "type": "object", "properties": properties, "required": required})
+
+
+_READING = ("Your restatement of what the user asked for, complete enough for the receiving "
+            "chat to act on alone. The user's own words are sent with it automatically.")
+_DEFINITIONS = [
+    _definition("list_projects", "The projects open in the desktop app: id, name, whether "
+                "each is loaded, and whether you can drive it.", {}, []),
+    _definition("list_chats", "Chats in the open projects, newest activity first: project, "
+                "chat id, title, state (working, waiting on a card, idle and how the last "
+                "turn ended), message count. Pass `project` to list one project.",
+                {"project": _text(), "limit": _number(), "offset": _number()}, []),
+    _definition("search_chats", "Find messages containing every word of the query, in all "
+                "open projects or one. Returns the chat and a short snippet.",
+                {"query": _text(), "project": _text(), "limit": _number()}, ["query"]),
+    _definition("chat_summary", "A short account of one chat: its recap, what is running "
+                "now, the first request and the latest messages.",
+                {"project": _text(), "chat_id": _text()}, ["project", "chat_id"]),
+    _definition("read_chat", "One page of a chat's messages, newest first, without tool "
+                "output. Pass `before` from the previous page to go further back.",
+                {"project": _text(), "chat_id": _text(), "before": _number(),
+                 "limit": _number()}, ["project", "chat_id"]),
+    _definition("start_chat", "Start a new chat in a project with the user's request.",
+                {"project": _text(), "reading": {"type": "string", "description": _READING}},
+                ["project", "reading"]),
+    _definition("send_to_chat", "Pass the user's request to an existing chat. If that chat "
+                "is working, it arrives as a correction to the running turn.",
+                {"project": _text(), "chat_id": _text(),
+                 "reading": {"type": "string", "description": _READING}},
+                ["project", "chat_id", "reading"]),
+    _definition("stop_chat", "Stop a chat's running turn.",
+                {"project": _text(), "chat_id": _text()}, ["project", "chat_id"]),
+    _definition("open_chat", "Show a chat on the user's screen. Only when they ask to see it.",
+                {"project": _text(), "chat_id": _text()}, ["project", "chat_id"]),
+]
+
+
+class _Refused(Exception):
+    """The call cannot be made; str() completes the sentence after "Error: "."""
+
+
+def _required(args: dict[str, object], name: str) -> str:
+    value = args.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise _Refused(f"{name} is required.")
+    return value.strip()
+
+
+def _optional(args: dict[str, object], name: str) -> str | None:
+    value = args.get(name)
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _whole_number(args: dict[str, object], name: str, default: int | None) -> int | None:
+    value = args.get(name)
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _Refused(f"{name} must be a whole number.")
+    return value
+
+
+def _items(result: dict[str, object], key: str) -> list[dict[str, object]]:
+    """A list of objects from the app's answer. Anything else is a shape this tool cannot
+    read (a version mismatch), reported as one error instead of a crash."""
+    value = result[key]
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise TypeError(key)
+    return value
+
+
+def _count(result: dict[str, object], key: str) -> int:
+    value = result[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(key)
+    return value
+
+
+def _state_cell(chat: dict[str, object]) -> str:
+    kinds = chat["gate_kinds"]
+    if isinstance(kinds, list) and kinds:
+        return f"{chat['state']} ({', '.join(str(kind) for kind in kinds)})"
+    if chat["state"] == "idle" and chat["last_outcome"]:
+        return f"idle, last turn {str(chat['last_outcome']).replace('_', ' ')}"
+    return str(chat["state"])
+
+
+class DriverToolSource:
+    name = "driver"
+
+    def __init__(self, requests: HostRequests, *, utterance: Callable[[], str],
+                 turn_kind: Callable[[], str],
+                 history_read_content: Callable[[], bool]) -> None:
+        self._requests = requests
+        self._utterance = utterance
+        self._turn_kind = turn_kind
+        self._history_read_content = history_read_content
+        self._read_content = False
+
+    @property
+    def marked(self) -> bool:
+        """This conversation has read chat content, now or in the history still replayed.
+        Listing projects and chats does not count: routing by titles and status is not
+        reading (Pradeep's decision, spec Trust rule 4)."""
+        return self._read_content or self._history_read_content()
+
+    def definitions(self) -> list[ToolDefinition]:
+        return list(_DEFINITIONS)
+
+    def owns(self, tool: str) -> bool:
+        return tool in DRIVER_TOOLS
+
+    async def execute(self, tool: str, args: dict[str, object]) -> ToolOutput:
+        handler = getattr(self, f"_{tool}", None) if tool in DRIVER_TOOLS else None
+        if handler is None:
+            return ToolOutput(output=f"Error: unknown tool '{tool}'", is_error=True)
+        try:
+            output = await handler(args)
+        except (_Refused, HostRequestError) as exc:
+            return ToolOutput(output=f"Error: {exc}", is_error=True)
+        except (KeyError, TypeError, AttributeError, ValueError):
+            # The app answered ok but not in the agreed shape (a version mismatch).
+            return ToolOutput(output=f"Error: {_UNREADABLE}", is_error=True)
+        if tool in CONTENT_READS:
+            self._read_content = True
+        return ToolOutput(output=output)
+
+    # --- reading -------------------------------------------------------------------
+
+    async def _list_projects(self, _args: dict[str, object]) -> str:
+        result = await self._requests.call("list_projects", {})
+        projects = _items(result, "projects")
+        if not projects:
+            return "No projects are open."
+        return fit_rows([], [
+            f"{p['id']} | {p['name']} | {p['state']} | "
+            f"{'can be driven' if p['drivable'] else p['reason']}" for p in projects],
+            lambda _shown: [])
+
+    async def _list_chats(self, args: dict[str, object]) -> str:
+        offset = max(0, _whole_number(args, "offset", 0) or 0)
+        result = await self._requests.call("list_chats", {
+            "project": _optional(args, "project"),
+            "limit": _whole_number(args, "limit", _LIST_DEFAULT), "offset": offset})
+        chats = _items(result, "chats")
+        if not chats:
+            return "No chats in the open projects." if not offset else "No more chats."
+        rows = [f"{c['project_name']} | {c['chat_id']} | {c['title']} | {_state_cell(c)} | "
+                f"{c['message_count']} messages | {c['updated_at']}" for c in chats]
+        remaining = _count(result, "remaining")
+
+        def tail(shown: int) -> list[str]:
+            left = remaining + len(rows) - shown
+            return ([f"{left} more chats not shown. "
+                     f"Call list_chats with offset={offset + shown}."] if left else [])
+
+        return fit_rows([], rows, tail)
+
+    async def _search_chats(self, args: dict[str, object]) -> str:
+        query = _required(args, "query")
+        result = await self._requests.call("search_chats", {
+            "query": query, "project": _optional(args, "project"),
+            "limit": _whole_number(args, "limit", _SEARCH_DEFAULT)})
+        hits = _items(result, "hits")
+        if not hits:
+            return f'No chat matches "{query}".'
+        rows = [f"{h['project_name']} | {h['chat_id']} | {h['title']} | "
+                f"#{h['index']} {h['role']} | {h['timestamp']} | {h['snippet']}" for h in hits]
+        return fit_rows([], rows, lambda shown: (
+            ["More matches not shown; narrow the search."] if shown < len(rows) else []))
+
+    async def _chat_summary(self, args: dict[str, object]) -> str:
+        result = await self._requests.call("chat_summary", {
+            "project": _required(args, "project"), "chat_id": _required(args, "chat_id")})
+        head = f"{result['title']} ({result['state_label']})"
+        return fit_rows([head], str(result["text"]).split("\n"), lambda _shown: [])
+
+    async def _read_chat(self, args: dict[str, object]) -> str:
+        result = await self._requests.call("read_chat", {
+            "project": _required(args, "project"), "chat_id": _required(args, "chat_id"),
+            "before": _whole_number(args, "before", None),
+            "limit": _whole_number(args, "limit", _PAGE_DEFAULT)})
+        messages = _items(result, "messages")
+        rows = [f"#{m['index']} {m['role']} {m['timestamp']}: {m['text']}" for m in messages]
+        omitted, next_before = _count(result, "tool_calls_omitted"), result["next_before"]
+
+        def tail(shown: int) -> list[str]:
+            lines = [f"{omitted} tool calls omitted."] if omitted else []
+            # Rows dropped for the budget are still unread: continue from the last one shown.
+            cursor = messages[shown - 1]["index"] if 0 < shown < len(rows) else next_before
+            if cursor is not None:
+                lines.append(f"Older messages: call read_chat with before={cursor}.")
+            return lines
+
+        return fit_rows([f"{result['title']}: messages newest first"], rows, tail)
+
+    # --- acting --------------------------------------------------------------------
+
+    def _users_turn(self) -> str:
+        """The user's own latest message, when this turn is theirs. Work starts or changes
+        only on the user's word: never on a wake-up, and never on something the driver read."""
+        utterance = self._utterance().strip()
+        if self._turn_kind() != "user" or not utterance:
+            raise _Refused(_NOT_THE_USERS_TURN)
+        return utterance
+
+    def _routed(self, args: dict[str, object], utterance: str) -> dict[str, object]:
+        reading = args.get("reading")
+        if (not isinstance(reading, str) or not reading.strip()
+                or len(reading) > READING_MAX_CHARS):
+            raise _Refused(_BAD_READING)
+        # `utterance` and `marked` are set here; the model's own values for them are dropped.
+        return {"utterance": utterance, "reading": reading.strip(), "marked": self.marked}
+
+    async def _start_chat(self, args: dict[str, object]) -> str:
+        utterance = self._users_turn()
+        project = _required(args, "project")
+        result = await self._requests.call(
+            "start_chat", {"project": project, **self._routed(args, utterance)})
+        return f'Started "{result["title"]}" in {project} (chat {result["chat_id"]}).'
+
+    async def _send_to_chat(self, args: dict[str, object]) -> str:
+        utterance = self._users_turn()
+        result = await self._requests.call("send_to_chat", {
+            "project": _required(args, "project"), "chat_id": _required(args, "chat_id"),
+            **self._routed(args, utterance)})
+        return ("Sent as a correction to the running turn."
+                if result["delivered"] == "correction" else "Sent.")
+
+    async def _stop_chat(self, args: dict[str, object]) -> str:
+        self._users_turn()
+        result = await self._requests.call("stop_chat", {
+            "project": _required(args, "project"), "chat_id": _required(args, "chat_id")})
+        return "Stopped." if result["stopped"] else "That chat was not running."
+
+    async def _open_chat(self, args: dict[str, object]) -> str:
+        self._users_turn()
+        result = await self._requests.call("open_chat", {
+            "project": _required(args, "project"), "chat_id": _required(args, "chat_id")})
+        return "Opened." if result["opened"] else "The app could not open that chat right now."
