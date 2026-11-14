@@ -6,6 +6,7 @@ import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -21,6 +22,7 @@ from agentd.chat.approval import (
 from agentd.chat.models import (
     ChatCommandDecisionRequest,
     ChatMcpDecisionRequest,
+    ChatThread,
     GateAmbiguousError,
     GateNotFoundError,
     TeamPlanDecisionRequest,
@@ -66,6 +68,9 @@ from agentd.workspace.shadow import ShadowWorkspaceManager
 # Backend-internal ChatThread fields kept off the wire: seed substrate for the
 # controller's KV-cache prefix, large and with no UI consumer (and a strict-Zod
 # client would reject the unexpected keys).
+if TYPE_CHECKING:
+    from agentd.chat.controller import ChatController
+
 _THREAD_INTERNAL_FIELDS = {"controller_conversation_history", "controller_retrieval_seed"}
 
 
@@ -1650,6 +1655,81 @@ def build_router(
                 summary["doing"] = activity_line(snapshot)
                 summaries.append(summary)
             return {"threads": summaries}
+
+        def _history_agent() -> ChatController:
+            """The reactive controller, which knows running turns and compaction summaries.
+            The legacy handler cannot describe a chat to another reader."""
+            if not hasattr(_chat_agent, "_active_turns"):
+                raise HTTPException(status_code=409, detail={"code": "chat_history_unsupported"})
+            return _chat_agent  # type: ignore[no-any-return]
+
+        def _own_chat(agent: ChatController, thread_id: str) -> ChatThread:
+            thread = agent._store.get_thread(thread_id)
+            # Another workspace's chat in the same database is as absent as an unknown id.
+            if thread is None or thread.workspace_path != agent._workspace_path:
+                raise HTTPException(status_code=404, detail="Thread not found")
+            return thread
+
+        @router.get("/chat/history/search")
+        async def search_chat_history(
+            workspace: str = Query(min_length=1, max_length=8192),
+            query: str = Query(max_length=1000),
+            limit: int = Query(default=8, ge=1, le=20),
+        ) -> dict[str, object]:
+            """Messages in this project's chats containing every word of the query. Read by
+            the desktop app for the god mode driver; never returns tool output."""
+            from agentd.chat_history.reader import search_chats
+
+            agent = _history_agent()
+            if workspace != agent._workspace_path:
+                return {"hits": []}
+            try:
+                hits = search_chats(agent._store, workspace, query, exclude_thread_id="",
+                                    limit=limit)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return {"hits": [
+                {"chat_id": hit.thread_id, "title": hit.title, "index": hit.index,
+                 "role": hit.role, "snippet": hit.snippet, "timestamp": hit.timestamp}
+                for hit in hits]}
+
+        @router.get("/chat/threads/{thread_id}/summary")
+        async def get_chat_summary(thread_id: str) -> dict[str, object]:
+            """A short account of one chat, assembled from what is stored: no model call."""
+            from agentd.chat_history.reader import (
+                chat_state,
+                finished_outcome,
+                state_label,
+                summarize_chat,
+            )
+
+            agent = _history_agent()
+            thread = _own_chat(agent, thread_id)
+            state, gate_kinds = chat_state(thread, agent._active_turns.keys())
+            return {
+                "title": thread.title,
+                "state_label": state_label(state, gate_kinds, finished_outcome(thread)),
+                "text": summarize_chat(
+                    thread, anchor_md=agent._memory_harness.anchor_markdown(thread_id),
+                    progress=agent._conversation.active_snapshot(thread_id))}
+
+        @router.get("/chat/threads/{thread_id}/page")
+        async def get_chat_page(
+            thread_id: str, before: int | None = Query(default=None, ge=0),
+            limit: int = Query(default=10, ge=1, le=20),
+        ) -> dict[str, object]:
+            """One bounded page of a chat's messages, newest first, without tool output."""
+            from agentd.chat_history.reader import read_page
+
+            agent = _history_agent()
+            thread = _own_chat(agent, thread_id)
+            page = read_page(thread, before=before, limit=limit)
+            return {
+                "title": thread.title,
+                "messages": [{"index": m.index, "role": m.role, "text": m.text,
+                              "timestamp": m.timestamp} for m in page.messages],
+                "next_before": page.next_before,
+                "tool_calls_omitted": page.tool_calls_omitted}
 
         @router.get("/chat/attention")
         async def get_chat_attention(workspace: str) -> list[dict]:

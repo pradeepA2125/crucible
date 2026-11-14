@@ -16,6 +16,10 @@ REVIEWED_READ_ONLY_GET_ROUTES = frozenset({
     ("api/routes.py", "/chat/lifecycle"),  # bounded metadata SELECT and existing registries only
     ("api/routes.py", "/chat/threads/{thread_id}/gate-decision"),  # bounded SELECT only
     ("api/routes.py", "/chat/threads"),
+    # Bounded reads of stored chats for the god mode driver; no state is touched.
+    ("api/routes.py", "/chat/history/search"),
+    ("api/routes.py", "/chat/threads/{thread_id}/summary"),
+    ("api/routes.py", "/chat/threads/{thread_id}/page"),
     ("api/routes.py", "/chat/threads/{thread_id}"),
     ("api/routes.py", "/chat/threads/{thread_id}/agents"),
     ("api/routes.py", "/chat/threads/{thread_id}/agents/{agent_id}"),
