@@ -319,3 +319,22 @@ describe("god mode bridge: actions", () => {
     expect(a.requests).toEqual([]);
   });
 });
+
+describe("god mode bridge: after waking", () => {
+  it("checks again once a paused project is running: what was remembered may be stale", async () => {
+    let role: "owner" | "observer" = "owner";
+    const paused = project({ id: "a", running: false, script: () => ({ status: 200, body: null }),
+      wake: async () => { paused.woken++; paused.isRunning = true; role = "observer"; } });
+    paused.facts = async () => ({ setUp: true, role, trusted: true });
+    expect(await bridge([paused]).b.handle("send_to_chat", SEND))
+      .toEqual({ ok: false, error: "crucible is open in another Crucible client; I can read it but not drive it." });
+    expect([paused.woken, paused.requests.length]).toEqual([1, 0]);
+  });
+
+  it("a project that has not confirmed its approval mode is named, not reported as maybe delivered", async () => {
+    const a = project({ id: "a", script: () => ({ status: 409, body: { detail: { code: "approval_not_confirmed" } } }) });
+    expect(await bridge([a]).b.handle("send_to_chat", SEND))
+      .toEqual({ ok: false, error: "crucible is not ready for god mode yet; open it in the app once, then try again." });
+    expect(a.requests.length).toBe(1);
+  });
+});

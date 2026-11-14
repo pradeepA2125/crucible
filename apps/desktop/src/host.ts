@@ -33,6 +33,8 @@ import { projectFiles } from "./project-files.js";
 import type { Payload } from "./contract.js";
 import type { VoiceThread } from "./voice/host.js";
 import type { ThemeSettings } from "../../vscode-extension/src/theme-settings.js";
+import type { Answer, BackendReply, DriverProject, ProjectFacts, RequestOptions } from "./driver/bridge.js";
+import { DriverPoller } from "./driver/poller.js";
 export interface HostPorts {
   draftPersistence(): boolean;
   provisionRuntime?: Parameters<typeof createDesktopRuntime>[1];
@@ -46,6 +48,9 @@ export interface HostPorts {
   openExternal(url: string): Promise<void>; revealFile(path: string): Promise<void>;
   readTheme(): ThemeSettings; saveTheme(theme: ThemeSettings): Promise<void>;
   log(text: string): void; backendReady(url: string): void;
+  /** Set only for god mode's own project: its backend is the driver, and this carries out
+   *  the requests it hands to the app. */
+  driver?: { handle(op: string, args: Record<string, unknown>): Promise<Answer> };
 }
 export function createProjectHost(ports: HostPorts) {
   const { root } = ports;
@@ -87,12 +92,52 @@ export function createProjectHost(ports: HostPorts) {
     statusBar: { set text(text: string) { post({ type: "desktop/status", text }); }, show() {}, hide() {} },
     authStatus: { text: "", show: () => notice("Backend authorization failed. Reopen the project after checking the runtime logs."), hide() {} },
     showError: async message => { notice(message); return undefined; },
-  },ports.provisionRuntime,ports.canStartRuntime);
+  },ports.provisionRuntime,ports.canStartRuntime,{driver:!!ports.driver});
   // Only a packaged app provisions its own runtime; a development build uses whatever is installed.
   const runtimeUpdate = () => ports.provisionRuntime ? runtimeUpdateNeeded(runtime.installedRuntime(), runtime.bundledManifest()) : null;
   const gate = new BackendGate({ fetch: (input, init) => fetch(input, init), readToken: readBackendToken,
     probe: port => probeHealth(port, { readToken: readBackendToken, fetchRaw: async (url, init) => { const response = await fetch(url, { ...init, redirect: "manual" }); return { status: response.status, body: await response.text() }; } }),
     now: Date.now, report: (_base, ok, reason) => runtime.setAuthError(ok ? null : reason ?? "Unauthorized"),
+  });
+  // What god mode may do here is decided from this project's own session. A paused project
+  // has no session to read, so the last answer is kept; the bridge reads it again after waking.
+  let knownRole: ProjectFacts["role"]="unknown", knownTrusted=false;
+  const poller = ports.driver ? new DriverPoller({
+    request: async (_method, path, body, signal) => {
+      const base=backendURL; if(!base)throw new Error("The driver backend is not running.");
+      const response=await gate.authedFetchFor(base)(`${base}${path}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.any([signal,AbortSignal.timeout(40000)])});
+      return {status:response.status,body:await response.json().catch(()=>null)};
+    },
+    handle: ports.driver.handle, log: ports.log,
+    delay: (ms, signal) => new Promise<void>((resolve, reject) => {
+      const timer=setTimeout(resolve,ms); signal.addEventListener("abort",()=>{clearTimeout(timer);reject(new Error("stopped"));},{once:true}); }),
+  }) : undefined;
+  const driverPort = (): Omit<DriverProject,"id"|"name"|"open"> => ({
+    root, running: () => !!backendURL, refreshed: () => { void listPoller?.refresh(true); },
+    facts: async () => {
+      const setUp=runtime.isInstalled() && !runtimeUpdate() && !!await runtime.getProviderSettings();
+      if(setUp && backendURL)await readAccess(false);
+      return {setUp,role:knownRole,trusted:knownTrusted};
+    },
+    wake: async () => {
+      if(!backendURL)await runtime.startForWorkspace(root);
+      if(!backendURL)throw new Error(`${basename(root)} could not be started.`);
+    },
+    request: async (method, path, options: RequestOptions = {}): Promise<BackendReply> => {
+      const base=backendURL; if(!base)throw new Error("This project's backend is not running.");
+      const url=new URL(`${base}${path}`);
+      for(const [key,value] of Object.entries(options.query??{}))if(value!==undefined)url.searchParams.set(key,String(value));
+      const response=await gate.authedFetchFor(base)(url.toString(),{method,signal:AbortSignal.timeout(15000),
+        ...(options.body!==undefined?{headers:{"content-type":"application/json"},body:JSON.stringify(options.body)}:{})});
+      // A started turn answers with an event stream; the turn is detached, so only the status matters.
+      if(options.detach && response.ok){void response.body?.cancel().catch(()=>{});return {status:response.status,body:null};}
+      return {status:response.status,body:await response.json().catch(()=>null)};
+    },
+    processId: async () => {
+      const access=await readAccess(false);
+      if(!access || access.role!=="owner")throw new Error("This app does not control the project.");
+      return access.process_id;
+    },
   });
   const readAccess=async(publish=true)=>{
     const base=backendURL, read=++accessReads, generation=backendGeneration;
@@ -106,6 +151,7 @@ export function createProjectHost(ports: HostPorts) {
       if(!current())return;
       if(access.workspace!==root)throw new Error("This backend belongs to a different project.");
       projectTrusted=access.role==="owner" && !!ownerFor(backendURL) && access.trusted;
+      knownRole=access.role==="owner" && !!ownerFor(backendURL)?"owner":"observer";knownTrusted=projectTrusted;
       if(publish)post({type:"desktop/access",state:access.role,workspace:root,processId:access.process_id,pid:access.pid,client:access.client_name,trusted:projectTrusted,message:access.role==="observer"?"Read only. Use the controlling client, or close it and reopen this project here.":"This client controls the project. Trust never selects Full access automatically."});
       return access;
     }catch(error){if(!current())return;projectTrusted=false;post({type:"desktop/access",state:"unavailable",workspace:root,message:error instanceof Error?error.message:"Ownership is unavailable."});return;}
@@ -146,7 +192,7 @@ export function createProjectHost(ports: HostPorts) {
   });
   controller.onBackendReachable(() => { void controller.pushPreferences({ autoAccept: !runtime.getStepReview(), planMode: runtime.getPlanMode() }); });
   controller.onAttention(thread => ports.log(`[attention] Thread ${thread} needs a decision.\n`));
-  runtime.onBackendReady(() => { ++backendGeneration; backendURL = runtime.backendUrl(root) ?? ""; ports.backendReady(backendURL); void readAccess(); });
+  runtime.onBackendReady(() => { ++backendGeneration; backendURL = runtime.backendUrl(root) ?? ""; ports.backendReady(backendURL); void readAccess(); if(backendURL)poller?.start(); });
   const settingsDeps = createHostSettingsDeps({ runtimeManager: runtime, workspacePath: root, clientFactory,
     resolveBackendUrl: () => backendURL, setSandboxEnabled: enabled => controller.setSandboxEnabled(enabled),
     openExternal: ports.openExternal, native: {
@@ -307,6 +353,7 @@ export function createProjectHost(ports: HostPorts) {
     }finally{restoring=false;}
   };
   return { projectId, runtime, activity, canDetach, fileRestore, restoreBusy:()=>restoring,
+    driverPort, godModePolling: () => poller?.running ?? false,
     voiceThread,
     terminalLease: async () => {
       if(restoring)throw new Error("Wait for file recovery to finish before launching Your shell.");
@@ -338,7 +385,9 @@ export function createProjectHost(ports: HostPorts) {
     backendRunning: () => !!backendURL,
     pause: async () => {
       if (!canDetach() || (await activity()).state!=="idle" || !ownerFor(backendURL)) return false;
-      const paused=await runtime.pause(root); if(paused){backendURL="";projectTrusted=false;}return paused;
+      // The driver's requests stop with its backend; a pause that does not happen resumes them.
+      await poller?.stop();
+      const paused=await runtime.pause(root); if(paused){backendURL="";projectTrusted=false;}else if(backendURL)poller?.start();return paused;
     }, inspectorSource: () => ({ client: controller.configClient(), threadId: controller.memoryThreadId(), root,
       buildIndex: () => controller.buildDependencyIndex(() => requestProjectIndex(gate, backendURL, root)) }), baselineBackend: currentBaselineBackend(() => controller.configClient()), rejectDraft, hasDraftSubmission: () => drafts.hasSubmission,
     rejectBoundaryDraft: (id: string) => drafts.rejectPrepared(id),
@@ -396,6 +445,7 @@ export function createProjectHost(ports: HostPorts) {
       if(discardDrafts)vault.discardPending();
       else {try{vault.dispose();}catch(error){throw new AggregateError([error],"Project draft cleanup failed. Drafts and work remain available; retry saving or explicitly discard unsaved edits.");}}
       disposed = true; const errors: unknown[] = [];
+      try { await poller?.stop(); } catch (error) { errors.push(error); }
       for (const clean of [() => listPoller?.dispose(), () => controller.dispose(),
         () => view.disposeViewState(), () => files.dispose(), () => drafts.dispose()]) {
         try { clean(); } catch (error) { errors.push(error); }

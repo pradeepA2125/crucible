@@ -81,3 +81,27 @@ it("Setup's own install request does not make its project look busy, so the inst
  expect(seen).toEqual({detachable:true,state:"idle"});
  await host.dispose();
 });
+
+it("a project's driver port reports what it knows and refuses requests while its backend is down",async()=>{
+ const h=fixture();
+ try{
+  const port=h.driverPort();
+  expect(port.running()).toBe(false);
+  expect(await port.facts()).toEqual({setUp:false,role:"unknown",trusted:false});
+  await expect(port.request("GET","/v1/chat/threads")).rejects.toThrow("not running");
+  await expect(port.processId()).rejects.toThrow();
+  expect(h.godModePolling()).toBe(false);
+ }finally{await h.dispose();}
+});
+it("only god mode's own project polls for the driver's requests, from backend ready until it is disposed",async()=>{
+ vi.stubGlobal("fetch",vi.fn(async()=>new Response("{}",{status:503})));
+ const handle=vi.fn(async()=>({ok:true as const,result:{}}));
+ const driver=fixture({driver:{handle}}),plain=fixture();
+ try{
+  expect(driver.godModePolling()).toBe(false);
+  vi.spyOn(driver.runtime,"backendUrl").mockReturnValue("http://127.0.0.1:55701");vi.spyOn(plain.runtime,"backendUrl").mockReturnValue("http://127.0.0.1:55702");
+  (driver.runtime as any).readyListeners[0]();(plain.runtime as any).readyListeners[0]();
+  expect(driver.godModePolling()).toBe(true);expect(plain.godModePolling()).toBe(false);
+ }finally{await driver.dispose();await plain.dispose();}
+ expect(driver.godModePolling()).toBe(false);
+});

@@ -239,7 +239,13 @@ export class DriverBridge {
     const project = this.project(args);
     const admission = await this.admission(project);
     if (!admission.drive) throw new Refusal(admission.reason);
-    await this.awake(project);
+    if (!project.running()) {
+      await this.awake(project);
+      // A paused project's ownership and trust were remembered from when it last ran.
+      // Now that it is running they can be read again, and they are what counts.
+      const fresh = await this.admission(project);
+      if (!fresh.drive) throw new Refusal(fresh.reason);
+    }
     return project;
   }
 
@@ -272,6 +278,9 @@ export class DriverBridge {
     }
     if (reply.status === 200) return "started";
     if (reply.status === 404) throw new Refusal("That chat no longer exists.");
+    // Refused before anything started: the app has not claimed this project's approval mode.
+    if (reply.status === 409 && detailOf(reply).code === "approval_not_confirmed")
+      throw new Refusal(`${project.name} is not ready for god mode yet; open it in the app once, then try again.`);
     throw unclear;
   }
 

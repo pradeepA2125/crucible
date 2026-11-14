@@ -44,7 +44,7 @@ export function runtimeUpdateNeeded(installed: { releaseTag: string } | null, bu
 }
 let starting = 0;
 export const desktopRuntimeStarting = () => starting > 0;
-export function createDesktopRuntime(ports: RuntimePorts, install?: (deps: import("../../vscode-extension/src/runtime/installer.js").InstallerDeps, progress: (p: import("../../vscode-extension/src/runtime/installer.js").ComponentProgress) => void) => Promise<import("../../vscode-extension/src/runtime/installer.js").InstallResult>, canStart:()=>void=()=>{}): RuntimeCore {
+export function createDesktopRuntime(ports: RuntimePorts, install?: (deps: import("../../vscode-extension/src/runtime/installer.js").InstallerDeps, progress: (p: import("../../vscode-extension/src/runtime/installer.js").ComponentProgress) => void) => Promise<import("../../vscode-extension/src/runtime/installer.js").InstallResult>, canStart:()=>void=()=>{}, options: { driver?: boolean } = {}): RuntimeCore {
   let process: BackendProcess | undefined;
   const preflight = () => assertProjectAvailable(project, createNodeProcessDeps(ports.runtimeDir, ports.output), process?.backendHandle?.pid);
   let project = "";
@@ -53,6 +53,10 @@ export function createDesktopRuntime(ports: RuntimePorts, install?: (deps: impor
       const settings = await super.getProviderSettings();
       // Pre-trust desktop projects must never inherit an old allow_all setting.
       if (settings?.extraEnv?.CRUCIBLE_SHELL_POLICY !== undefined) settings.extraEnv.CRUCIBLE_SHELL_POLICY = "ask";
+      // God mode's own backend: it only reads and drives chats, and it marks what it sends
+      // as untrusted once it has read chat content. That mark needs the injection defence,
+      // so the driver always runs with it on, whatever was inherited or configured.
+      if (settings && options.driver) settings.extraEnv = { ...settings.extraEnv, CRUCIBLE_DRIVER_MODE: "1", CRUCIBLE_INJECTION_DEFENSE: "1" };
       return settings;
     }
     override async startForWorkspace(workspace: string) {

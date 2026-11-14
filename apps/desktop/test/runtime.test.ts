@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { assertProjectAvailable, assertInstalledLocalModels, runtimeUpdateNeeded } from "../src/runtime.js";
+import { assertProjectAvailable, assertInstalledLocalModels, createDesktopRuntime, runtimeUpdateNeeded } from "../src/runtime.js";
 import { JsonState } from "../src/store.js";
 import { RuntimeCore } from "../../vscode-extension/src/runtime/runtime-core.js";
 import { buildBackendEnv } from "../../vscode-extension/src/runtime/backend-process.js";
@@ -75,6 +75,27 @@ describe("runtime that is older than the app", () => {
     expect(runtimeUpdateNeeded(null, { releaseTag: "v0.9.4" })).toBeNull();
     expect(runtimeUpdateNeeded({ releaseTag: "v0.9.1" }, null)).toBeNull();
     expect(runtimeUpdateNeeded({ releaseTag: "v0.9.1" }, { releaseTag: "dev-unpinned" })).toBeNull();
+  });
+  it("a driver runtime spawns in driver mode with the injection defence on, and others are untouched", async () => {
+    const root = mkdtempSync(join(tmpdir(), "crucible-desktop-driver-"));
+    try {
+      const make = (name: string, options?: { driver?: boolean }) => {
+        const state = new JsonState(join(root, `${name}-state.json`)), config = new JsonState(join(root, `${name}-preferences.json`));
+        const status = { text: "", show() {}, hide() {} };
+        return createDesktopRuntime({ runtimeDir: root, resourceDir: root, state,
+          secrets: { get: async () => undefined, store: async () => {}, delete: async () => {} }, configuration: () => config,
+          updateGlobalSetting: (key, value) => config.update(key, value),
+          output: { append() {}, appendLine() {}, show() {} }, statusBar: status, authStatus: status, showError: async () => undefined },
+          undefined, () => {}, options);
+      };
+      const driver = make("driver", { driver: true }), plain = make("plain");
+      await driver.saveProvider("chatgpt", "model"); await plain.saveProvider("chatgpt", "model");
+      expect((await driver.getProviderSettings())!.extraEnv).toEqual({ CRUCIBLE_DRIVER_MODE: "1", CRUCIBLE_INJECTION_DEFENSE: "1" });
+      expect((await plain.getProviderSettings())!.extraEnv).toEqual({});
+      const env = buildBackendEnv(root, (await driver.getProviderSettings())!, root);
+      expect([env.CRUCIBLE_DRIVER_MODE, env.CRUCIBLE_INJECTION_DEFENSE]).toEqual(["1", "1"]);
+      await driver.dispose(); await plain.dispose();
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
 
