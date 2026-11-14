@@ -463,6 +463,14 @@ _reap_subagents = getattr(_chat_agent, "reap_subagents", None)
 if _reap_subagents is not None:
     app.router.add_event_handler("startup", _reap_subagents)
 
+# The god mode driver backend only: the desktop app takes the driver's requests here.
+_driver_requests = getattr(_chat_agent, "driver_requests", None)
+if _driver_requests is not None:
+    from agentd.driver.routes import build_driver_router
+
+    app.include_router(build_driver_router(
+        _driver_requests, _chat_thread_store, _chat_workspace_path))
+
 # A turn that was running when the last process died is recorded as failed, so its chat
 # does not keep showing the outcome of the turn before it.
 _reconcile_turns = getattr(_chat_agent, "reconcile_interrupted_turns", None)

@@ -106,9 +106,12 @@ class DefaultReasoningEngine(ReasoningEngine):
         transport: ModelJsonTransport,
         project_instructions_loader: ProjectInstructionsLoader | None = None,
         skill_catalog_loader: object | None = None,
+        driver_mode: bool = False,
     ) -> None:
         self._model = model
         self._transport = transport
+        # The god mode driver backend: its agent gets the driver's own system prompt.
+        self._driver_mode = driver_mode
         self._project_instructions_loader = project_instructions_loader
         self._skill_catalog_loader = skill_catalog_loader
 
@@ -345,6 +348,7 @@ class DefaultReasoningEngine(ReasoningEngine):
             render_ctx=render_ctx, persona=persona, component_sizes=component_sizes,
             memory_v2=bool(plan_context.get("memory_v2")),
             capability_directory=capability_directory,
+            driver=self._driver_mode,
         )
         user_payload = build_controller_step_payload(
             plan_context, history, tool_definitions, phase=phase,

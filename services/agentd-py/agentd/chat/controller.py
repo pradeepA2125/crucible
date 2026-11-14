@@ -102,6 +102,8 @@ from agentd.domain.models import (
     McpToolDecision,
     ShellPolicy,
 )
+from agentd.driver.requests import HostRequests
+from agentd.driver.tool_source import CONTENT_READS, DriverToolSource
 from agentd.instructions.loader import ProjectInstructionsLoader
 from agentd.memory.harness import NO_OP_HARNESS, MemoryHarness
 from agentd.memory.models import ObservedPrompt
@@ -547,8 +549,12 @@ class ChatController:
         rewind_store: RewindStore | None = None,
         vision_capable: bool = False,
         sandbox_runtime: SandboxRuntime | None = None,
+        driver_requests: HostRequests | None = None,
     ) -> None:
         self._workspace_path = workspace_path
+        # Set only on the god mode driver backend: this controller's agent reads and
+        # drives chats through the desktop app and has no other tool (see agentd/driver).
+        self.driver_requests = driver_requests
         self._instructions_loader = ProjectInstructionsLoader(workspace_path)
         # The command sandbox (None in tests and legacy factories: commands run as before).
         self._sandbox = sandbox_runtime
@@ -963,6 +969,13 @@ class ChatController:
         escalation_approval_cb: object | None = None,
         taint: TurnTaint | None = None,
     ) -> AggregatingToolRegistry:
+        if self.driver_requests is not None:
+            # Driver mode: exactly the chat tools, whatever other features are switched on.
+            return AggregatingToolRegistry([DriverToolSource(
+                self.driver_requests,
+                utterance=partial(self._latest_user_text, thread_id),
+                turn_kind=lambda: self._turn_kinds.get(thread_id, "user"),
+                history_read_content=partial(self._driver_has_read_content, thread_id))])
         sources: list[object] = [BuiltinToolSource(
             shadow_root=Path(self._workspace_path),
             real_workspace_path=Path(self._workspace_path),
@@ -1412,7 +1425,9 @@ class ChatController:
         # dispatch (always "ACTIVE"), resolve_clarify ("PLAN"/"ACTIVE"/None
         # defensively). Anything not one of the two legal values falls back to the
         # default, "ACTIVE".
-        sm = ControllerPhaseSM(start=phase if phase in ("PLAN", "ACTIVE") else "ACTIVE")
+        sm = ControllerPhaseSM(
+            start="DRIVER" if self.driver_requests is not None
+            else phase if phase in ("PLAN", "ACTIVE") else "ACTIVE")
         # Request-scoped todo ledger: rehydrate so it survives the PLAN->ACTIVE (mode
         # gate) and clarify-resume loop boundaries within one request.
         ledger = TodoLedger.from_json(self._store.get_controller_todos(thread_id))
@@ -2808,6 +2823,25 @@ class ChatController:
 
     def _policy_value_for(self, thread_id: str, child: AgentHandle | None = None) -> str:
         return self._policy_for(thread_id, child).value
+
+    def _latest_user_text(self, thread_id: str) -> str:
+        """The user's newest message, word for word: what a driver send carries as theirs."""
+        thread = self._store.get_thread(thread_id)
+        for message in reversed(thread.messages if thread is not None else []):
+            if message.role == "user" and not is_voice_message(message):
+                return message.content
+        return ""
+
+    def _driver_has_read_content(self, thread_id: str) -> bool:
+        """Earlier in this driver conversation a chat was searched, summarised or read, so
+        its text may still be in context: in the replayed history, or folded into the
+        compaction summary once that history was evicted."""
+        thread = self._store.get_thread(thread_id)
+        history = (thread.controller_conversation_history if thread is not None else None) or []
+        if any(entry.get("role") == "tool_result" and entry.get("tool") in CONTENT_READS
+               for entry in history):
+            return True
+        return self._memory_harness.anchor_markdown(thread_id) is not None
 
     def _newest_user_message_is_driven(self, thread_id: str) -> bool:
         thread = self._store.get_thread(thread_id)

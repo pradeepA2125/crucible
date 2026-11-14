@@ -72,6 +72,25 @@ def is_chat_history_tools_enabled() -> bool:
     return os.getenv("CRUCIBLE_CHAT_HISTORY_TOOLS", "1").strip().lower() in _TRUTHY
 
 
+def is_driver_mode() -> bool:
+    """This backend is the god mode driver: it belongs to no project and its agent can only
+    read and drive chats through the desktop app (god mode plan 3). Default OFF; the desktop
+    app sets CRUCIBLE_DRIVER_MODE=1 on the one backend it starts for this."""
+    return os.getenv("CRUCIBLE_DRIVER_MODE", "").strip().lower() in _TRUTHY
+
+
+def require_driver_prerequisites() -> None:
+    """The driver marks what it sends as untrusted once it has read chat content, and that
+    mark only acts while the injection defence is on. Without it the rule would be silently
+    void, so the driver refuses to start."""
+    from agentd.trust.config import is_injection_defense_enabled
+
+    if not is_injection_defense_enabled():
+        raise RuntimeError(
+            "CRUCIBLE_DRIVER_MODE needs the injection defence: unset "
+            "CRUCIBLE_INJECTION_DEFENSE (it is on by default) or turn driver mode off.")
+
+
 def is_teams_enabled() -> bool:
     """Agent teams (spec v2 §7–§9). Default ON since Phase 6 (after the live smoke).
     Kill-switch: CRUCIBLE_TEAMS_ENABLED=0 (or false/no/off). Requires sub-agents: inert
@@ -149,6 +168,34 @@ def select_chat_handler(
     the legacy agent takes the raw transport+model directly. shell_policy /
     command_decision_timeout_sec gate run_command in controller EDIT turns (same env
     knobs as the task path); ignored by the legacy ChatAgent (no run_command path)."""
+    if is_driver_mode():
+        # Driver mode implies the controller and uses none of the project collaborators
+        # below (instructions, skills, MCP, sessions, rewind, sandbox).
+        require_driver_prerequisites()
+        import os
+
+        from agentd.chat.controller import ChatController
+        from agentd.domain.models import ShellPolicy
+        from agentd.driver.requests import HostRequests
+        from agentd.memory.config import MemoryConfig
+        from agentd.memory.harness import build_memory_harness
+        from agentd.reasoning.engine import DefaultReasoningEngine
+
+        return ChatController(
+            workspace_path=workspace_path,
+            reasoning_engine=DefaultReasoningEngine(
+                model=model, transport=transport, driver_mode=True),
+            thread_store=thread_store,
+            orchestrator=None,
+            broadcaster=broadcaster,
+            shell_policy=ShellPolicy.ASK,
+            # No workspace scope: compaction only. The driver's conversation is full of
+            # other chats' content, and none of it may be stored or recalled as memory.
+            memory_harness=build_memory_harness(
+                MemoryConfig.from_env(os.environ), transport, model, workspace_path=None,
+                local_models=local_models),
+            driver_requests=HostRequests(),
+        )
     if is_controller_enabled():
         import os
 

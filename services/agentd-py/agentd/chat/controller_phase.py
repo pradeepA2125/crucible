@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from agentd.chat.controller_prompts import _PHASE_TYPES
 
-_VALID_STARTS = ("PLAN", "ACTIVE", "AGENT")
+_VALID_STARTS = ("PLAN", "ACTIVE", "AGENT", "DRIVER")
 
 
 class ControllerPhaseSM:

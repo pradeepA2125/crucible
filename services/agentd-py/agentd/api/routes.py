@@ -321,6 +321,7 @@ def build_router(
         """Feature-flag capabilities for the frontend to gate task-path UI."""
         from agentd.chat.controller_factory import (
             is_controller_enabled,
+            is_driver_mode,
             is_mcp_enabled,
             is_memory_enabled,
             is_skills_enabled,
@@ -345,6 +346,7 @@ def build_router(
             ),
             "skills_enabled": is_skills_enabled(),
             "mcp_enabled": is_mcp_enabled(),
+            "driver_mode": is_driver_mode(),
             "exec_sessions_enabled": is_exec_sessions_enabled(),
             "subagents_enabled": is_subagents_enabled(),
             "teams_enabled": is_teams_enabled() and is_subagents_enabled(),

@@ -102,6 +102,8 @@ _PHASE_TYPES: dict[str, list[str]] = {
     # AGENT: a dispatched sub-agent (spec §4.1). No user to ask (no clarify), no Plan Mode
     # (no propose_mode), and `report` is its only terminal.
     "AGENT": ["tool_calls", "edit", "progress", "report"],
+    # The god mode driver (driver backend only): reads and drives chats, never edits.
+    "DRIVER": ["tool_calls", "answer", "clarify", "progress"],
 }
 
 # Per-variant property/required specs for the TIGHT (oneOf) schema. Each entry is one
@@ -1230,6 +1232,7 @@ def format_controller_system_prompt(
     persona: str | None = None,
     component_sizes: dict[str, int] | None = None,
     capability_directory: str | None = None,
+    driver: bool = False,
 ) -> str:
     """Assemble the controller system prompt. The propose_mode mode-vocabulary block is
     swapped by the task-subsystem flag (default resolved from env) — see the spec. The
@@ -1239,6 +1242,13 @@ def format_controller_system_prompt(
     str.format would misparse as fields."""
     from agentd.chat.controller_factory import is_memory_enabled, is_task_subsystem_enabled
 
+    if driver:
+        # The driver backend's agent is not a coding agent: its whole prompt is its own.
+        # Nothing below applies (no project instructions, skills, memory or tool blocks).
+        from agentd.driver.prompts import DRIVER_SYSTEM_PROMPT
+
+        catalog = json.dumps(tool_definitions, indent=2, sort_keys=True)
+        return DRIVER_SYSTEM_PROMPT.replace("{tools_json}", catalog) + "\n" + FRAMING_SENTENCE + "\n"
     if task_subsystem_enabled is None:
         task_subsystem_enabled = is_task_subsystem_enabled()
     if memory_enabled is None:
@@ -1692,6 +1702,10 @@ def build_controller_step_payload(
                 "(A) or (B) right after. A read-resistant blocker → mark the item 'blocked' or use "
                 "type='clarify'."
             )
+    elif phase == "DRIVER":
+        from agentd.driver.prompts import driver_step_hint
+
+        hint = driver_step_hint(iteration, max_iters)
     elif phase == "AGENT":
         # A dispatched sub-agent (spec §4.3). No skill check (it has no per-iteration
         # triage), no Plan Mode, and `report` is the only terminal. The final hint fires on
