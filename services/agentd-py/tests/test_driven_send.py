@@ -206,3 +206,95 @@ async def test_a_driven_send_to_a_running_chat_is_refused_and_does_not_mark_it(
             await task
         except asyncio.CancelledError:
             pass
+
+
+class _ParkedThenAnswers:
+    """Waits inside its first step until released, then answers; keeps every call."""
+
+    def __init__(self) -> None:
+        self.release = asyncio.Event()
+        self.seen: list[dict] = []
+
+    async def create_controller_step(self, **kwargs):  # type: ignore[no-untyped-def]
+        self.seen.append(kwargs)
+        if len(self.seen) == 1:
+            await self.release.wait()
+        return _ANSWER
+
+
+async def _parked_turn(tmp_path: Path):  # type: ignore[no-untyped-def]
+    engine = _ParkedThenAnswers()
+    ctrl, store, tid, _ = _controller(tmp_path, engine)
+    task = ctrl.launch_turn(tid, ctrl.handle_message(tid, "go", channel_id=f"chat:{tid}"))
+    for _ in range(200):
+        await asyncio.sleep(0.01)
+        if engine.seen:
+            break
+    return engine, ctrl, store, tid, task
+
+
+@pytest.mark.asyncio
+async def test_driver_steer_reaches_the_running_turn_and_marks_it(tmp_path: Path) -> None:
+    engine, ctrl, _store, tid, task = await _parked_turn(tmp_path)
+    receipt = ctrl.driver_steer(tid, "m1", "also run the full test suite",
+                                "Run the whole pytest suite", True, ctrl.active_turn_id(tid))
+    assert receipt.status == "queued"
+    assert tid in ctrl._driven
+    assert ctrl._main_taints[tid].context_tainted
+    engine.release.set()
+    await task
+    assert len(engine.seen) == 2, "the correction did not reach the turn"
+    delivered = [str(e.get("content")) for e in engine.seen[1]["history"]
+                 if e.get("role") == "user"
+                 and "also run the full test suite" in str(e.get("content"))]
+    assert len(delivered) == 1
+    assert delivered[0].startswith("Correction from the user")
+    assert carries_driver_note(delivered[0])
+
+
+@pytest.mark.asyncio
+async def test_an_unmarked_driver_steer_does_not_mark_the_turn(tmp_path: Path) -> None:
+    engine, ctrl, _store, tid, task = await _parked_turn(tmp_path)
+    ctrl.driver_steer(tid, "m1", "also run the tests", "Run pytest", False,
+                      ctrl.active_turn_id(tid))
+    assert tid in ctrl._driven
+    assert not ctrl._main_taints[tid].context_tainted
+    engine.release.set()
+    await task
+
+
+@pytest.mark.asyncio
+async def test_driver_steer_on_an_idle_chat_is_a_conflict(tmp_path: Path) -> None:
+    from agentd.chat.conversation import ConversationError
+
+    ctrl, _store, tid, _ = _controller(tmp_path, _Recording([_ANSWER]))
+    with pytest.raises(ConversationError) as caught:
+        ctrl.driver_steer(tid, "m1", "also run the tests", "Run pytest", False, "no-such-turn")
+    assert caught.value.status_code == 409
+    assert tid not in ctrl._driven
+
+
+async def _converse(app: FastAPI, tid: str, body: dict) -> tuple[int, dict]:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+        response = await client.post(f"/v1/chat/threads/{tid}/conversation", json=body)
+    return response.status_code, response.json()
+
+
+@pytest.mark.asyncio
+async def test_conversation_route_steers_through_the_driver(tmp_path: Path) -> None:
+    engine, ctrl, _store, tid, task = await _parked_turn(tmp_path)
+    ctrl._approval_owned = True  # the route requires a host that has claimed the mode
+    base = {"message_id": "m1", "text": "also run the tests",
+            "expected_turn_id": ctrl.active_turn_id(tid),
+            "expected_process_id": ctrl.approval_state().process_id,
+            "driver": {"reading": "Run pytest", "marked": True}}
+    status, _ = await _converse(_app(ctrl), tid, {**base, "intent": "auto"})
+    assert status == 422
+    assert tid not in ctrl._driven
+    status, body = await _converse(_app(ctrl), tid, {**base, "intent": "steer"})
+    assert status == 200
+    assert body["status"] == "queued"
+    assert tid in ctrl._driven
+    engine.release.set()
+    await task
+    assert any(carries_driver_note(str(e.get("content"))) for e in engine.seen[1]["history"])

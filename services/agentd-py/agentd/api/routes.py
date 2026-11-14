@@ -1805,6 +1805,23 @@ def build_router(
             require_approval(expected_process_id)
             if _chat_agent._store.get_thread(thread_id) is None:
                 raise HTTPException(status_code=404, detail="Thread not found")
+            driver = _driver_field(request)
+            if driver is not None:
+                if intent != "steer":
+                    raise HTTPException(
+                        status_code=422, detail="driver corrections must use intent steer")
+                steer = getattr(_chat_agent, "driver_steer", None)
+                if steer is None:
+                    raise HTTPException(
+                        status_code=409, detail={"code": "conversation_unsupported"})
+                try:
+                    routed: ConversationReceipt = steer(
+                        thread_id, message_id, text.strip(), driver[0], driver[1],
+                        expected_turn_id)
+                except ConversationError as exc:
+                    raise HTTPException(
+                        status_code=exc.status_code, detail=exc.detail) from exc
+                return routed.view()
             converse = getattr(_chat_agent, "converse", None)
             if converse is None:
                 raise HTTPException(status_code=409, detail={"code": "conversation_unsupported"})

@@ -740,6 +740,22 @@ class ChatController:
         return await self._conversation.converse(
             thread_id, message_id, text, intent, expected_turn_id)
 
+    def driver_steer(self, thread_id: str, message_id: str, utterance: str, reading: str,
+                     marked: bool, expected_turn_id: str) -> ConversationReceipt:
+        """A correction the god mode driver routes to this chat's running turn: the user's
+        words, with the driver's reading as advice (see chat/driven.py). Sync: the turn
+        check and the enqueue have no await between them, as in voice_commit."""
+        receipt = self._conversation.enqueue_correction(
+            thread_id, message_id,
+            utterance + driver_request_block(reading, marked=marked), expected_turn_id)
+        self._driven.mark(thread_id)
+        taint = self._main_taints.get(thread_id)
+        if marked and taint is not None:
+            # The reading may carry text from other conversations: for the rest of this
+            # turn Auto asks before anything leaves the machine.
+            taint.mark()
+        return receipt
+
     def conversation_receipt(self, thread_id: str, message_id: str
                              ) -> ConversationReceipt | None:
         return self._conversation.receipt(thread_id, message_id)
