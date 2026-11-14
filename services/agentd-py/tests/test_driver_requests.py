@@ -128,3 +128,44 @@ def test_timeout_comes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> 
     for bad in ("", "abc", "0", "-3"):
         monkeypatch.setenv("CRUCIBLE_DRIVER_HOST_TIMEOUT_SEC", bad)
         assert HostRequests().timeout_sec == 90.0
+
+
+@pytest.mark.asyncio
+async def test_requests_given_back_are_offered_again() -> None:
+    """A poll whose reply never reached the app must not lose what it took."""
+    queue = await _attached()
+    first = asyncio.create_task(queue.call("list_projects", {}))
+    second = asyncio.create_task(queue.call("list_chats", {}))
+    taken = await queue.take(1)
+    assert [r.op for r in taken] == ["list_projects", "list_chats"]
+    queue.answer(taken[0].id, ok=True, result={})  # answered before the give-back
+    queue.give_back(taken)
+    again = await queue.take(0)
+    assert [r.id for r in again] == [taken[1].id]
+    queue.answer(again[0].id, ok=True, result={})
+    await asyncio.gather(first, second)
+
+
+@pytest.mark.asyncio
+async def test_an_app_busy_answering_still_counts_as_connected() -> None:
+    clock = _Clock()
+    queue = HostRequests(clock=clock)
+    await queue.take(0)
+    call = asyncio.create_task(queue.call("start_chat", {}))
+    (request,) = await queue.take(1)
+    clock.now += 29
+    queue.answer(request.id, ok=True, result={})
+    await call
+    clock.now += 5  # 34 s since the last poll, 5 s since the answer
+    assert queue.host_attached()
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_is_told_apart_from_a_refusal() -> None:
+    from agentd.driver.requests import HostTimeout
+
+    queue = HostRequests(timeout_sec=0.05)
+    await queue.take(0)
+    with pytest.raises(HostTimeout):
+        await queue.call("send_to_chat", {})
+    assert issubclass(HostTimeout, HostRequestError)

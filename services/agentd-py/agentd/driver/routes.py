@@ -3,7 +3,7 @@ asks for the reserved conversation. Every route is a POST: taking requests and c
 thread change state, and a GET must never write (backend auth spec §4)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from agentd.chat.storage import ChatThreadStore
 from agentd.driver.requests import AlreadyAnswered, HostRequests, UnknownRequest
@@ -15,13 +15,19 @@ def build_driver_router(requests: HostRequests, store: ChatThreadStore,
     router = APIRouter(prefix="/v1/driver")
 
     @router.post("/requests/take")
-    async def take_requests(body: dict[str, object] | None = None) -> dict[str, object]:
+    async def take_requests(
+            request: Request, body: dict[str, object] | None = None) -> dict[str, object]:
         """Requests waiting for the app. `wait` (seconds) holds the call open until one
         arrives; polling this is also what tells the driver the app is connected."""
         wait = (body or {}).get("wait", 0)
         if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0:
             raise HTTPException(status_code=422, detail="wait must be a non-negative number")
         taken = await requests.take(float(wait))
+        if taken and await request.is_disconnected():
+            # The app stopped waiting (a reload, a restart): a reply written now reaches
+            # nobody, so the next poll gets these instead of the driver waiting them out.
+            requests.give_back(taken)
+            return {"requests": []}
         return {"requests": [{"id": r.id, "op": r.op, "args": r.args} for r in taken]}
 
     @router.post("/requests/{request_id}/result")

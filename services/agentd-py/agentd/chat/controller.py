@@ -555,6 +555,9 @@ class ChatController:
         # Set only on the god mode driver backend: this controller's agent reads and
         # drives chats through the desktop app and has no other tool (see agentd/driver).
         self.driver_requests = driver_requests
+        # Driver mode: what the user said most recently when that was an answer to a
+        # clarify card, which is stored as a breadcrumb and not as a user message.
+        self._driver_utterance: dict[str, str] = {}
         self._instructions_loader = ProjectInstructionsLoader(workspace_path)
         # The command sandbox (None in tests and legacy factories: commands run as before).
         self._sandbox = sandbox_runtime
@@ -973,7 +976,7 @@ class ChatController:
             # Driver mode: exactly the chat tools, whatever other features are switched on.
             return AggregatingToolRegistry([DriverToolSource(
                 self.driver_requests,
-                utterance=partial(self._latest_user_text, thread_id),
+                utterance=partial(self._driver_users_words, thread_id),
                 turn_kind=lambda: self._turn_kinds.get(thread_id, "user"),
                 history_read_content=partial(self._driver_has_read_content, thread_id))])
         sources: list[object] = [BuiltinToolSource(
@@ -1106,6 +1109,7 @@ class ChatController:
     ) -> None:
         """`driver_reading` marks a request the god mode driver routed here: `message` is
         still the user's own words, and the reading only advises (see chat/driven.py)."""
+        self._driver_utterance.pop(thread_id, None)  # a new message is the user's latest word
         thread = self._store.get_thread(thread_id)
         if thread is None:
             raise ValueError(f"Thread {thread_id!r} not found")
@@ -1480,10 +1484,13 @@ class ChatController:
         # A /skill forced-load then overrides it so the body is active from iteration 1.
         active_skills: dict[str, str] = {}
         stored_skill_raw = self._store.get_controller_active_skill(thread_id)
-        if is_skills_enabled() and stored_skill_raw:
+        # The driver follows no skill and no project notes: it is not a coding agent, and
+        # either would be instructions from a folder that is nobody's project.
+        skills_on = is_skills_enabled() and self.driver_requests is None
+        if skills_on and stored_skill_raw:
             stored_skill = json.loads(stored_skill_raw)
             active_skills[stored_skill["name"]] = stored_skill["body"]
-        if is_skills_enabled() and forced_skills:
+        if skills_on and forced_skills:
             self._seed_forced_skills(forced_skills, active_skills)
         active_skill_persist_cb = partial(self._persist_active_skill, thread_id)
         # Same loader class the forced_skills seeding above already uses (own instance —
@@ -1492,7 +1499,7 @@ class ChatController:
         # REQUIRED, without the model having to notice and call read_skill itself
         # (see ControllerLoop._maybe_force_required_subskill).
         skill_catalog_loader = (
-            SkillCatalogLoader(self._workspace_path) if is_skills_enabled() else None)
+            SkillCatalogLoader(self._workspace_path) if skills_on else None)
         # The parent's dispatch_agents (spec §6.1) — only when sub-agents are enabled.
         dispatch_sources: list[object] = (
             [self._dispatch_source(thread_id, turn_id, None)]
@@ -1550,7 +1557,7 @@ class ChatController:
             "goal": goal, "workspace_path": self._workspace_path,
             # run_id keys the per-thread compaction segments + anchored summary.
             "run_id": thread_id}
-        notes = self._untrusted_project_notes()
+        notes = self._untrusted_project_notes() if self.driver_requests is None else None
         if notes is not None:
             plan_context["untrusted_project_notes"] = notes
         if getattr(self._memory_harness, "recall_v2", False):
@@ -2823,6 +2830,11 @@ class ChatController:
 
     def _policy_value_for(self, thread_id: str, child: AgentHandle | None = None) -> str:
         return self._policy_for(thread_id, child).value
+
+    def _driver_users_words(self, thread_id: str) -> str:
+        """What a driver send carries as the user's own words: their answer to a clarify
+        card when that is the latest thing they said, else their newest message."""
+        return self._driver_utterance.get(thread_id) or self._latest_user_text(thread_id)
 
     def _latest_user_text(self, thread_id: str) -> str:
         """The user's newest message, word for word: what a driver send carries as theirs."""
@@ -5595,6 +5607,10 @@ class ChatController:
             self._store.remove_controller_gate(thread_id, gate.gate_id)
         # PERSIST + broadcast (mirror write_chat_breadcrumb): a bare broadcast dies on
         # reload, leaving no record of the Q the agent asked or the A the user gave.
+        if self.driver_requests is not None:
+            # The answer is the latest thing the user said; a send in the turn that
+            # follows must carry it, not the message that led to the question.
+            self._driver_utterance[thread_id] = answer
         self._write_breadcrumb(
             thread_id, channel_id, f"❓ {question} → {answer}",
             authorization={"kind": "clarify_answer",

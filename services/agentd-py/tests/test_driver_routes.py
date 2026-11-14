@@ -107,3 +107,25 @@ def test_every_driver_route_is_a_post(tmp_path: Path) -> None:
     methods = {method for route in app.routes for method in getattr(route, "methods", set())
                if getattr(route, "path", "").startswith("/v1/driver")}
     assert methods == {"POST"}
+
+
+@pytest.mark.asyncio
+async def test_a_poll_whose_client_went_away_gives_its_requests_back(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from starlette.requests import Request
+
+    app, queue, _ = _app(tmp_path)
+    await _post(app, "/requests/take", {})
+    call = asyncio.create_task(queue.call("list_projects", {}))
+    await asyncio.sleep(0.01)
+
+    async def gone(self: Request) -> bool:
+        return True
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Request, "is_disconnected", gone)
+        assert (await _post(app, "/requests/take", {"wait": 1}))[1] == {"requests": []}
+    _, body = await _post(app, "/requests/take", {"wait": 1})
+    (request,) = body["requests"]
+    await _post(app, f"/requests/{request['id']}/result", {"ok": True, "result": {}})
+    assert await call == {}

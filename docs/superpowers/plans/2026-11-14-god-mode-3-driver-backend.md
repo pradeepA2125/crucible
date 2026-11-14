@@ -41,8 +41,10 @@ Requests the driver backend puts on the queue, and what the app answers. `projec
 | `read_chat` | `{project, chat_id, before: int\|null, limit: int}` | `{title, messages: [{index, role, text, timestamp}], next_before: int\|null, tool_calls_omitted: int}` |
 | `start_chat` | `{project, utterance, reading, marked}` | `{chat_id, title}` |
 | `send_to_chat` | `{project, chat_id, utterance, reading, marked}` | `{delivered: "started"\|"correction"}` |
-| `stop_chat` | `{project, chat_id}` | `{stopped: bool}` |
-| `open_chat` | `{project, chat_id}` | `{opened: bool}` |
+| `stop_chat` | `{project, chat_id, utterance, marked}` | `{stopped: bool}` |
+| `open_chat` | `{project, chat_id, utterance, marked}` | `{opened: bool}` |
+
+`stop_chat` and `open_chat` carry the user's words and the mark too (added after review): nothing downstream checks those two, so the app can refuse or confirm one that follows a read of chat content.
 
 An answer is `{ok: true, result: {...}}` or `{ok: false, error: "<one sentence for the user>"}`. The app uses `ok: false` for every refusal it owns: a project that is read-only for god mode, not set up, not found, or a chat that no longer exists.
 

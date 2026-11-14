@@ -27,6 +27,10 @@ class HostRequestError(Exception):
     can say to the user."""
 
 
+class HostTimeout(HostRequestError):
+    """No answer came in time. The app may still have carried the request out."""
+
+
 class UnknownRequest(KeyError):
     """No request with this id is waiting (never existed, timed out, or was cancelled)."""
 
@@ -79,7 +83,7 @@ class HostRequests:
         try:
             return await asyncio.wait_for(answer, timeout=self.timeout_sec)
         except TimeoutError:
-            raise HostRequestError("The desktop app did not answer in time.") from None
+            raise HostTimeout("The desktop app did not answer in time.") from None
         finally:
             # Timeout and cancellation both end here: nothing stays pending.
             self._waiting.pop(request.id, None)
@@ -98,6 +102,14 @@ class HostRequests:
         handed, self._unsent = self._unsent, []
         return handed
 
+    def give_back(self, taken: list[HostRequest]) -> None:
+        """Offer again what a poll took but could not deliver (its client had gone). A
+        request that was answered or given up on meanwhile is not offered twice."""
+        returned = [r for r in taken if r.id in self._waiting and not self._waiting[r.id].done()]
+        if returned:
+            self._unsent = returned + self._unsent
+            self._arrived.set()
+
     def answer(self, request_id: str, *, ok: bool, result: dict[str, object] | None = None,
                error: str = "") -> None:
         waiting = self._waiting.get(request_id)
@@ -106,6 +118,8 @@ class HostRequests:
                 raise AlreadyAnswered(request_id)
             raise UnknownRequest(request_id)
         self._answered[request_id] = None
+        # An app that is answering is connected, even if one request kept it from polling.
+        self._last_poll = self._clock()
         while len(self._answered) > _ANSWERED_LIMIT:
             del self._answered[next(iter(self._answered))]
         if ok:

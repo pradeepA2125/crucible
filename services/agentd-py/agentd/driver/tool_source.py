@@ -10,12 +10,15 @@ And a send says whether this conversation has read chat content, because from th
 driver's reading may carry text from another conversation."""
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 from agentd.chat.driven import READING_MAX_CHARS
 from agentd.chat_history.tool_source import fit_rows
-from agentd.driver.requests import HostRequestError, HostRequests
+from agentd.driver.requests import HostRequestError, HostRequests, HostTimeout
 from agentd.tools.registry import ToolDefinition, ToolOutput
+
+logger = logging.getLogger(__name__)
 
 DRIVER_TOOLS = ("list_projects", "list_chats", "search_chats", "chat_summary", "read_chat",
                 "start_chat", "send_to_chat", "stop_chat", "open_chat")
@@ -29,6 +32,13 @@ _NOT_THE_USERS_TURN = (
 _BAD_READING = (
     f"reading must say what the user asked for, in at most {READING_MAX_CHARS} characters.")
 _UNREADABLE = "the desktop app sent an answer this tool could not read."
+# After an action with no clear answer the model must not simply repeat it: the app may
+# have delivered the request and only its answer was late or unreadable.
+_MAYBE_DONE = (" The request may still have been delivered: check the chat with list_chats or "
+               "read_chat before trying again.")
+# Text from the app (titles, refusals, message text) is bounded here too, so no single
+# field can exceed a result's budget or leave a page with no row that fits.
+_ROW_MAX, _ERROR_MAX, _TITLE_MAX = 1000, 300, 80
 
 
 def _text() -> dict[str, object]:
@@ -106,19 +116,36 @@ def _whole_number(args: dict[str, object], name: str, default: int | None) -> in
     return value
 
 
-def _items(result: dict[str, object], key: str) -> list[dict[str, object]]:
-    """A list of objects from the app's answer. Anything else is a shape this tool cannot
-    read (a version mismatch), reported as one error instead of a crash."""
-    value = result[key]
-    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
-        raise TypeError(key)
+class _BadShape(Exception):
+    """The app answered ok, but not in the agreed shape (a version mismatch)."""
+
+
+def _clip(text: object, limit: int) -> str:
+    flat = str(text)
+    return flat if len(flat) <= limit else flat[:limit - 1] + "…"
+
+
+def _get(result: dict[str, object], key: str) -> object:
+    if key not in result:
+        raise _BadShape(key)
+    return result[key]
+
+
+def _items(result: dict[str, object], key: str, fields: tuple[str, ...]
+           ) -> list[dict[str, object]]:
+    """A list of objects that each carry `fields`, from the app's answer."""
+    value = _get(result, key)
+    if not isinstance(value, list) or not all(
+            isinstance(item, dict) and all(field in item for field in fields)
+            for item in value):
+        raise _BadShape(key)
     return value
 
 
 def _count(result: dict[str, object], key: str) -> int:
-    value = result[key]
+    value = _get(result, key)
     if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(key)
+        raise _BadShape(key)
     return value
 
 
@@ -160,13 +187,20 @@ class DriverToolSource:
         handler = getattr(self, f"_{tool}", None) if tool in DRIVER_TOOLS else None
         if handler is None:
             return ToolOutput(output=f"Error: unknown tool '{tool}'", is_error=True)
+        unclear = _MAYBE_DONE if tool in ACTIONS else ""
         try:
             output = await handler(args)
-        except (_Refused, HostRequestError) as exc:
+        except _Refused as exc:
             return ToolOutput(output=f"Error: {exc}", is_error=True)
-        except (KeyError, TypeError, AttributeError, ValueError):
-            # The app answered ok but not in the agreed shape (a version mismatch).
-            return ToolOutput(output=f"Error: {_UNREADABLE}", is_error=True)
+        except HostTimeout as exc:
+            return ToolOutput(output=f"Error: {exc}{unclear}", is_error=True)
+        except HostRequestError as exc:
+            return ToolOutput(output=f"Error: {_clip(exc, _ERROR_MAX)}", is_error=True)
+        except _BadShape as exc:
+            # Only this: a defect in our own code must surface as itself, not as this.
+            logger.warning("[driver] unreadable answer from the app (op=%s, field=%s)",
+                           tool, exc)
+            return ToolOutput(output=f"Error: {_UNREADABLE}{unclear}", is_error=True)
         if tool in CONTENT_READS:
             self._read_content = True
         return ToolOutput(output=output)
@@ -175,12 +209,12 @@ class DriverToolSource:
 
     async def _list_projects(self, _args: dict[str, object]) -> str:
         result = await self._requests.call("list_projects", {})
-        projects = _items(result, "projects")
+        projects = _items(result, "projects", ("id", "name", "state", "drivable", "reason"))
         if not projects:
             return "No projects are open."
-        return fit_rows([], [
+        return fit_rows([], [_clip(
             f"{p['id']} | {p['name']} | {p['state']} | "
-            f"{'can be driven' if p['drivable'] else p['reason']}" for p in projects],
+            f"{'can be driven' if p['drivable'] else p['reason']}", _ROW_MAX) for p in projects],
             lambda _shown: [])
 
     async def _list_chats(self, args: dict[str, object]) -> str:
@@ -188,11 +222,14 @@ class DriverToolSource:
         result = await self._requests.call("list_chats", {
             "project": _optional(args, "project"),
             "limit": _whole_number(args, "limit", _LIST_DEFAULT), "offset": offset})
-        chats = _items(result, "chats")
+        chats = _items(result, "chats", (
+            "project_name", "chat_id", "title", "state", "gate_kinds", "last_outcome",
+            "message_count", "updated_at"))
         if not chats:
             return "No chats in the open projects." if not offset else "No more chats."
-        rows = [f"{c['project_name']} | {c['chat_id']} | {c['title']} | {_state_cell(c)} | "
-                f"{c['message_count']} messages | {c['updated_at']}" for c in chats]
+        rows = [_clip(
+            f"{c['project_name']} | {c['chat_id']} | {c['title']} | {_state_cell(c)} | "
+            f"{c['message_count']} messages | {c['updated_at']}", _ROW_MAX) for c in chats]
         remaining = _count(result, "remaining")
 
         def tail(shown: int) -> list[str]:
@@ -207,28 +244,34 @@ class DriverToolSource:
         result = await self._requests.call("search_chats", {
             "query": query, "project": _optional(args, "project"),
             "limit": _whole_number(args, "limit", _SEARCH_DEFAULT)})
-        hits = _items(result, "hits")
+        hits = _items(result, "hits", (
+            "project_name", "chat_id", "title", "index", "role", "timestamp", "snippet"))
         if not hits:
             return f'No chat matches "{query}".'
-        rows = [f"{h['project_name']} | {h['chat_id']} | {h['title']} | "
-                f"#{h['index']} {h['role']} | {h['timestamp']} | {h['snippet']}" for h in hits]
+        rows = [_clip(
+            f"{h['project_name']} | {h['chat_id']} | {h['title']} | "
+            f"#{h['index']} {h['role']} | {h['timestamp']} | {h['snippet']}", _ROW_MAX)
+            for h in hits]
         return fit_rows([], rows, lambda shown: (
             ["More matches not shown; narrow the search."] if shown < len(rows) else []))
 
     async def _chat_summary(self, args: dict[str, object]) -> str:
         result = await self._requests.call("chat_summary", {
             "project": _required(args, "project"), "chat_id": _required(args, "chat_id")})
-        head = f"{result['title']} ({result['state_label']})"
-        return fit_rows([head], str(result["text"]).split("\n"), lambda _shown: [])
+        head = _clip(f"{_get(result, 'title')} ({_get(result, 'state_label')})", _ROW_MAX)
+        rows = [_clip(line, _ROW_MAX) for line in str(_get(result, "text")).split("\n")]
+        return fit_rows([head], rows, lambda shown: (
+            ["The rest of the summary was cut to fit."] if shown < len(rows) else []))
 
     async def _read_chat(self, args: dict[str, object]) -> str:
         result = await self._requests.call("read_chat", {
             "project": _required(args, "project"), "chat_id": _required(args, "chat_id"),
             "before": _whole_number(args, "before", None),
             "limit": _whole_number(args, "limit", _PAGE_DEFAULT)})
-        messages = _items(result, "messages")
-        rows = [f"#{m['index']} {m['role']} {m['timestamp']}: {m['text']}" for m in messages]
-        omitted, next_before = _count(result, "tool_calls_omitted"), result["next_before"]
+        messages = _items(result, "messages", ("index", "role", "timestamp", "text"))
+        rows = [_clip(f"#{m['index']} {m['role']} {m['timestamp']}: {m['text']}", _ROW_MAX)
+                for m in messages]
+        omitted, next_before = _count(result, "tool_calls_omitted"), _get(result, "next_before")
 
         def tail(shown: int) -> list[str]:
             lines = [f"{omitted} tool calls omitted."] if omitted else []
@@ -238,7 +281,8 @@ class DriverToolSource:
                 lines.append(f"Older messages: call read_chat with before={cursor}.")
             return lines
 
-        return fit_rows([f"{result['title']}: messages newest first"], rows, tail)
+        head = _clip(f"{_get(result, 'title')}: messages newest first", _ROW_MAX)
+        return fit_rows([head], rows, tail)
 
     # --- acting --------------------------------------------------------------------
 
@@ -263,7 +307,8 @@ class DriverToolSource:
         project = _required(args, "project")
         result = await self._requests.call(
             "start_chat", {"project": project, **self._routed(args, utterance)})
-        return f'Started "{result["title"]}" in {project} (chat {result["chat_id"]}).'
+        title = _clip(_get(result, "title"), _TITLE_MAX)
+        return f'Started "{title}" in {project} (chat {_get(result, "chat_id")}).'
 
     async def _send_to_chat(self, args: dict[str, object]) -> str:
         utterance = self._users_turn()
@@ -271,16 +316,22 @@ class DriverToolSource:
             "project": _required(args, "project"), "chat_id": _required(args, "chat_id"),
             **self._routed(args, utterance)})
         return ("Sent as a correction to the running turn."
-                if result["delivered"] == "correction" else "Sent.")
+                if _get(result, "delivered") == "correction" else "Sent.")
+
+    def _targeted(self, args: dict[str, object], utterance: str) -> dict[str, object]:
+        """Stop and open carry no reading, but the app still gets the user's words and the
+        mark: nothing downstream checks these two, so the app can refuse or confirm one
+        that follows a read of chat content."""
+        return {"project": _required(args, "project"), "chat_id": _required(args, "chat_id"),
+                "utterance": utterance, "marked": self.marked}
 
     async def _stop_chat(self, args: dict[str, object]) -> str:
-        self._users_turn()
-        result = await self._requests.call("stop_chat", {
-            "project": _required(args, "project"), "chat_id": _required(args, "chat_id")})
-        return "Stopped." if result["stopped"] else "That chat was not running."
+        result = await self._requests.call(
+            "stop_chat", self._targeted(args, self._users_turn()))
+        return "Stopped." if _get(result, "stopped") else "That chat was not running."
 
     async def _open_chat(self, args: dict[str, object]) -> str:
-        self._users_turn()
-        result = await self._requests.call("open_chat", {
-            "project": _required(args, "project"), "chat_id": _required(args, "chat_id")})
-        return "Opened." if result["opened"] else "The app could not open that chat right now."
+        result = await self._requests.call(
+            "open_chat", self._targeted(args, self._users_turn()))
+        return ("Opened." if _get(result, "opened")
+                else "The app could not open that chat right now.")

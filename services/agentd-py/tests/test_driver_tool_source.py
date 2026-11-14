@@ -177,6 +177,12 @@ async def test_a_send_carries_the_users_words_and_the_computed_mark() -> None:
         assert host.asked[-1] == ("send_to_chat", {
             "project": "p1", "chat_id": "chat-1", "utterance": _UTTERANCE,
             "reading": "Run pytest", "marked": True})
+        await _run(src, "stop_chat", project="p1", chat_id="chat-1", marked=False)
+        assert host.asked[-1] == ("stop_chat", {
+            "project": "p1", "chat_id": "chat-1", "utterance": _UTTERANCE, "marked": True})
+        await _run(src, "open_chat", project="p1", chat_id="chat-1")
+        assert host.asked[-1] == ("open_chat", {
+            "project": "p1", "chat_id": "chat-1", "utterance": _UTTERANCE, "marked": True})
 
 
 @pytest.mark.asyncio
@@ -282,3 +288,64 @@ async def test_every_result_stays_within_4000_characters() -> None:
         last_index = int(rows[-1].split(" ")[0][1:])
         assert page.splitlines()[-1] == (
             f"Older messages: call read_chat with before={last_index}.")
+
+
+_MAYBE = (" The request may still have been delivered: check the chat with list_chats or "
+          "read_chat before trying again.")
+
+
+@pytest.mark.asyncio
+async def test_an_action_that_got_no_clear_answer_warns_against_repeating_it() -> None:
+    """A send the app delivered but answered late, or answered unreadably, must not read
+    as a plain failure: the model would send it again."""
+    silent = HostRequests(timeout_sec=0.05)
+    await silent.take(0)
+    src = DriverToolSource(silent, utterance=lambda: _UTTERANCE, turn_kind=lambda: "user",
+                           history_read_content=lambda: False)
+    late = await _run(src, "send_to_chat", project="p1", chat_id="c", reading="x")
+    assert late.is_error
+    assert late.output == "Error: The desktop app did not answer in time." + _MAYBE
+    reading = await _run(src, "list_chats")
+    assert reading.output == "Error: The desktop app did not answer in time."
+    async with _Host({"start_chat": lambda a: {}}) as host:
+        odd = await _run(_source(host), "start_chat", project="p1", reading="x")
+        assert odd.output == (
+            "Error: the desktop app sent an answer this tool could not read." + _MAYBE)
+
+
+@pytest.mark.asyncio
+async def test_a_defect_on_our_side_is_not_reported_as_a_bad_answer(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentd.driver import tool_source
+
+    def broken(*_args: object) -> str:
+        raise TypeError("a real bug")
+
+    monkeypatch.setattr(tool_source, "fit_rows", broken)
+    async with _Host() as host:
+        with pytest.raises(TypeError, match="a real bug"):
+            await _run(_source(host), "list_chats")
+
+
+@pytest.mark.asyncio
+async def test_long_host_text_cannot_blow_the_budget_or_stall_paging() -> None:
+    huge = {
+        "send_to_chat": lambda a: {"refuse": "E" * 9000},
+        "start_chat": lambda a: {"chat_id": "chat-9", "title": "T" * 9000},
+        "chat_summary": lambda a: {"title": "Sum", "state_label": "idle",
+                                   "text": "\n".join("line " + "s" * 400 for _ in range(40))},
+        "read_chat": lambda a: {"title": "Long", "next_before": 1, "tool_calls_omitted": 0,
+                                "messages": [{"index": 7, "role": "user", "text": "w" * 9000,
+                                              "timestamp": _STAMP}]}}
+    async with _Host(huge) as host:
+        src = _source(host)
+        for out in (await _run(src, "send_to_chat", project="p1", chat_id="c", reading="x"),
+                    await _run(src, "start_chat", project="p1", reading="x"),
+                    await _run(src, "chat_summary", project="p1", chat_id="c"),
+                    await _run(src, "read_chat", project="p1", chat_id="c")):
+            assert len(out.output) <= 4000
+        summary = (await _run(src, "chat_summary", project="p1", chat_id="c")).output
+        assert summary.splitlines()[-1] == "The rest of the summary was cut to fit."
+        page = (await _run(src, "read_chat", project="p1", chat_id="c")).output
+        assert page.splitlines()[1].startswith("#7 user ")  # the row is shown, clipped
+        assert page.splitlines()[-1] == "Older messages: call read_chat with before=1."

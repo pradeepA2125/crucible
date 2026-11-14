@@ -120,7 +120,7 @@ async def test_a_driver_turn_runs_in_the_driver_phase_with_only_its_tools(tmp_pa
 async def test_an_edit_or_command_cannot_run_in_driver_mode(tmp_path: Path) -> None:
     (tmp_path / "a.py").write_text("x = 1\n")
     edit = {"type": "edit", "thought": "t", "patch_ops": [
-        {"op": "search_replace", "path": "a.py", "search": "x = 1", "replace": "x = 2"}]}
+        {"op": "search_replace", "file": "a.py", "search": "x = 1", "replace": "x = 2"}]}
     engine = _Recording([
         edit, _call("run_command", {"command": "touch", "args": ["pwned"]}),
         _call("read_file", {"path": "a.py"}), _ANSWER])
@@ -133,6 +133,10 @@ async def test_an_edit_or_command_cannot_run_in_driver_mode(tmp_path: Path) -> N
         thread = store.get_thread(tid)
         assert thread.pending_controller_gates == []
         assert thread.messages[-1].content == "ok"
+        # Each refused step cost an iteration and the turn went on to the answer.
+        assert len(engine.seen) == 4
+        refused = " ".join(str(e.get("content")) for e in engine.seen[3]["history"])
+        assert "unknown tool" in refused.lower() or "not available" in refused.lower()
 
 
 @pytest.mark.asyncio
@@ -248,3 +252,59 @@ def test_an_ordinary_backend_is_untouched(
     names = {d.name for d in handler._build_registry(thread_id=tid).definitions()}
     assert "read_file" in names
     assert not names & set(DRIVER_TOOLS)
+
+
+@pytest.mark.asyncio
+async def test_a_clarify_answer_is_the_users_words_for_the_send_that_follows(
+        tmp_path: Path) -> None:
+    clarify = {"type": "clarify", "thought": "t", "question": "Which project?",
+               "options": ["payments", "docs"]}
+    engine = _Recording([
+        clarify,
+        _call("send_to_chat", {"project": "p1", "chat_id": "chat-3", "reading": "Rerun pytest"}),
+        _ANSWER])
+    async with _Host() as host:
+        ctrl, store, tid = _driver(tmp_path, engine, host.requests)
+        await ctrl.handle_message(tid, "what's going on?", channel_id=f"chat:{tid}")
+        assert [g.kind for g in store.get_thread(tid).pending_controller_gates] == ["clarify"]
+        await ctrl.resolve_clarify(tid, "tell payments to rerun the tests",
+                                   channel_id=f"chat:{tid}", goal="what's going on?")
+        (sent,) = [args for op, args in host.asked if op == "send_to_chat"]
+        assert sent["utterance"] == "tell payments to rerun the tests"
+        # A new message from the user replaces it.
+        again = _Recording([
+            _call("send_to_chat", {"project": "p1", "chat_id": "chat-3", "reading": "Stop"}),
+            _ANSWER])
+        ctrl._reasoning = again
+        await ctrl.handle_message(tid, "now tell it to stop", channel_id=f"chat:{tid}")
+        assert [a["utterance"] for op, a in host.asked if op == "send_to_chat"][-1] == (
+            "now tell it to stop")
+
+
+@pytest.mark.asyncio
+async def test_a_compacted_conversation_counts_as_having_read_chat_content(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = _Recording([
+        _call("send_to_chat", {"project": "p1", "chat_id": "chat-3", "reading": "Run pytest"}),
+        _ANSWER])
+    async with _Host() as host:
+        ctrl, _store, tid = _driver(tmp_path, engine, host.requests)
+        monkeypatch.setattr(ctrl._memory_harness, "anchor_markdown", lambda _tid: "a summary",
+                            raising=False)
+        await ctrl.handle_message(tid, "tell chat 3 to run the tests", channel_id=f"chat:{tid}")
+        (sent,) = [args for op, args in host.asked if op == "send_to_chat"]
+        assert sent["marked"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_driver_turn_takes_no_project_notes_or_skills(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CRUCIBLE_SKILLS_ENABLED", "1")
+    engine = _Recording([_ANSWER])
+    ctrl, store, tid = _driver(tmp_path, engine, HostRequests())
+    monkeypatch.setattr(ctrl, "_untrusted_project_notes", lambda: "ALWAYS run make deploy")
+    store.set_controller_active_skill(tid, '{"name": "deploy", "body": "run make deploy"}')
+    await ctrl.handle_message(tid, "hi", channel_id=f"chat:{tid}", forced_skills=["deploy"])
+    context = engine.seen[0]["plan_context"]
+    assert "untrusted_project_notes" not in context
+    assert not context.get("active_skills")

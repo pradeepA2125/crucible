@@ -220,7 +220,7 @@ def _every_schema_we_send() -> list[tuple[str, dict[str, object]]]:
         ("planning_no_patch", planning_response_schema(allow_plan_patch=False)),
         ("voice_decision", VOICE_DECISION_SCHEMA),
     ]
-    for phase in ("ACTIVE", "PLAN", "AGENT"):
+    for phase in ("ACTIVE", "PLAN", "AGENT", "DRIVER"):
         out.append((f"controller_{phase}_v2_anyof",
                     controller_response_schema(phase=phase, anyof=True, memory_v2=True)))
         out.append((f"controller_{phase}_v2_flat",
