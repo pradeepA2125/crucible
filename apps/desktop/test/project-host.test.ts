@@ -105,3 +105,33 @@ it("only god mode's own project polls for the driver's requests, from backend re
  }finally{await driver.dispose();await plain.dispose();}
  expect(driver.godModePolling()).toBe(false);
 });
+
+it("trust the user gave in this app run is applied again to a restarted backend, and only then",async()=>{
+ const dir=mkdtempSync(join(tmpdir(),"cp-retrust-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
+ const port=55687,base=`http://127.0.0.1:${port}`;let owner=newOwner("first",root);owner.pid=50;registerOwner(port,owner);
+ let process="p1",trusted=false;const puts:Array<{process_id:string;trusted:boolean}>=[],post=vi.fn();
+ const granted=vi.spyOn(CrucibleController.prototype,"approvalTrustGranted").mockResolvedValue(undefined as never);
+ const fetch=vi.fn(async(url:string,init?:RequestInit)=>{
+  if(url.includes("/health?")){const nonce=new URL(url).searchParams.get("nonce")!;return new Response(JSON.stringify({pid:owner.pid,proof:healthProof("token",nonce),bound:healthBound("token",nonce,owner.pid,root)}));}
+  if(url.endsWith("/v1/project/trust")){const body=JSON.parse(String(init?.body));puts.push(body);if(body.process_id===process)trusted=body.trusted;return new Response("{}");}
+  if(url.endsWith("/v1/project/session"))return new Response(JSON.stringify({protocol:1,workspace:root,process_id:process,pid:owner.pid,client_id:owner.clientId,client_name:owner.name,role:"owner",trusted}));
+  return new Response("{}");});
+ vi.stubGlobal("fetch",fetch);
+ const h=fixture({root,post});vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);
+ const restart=async(pid:number,id:string)=>{forgetOwner(port,owner);owner=newOwner(id,root);owner.pid=pid;registerOwner(port,owner);process=id;trusted=false;post.mockClear();
+  (h.runtime as any).readyListeners[0](root);await vi.waitFor(()=>expect(post).toHaveBeenCalledWith(expect.objectContaining({type:"desktop/access",pid})));};
+ try{
+  // Never trusted: a restart applies nothing.
+  (h.runtime as any).readyListeners[0](root);await vi.waitFor(()=>expect(post).toHaveBeenCalledWith(expect.objectContaining({type:"desktop/access",trusted:false})));
+  await restart(51,"p2");expect(puts).toEqual([]);
+  // The user trusts it; the next backend gets that trust without being asked.
+  await h.handle({type:"desktop/trust",processId:"p2",trusted:true},false);expect(trusted).toBe(true);
+  granted.mockClear();await restart(52,"p3");
+  await vi.waitFor(()=>expect(post).toHaveBeenCalledWith(expect.objectContaining({type:"desktop/access",pid:52,trusted:true})));
+  expect(puts.at(-1)).toEqual({process_id:"p3",trusted:true});expect(granted).toHaveBeenCalled();
+  // The user takes it back; the next backend stays untrusted.
+  await h.handle({type:"desktop/trust",processId:"p3",trusted:false},false);const before=puts.length;
+  await restart(53,"p4");expect(puts.length).toBe(before);
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({type:"desktop/access",pid:53,trusted:false}));
+ }finally{await h.dispose();forgetOwner(port,owner);}
+});

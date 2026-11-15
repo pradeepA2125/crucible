@@ -103,6 +103,10 @@ export function createProjectHost(ports: HostPorts) {
   // What god mode may do here is decided from this project's own session. A paused project
   // has no session to read, so the last answer is kept; the bridge reads it again after waking.
   let knownRole: ProjectFacts["role"]="unknown", knownTrusted=false;
+  // Trust lives in the backend process, so every restart (the idle pause included) would
+  // forget it. The user's decision is kept for this app run and given to the next backend
+  // this app owns; it is not saved, so a new app run starts untrusted as before.
+  let userTrusted=false, retrustedGeneration=-1;
   // God mode's own project is recognised by its folder, so it is opened by the same code
   // as every other project.
   const driver = ports.driver ?? driverHandlerFor(root);
@@ -156,12 +160,21 @@ export function createProjectHost(ports: HostPorts) {
     try {
       const response=await gate.authedFetchFor(base)(`${base}/v1/project/session`,{signal:AbortSignal.timeout(3000)});
       if(!response.ok)throw new Error("Runtime update required for project ownership. Inspection is read only.");
-      const access=parseProjectSession(await response.json());
+      let access=parseProjectSession(await response.json());
       if(!current())return;
       if(access.workspace!==root)throw new Error("This backend belongs to a different project.");
+      let retrusted=false;
+      if(userTrusted && !access.trusted && access.role==="owner" && ownerFor(base) && retrustedGeneration!==generation){
+        retrustedGeneration=generation;
+        const put=await gate.authedFetchFor(base)(`${base}/v1/project/trust`,{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({process_id:access.process_id,trusted:true}),signal:AbortSignal.timeout(5000)});
+        if(!current())return;
+        if(put.ok){access={...access,trusted:true};retrusted=true;}
+        else ports.log(`[trust] ${basename(root)}: the restarted backend refused the trust given earlier (${put.status}).`);
+      }
       projectTrusted=access.role==="owner" && !!ownerFor(backendURL) && access.trusted;
       knownRole=access.role==="owner" && !!ownerFor(backendURL)?"owner":"observer";knownTrusted=projectTrusted;
       if(publish)post({type:"desktop/access",state:access.role,workspace:root,processId:access.process_id,pid:access.pid,client:access.client_name,trusted:projectTrusted,message:access.role==="observer"?"Read only. Use the controlling client, or close it and reopen this project here.":"This client controls the project. Trust never selects Full access automatically."});
+      if(retrusted)void controller.approvalTrustGranted().catch(error=>ports.log(`[trust] ${basename(root)}: re-applying the approval mode after trust failed: ${error instanceof Error?error.message:String(error)}`));
       return access;
     }catch(error){if(!current())return;projectTrusted=false;knownRole="unknown";knownTrusted=false;post({type:"desktop/access",state:"unavailable",workspace:root,message:error instanceof Error?error.message:"Ownership is unavailable."});return;}
   };
@@ -421,6 +434,7 @@ export function createProjectHost(ports: HostPorts) {
         if(!current || current.role!=="owner" || current.process_id!==payload.processId)throw new Error("Project ownership changed. Reopen project access before changing trust.");
         const response=await gate.authedFetchFor(backendURL)(`${backendURL}/v1/project/trust`,{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({process_id:current.process_id,trusted:payload.trusted}),signal:AbortSignal.timeout(5000)});
         if(!response.ok){const result=await response.json().catch(()=>({}));throw new Error(typeof result.detail==="string"?result.detail:"Trust was not changed. Retry while the project is idle.");}
+        userTrusted=payload.trusted===true;
         await readAccess();await controller.approvalTrustGranted();return;
       }
       if(payload.type==="desktop/renameShared"){
