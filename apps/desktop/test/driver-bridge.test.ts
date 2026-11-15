@@ -113,7 +113,7 @@ describe("god mode bridge: reading chats", () => {
       thread("3", { updated_at: "2026-11-14T10:02:00Z", turn_active: true })) });
     const { b } = bridge([a, d]);
     const all = await b.handle("list_chats", { project: null, limit: 20, offset: 0 });
-    expect(all).toEqual({ ok: true, result: { remaining: 0, chats: [
+    expect(all).toEqual({ ok: true, result: { remaining: 0, unchecked: [], chats: [
       { project: "a", project_name: "crucible", chat_id: "chat-000000000001", title: "Chat 1", state: "waiting",
         gate_kinds: ["command"], last_outcome: null, updated_at: "2026-11-14T10:03:00Z", message_count: 3 },
       { project: "d", project_name: "docs", chat_id: "chat-000000000003", title: "Chat 3", state: "working",
@@ -135,9 +135,22 @@ describe("god mode bridge: reading chats", () => {
     const again = await b.handle("list_chats", { project: null, limit: 20, offset: 0 });
     expect(again.ok && (again.result.chats as unknown[]).length).toBe(1);
     expect([a.woken, a.requests.length]).toEqual([0, 1]);
+  });
+
+  it("a paused project with no listing yet is named as unchecked, not silently left out", async () => {
     const never = project({ id: "n", name: "never-listed", running: false });
-    expect(await bridge([never]).b.handle("list_chats", { project: null, limit: 20, offset: 0 }))
-      .toEqual({ ok: true, result: { chats: [], remaining: 0 } });
+    const listed = project({ id: "a", name: "crucible", script: threads(thread("1")) });
+    const { b } = bridge([listed, never]);
+    expect(await b.handle("list_chats", { project: null, limit: 20, offset: 0 })).toEqual({ ok: true, result: {
+      chats: [expect.objectContaining({ chat_id: "chat-000000000001" })], remaining: 0,
+      unchecked: [{ project: "n", project_name: "never-listed" }] } });
+    expect([never.woken, never.requests.length]).toEqual([0, 0]);
+    // Once it has been listed, its last listing stands in for it while paused.
+    never.isRunning = true;
+    await b.handle("list_chats", { project: "n", limit: 20, offset: 0 });
+    never.isRunning = false;
+    const later = await b.handle("list_chats", { project: null, limit: 20, offset: 0 });
+    expect(later.ok && later.result.unchecked).toEqual([]);
   });
 
   it("a page is never asked for more messages than the backend serves", async () => {

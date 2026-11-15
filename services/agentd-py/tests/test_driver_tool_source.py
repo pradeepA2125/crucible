@@ -130,6 +130,26 @@ async def test_empty_answers_read_plainly() -> None:
 
 
 @pytest.mark.asyncio
+async def test_paused_projects_nobody_listed_are_named_not_counted_as_empty() -> None:
+    unchecked = [{"project": "p2", "project_name": "docs"},
+                 {"project": "p3", "project_name": "site"}]
+    note = ("Not checked, paused since before I last looked: docs, site. "
+            "Call list_chats with that project to look inside; that starts it.")
+    with_chats = {"list_chats": lambda a: {"remaining": 0, "unchecked": unchecked, "chats": [
+        {"project_name": "crucible", "chat_id": "chat-1", "title": "Chat 1", "state": "idle",
+         "gate_kinds": [], "last_outcome": None, "message_count": 3, "updated_at": _STAMP}]}}
+    async with _Host(with_chats) as host:
+        lines = (await _run(_source(host), "list_chats")).output.splitlines()
+        assert lines == [note, f"crucible | chat-1 | Chat 1 | idle | 3 messages | {_STAMP}"]
+    nothing_else = {"list_chats": lambda a: {"chats": [], "remaining": 0, "unchecked": unchecked}}
+    async with _Host(nothing_else) as host:
+        assert (await _run(_source(host), "list_chats")).output == note
+    bad = {"list_chats": lambda a: {"chats": [], "remaining": 0, "unchecked": [{"project": "p2"}]}}
+    async with _Host(bad) as host:
+        assert (await _run(_source(host), "list_chats")).is_error
+
+
+@pytest.mark.asyncio
 async def test_reading_tools_render_their_results() -> None:
     async with _Host() as host:
         src = _source(host)

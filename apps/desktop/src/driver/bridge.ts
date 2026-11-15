@@ -193,6 +193,7 @@ export class DriverBridge {
     const offset = wholeNumber(args.offset) ?? 0;
     const limit = Math.min(Math.max(wholeNumber(args.limit) ?? LIST_DEFAULT, 1), LIST_MAX);
     let all: ChatRow[];
+    const unchecked: Array<{ project: string; project_name: string }> = [];
     if (args.project != null) {
       all = await this.chatsOf(await this.readable(args));
     } else {
@@ -200,14 +201,20 @@ export class DriverBridge {
       for (const project of this.ports.projects()) {
         if (!(await this.admission(project)).read) continue;
         // Looking across everything starts nothing: a paused project shows its last listing.
-        if (!project.running()) { all.push(...this.lastListing.get(project.id) ?? []); continue; }
+        // One never listed is named, so "no chats" is never claimed for chats nobody looked at.
+        if (!project.running()) {
+          const last = this.lastListing.get(project.id);
+          if (last) all.push(...last); else unchecked.push({ project: project.id, project_name: project.name });
+          continue;
+        }
         try { all.push(...await this.chatsOf(project)); }
         catch (error) { if (!(error instanceof Refusal)) throw error; }
       }
     }
     const ordered = newestFirst(all, chat => chat.updated_at);
     const chats = ordered.slice(offset, offset + limit);
-    return { chats, remaining: Math.max(0, ordered.length - offset - chats.length) };
+    const remaining = Math.max(0, ordered.length - offset - chats.length);
+    return args.project != null ? { chats, remaining } : { chats, remaining, unchecked };
   }
 
   private async searchChats(args: Args): Promise<Record<string, unknown>> {

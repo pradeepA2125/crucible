@@ -226,7 +226,17 @@ class DriverToolSource:
         chats = _items(result, "chats", (
             "project_name", "chat_id", "title", "state", "gate_kinds", "last_outcome",
             "message_count", "updated_at"))
+        # A paused project the app never listed has unknown chats; saying "no chats" for it
+        # would be a claim nobody checked. Absent when one project was named.
+        unchecked = _items(result, "unchecked", ("project_name",)) if "unchecked" in result else []
+        head = ([_clip(
+            "Not checked, paused since before I last looked: "
+            f"{', '.join(str(p['project_name']) for p in unchecked)}. "
+            "Call list_chats with that project to look inside; that starts it.", _ROW_MAX)]
+            if unchecked else [])
         if not chats:
+            if head:
+                return head[0]
             return "No chats in the open projects." if not offset else "No more chats."
         rows = [_clip(
             f"{c['project_name']} | {c['chat_id']} | {c['title']} | {_state_cell(c)} | "
@@ -238,7 +248,7 @@ class DriverToolSource:
             return ([f"{left} more chats not shown. "
                      f"Call list_chats with offset={offset + shown}."] if left else [])
 
-        return fit_rows([], rows, tail)
+        return fit_rows(head, rows, tail)
 
     async def _search_chats(self, args: dict[str, object]) -> str:
         query = _required(args, "query")
