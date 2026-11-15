@@ -140,6 +140,13 @@ describe("god mode bridge: reading chats", () => {
       .toEqual({ ok: true, result: { chats: [], remaining: 0 } });
   });
 
+  it("a page is never asked for more messages than the backend serves", async () => {
+    const a = project({ id: "a", script: () => ({ status: 200, body: { messages: [] } }) });
+    const { b } = bridge([a]);
+    for (const limit of [30, 0, null]) await b.handle("read_chat", { project: "a", chat_id: CHAT, limit });
+    expect(a.requests.map(r => r.query?.limit)).toEqual([20, 1, 10]);
+  });
+
   it("naming a paused project wakes it for a list, a search, a summary and a page", async () => {
     for (const [op, args] of [
       ["list_chats", { limit: 20, offset: 0 }], ["search_chats", { query: "x", limit: 8 }],

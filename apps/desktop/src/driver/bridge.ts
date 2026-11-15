@@ -73,6 +73,8 @@ function routed(args: Args): Routed {
 function detailOf(reply: BackendReply): Record<string, unknown> { return record(record(reply.body).detail); }
 
 const LIST_DEFAULT = 20, LIST_MAX = 50, SEARCH_DEFAULT = 8, SEARCH_MAX = 20;
+/** The backend's page route refuses a limit outside 1..20 with a 422. */
+const PAGE_DEFAULT = 10, PAGE_MAX = 20;
 
 function wholeNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
@@ -100,7 +102,8 @@ export class DriverBridge {
       list_chats: args => this.listChats(args),
       search_chats: args => this.searchChats(args),
       chat_summary: args => this.oneChat(args, "summary"),
-      read_chat: args => this.oneChat(args, "page", { before: wholeNumber(args.before), limit: wholeNumber(args.limit) }),
+      read_chat: args => this.oneChat(args, "page", { before: wholeNumber(args.before),
+        limit: Math.min(Math.max(wholeNumber(args.limit) ?? PAGE_DEFAULT, 1), PAGE_MAX) }),
       start_chat: args => this.startChat(args),
       send_to_chat: args => this.sendToChat(args),
       stop_chat: args => this.stopChat(args),

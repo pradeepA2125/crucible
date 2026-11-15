@@ -73,7 +73,8 @@ _DEFINITIONS = [
                 "now, the first request and the latest messages.",
                 {"project": _text(), "chat_id": _text()}, ["project", "chat_id"]),
     _definition("read_chat", "One page of a chat's messages, newest first, without tool "
-                "output. Pass `before` from the previous page to go further back.",
+                "output, at most 20 messages. Pass `before` from the previous page to go further "
+                "back.",
                 {"project": _text(), "chat_id": _text(), "before": _number(),
                  "limit": _number()}, ["project", "chat_id"]),
     _definition("start_chat", "Start a new chat in a project with the user's request.",
