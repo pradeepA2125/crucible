@@ -123,4 +123,19 @@ describe("the welcome page", () => {
     fireEvent.click(screen.getByRole("button", { name: "God mode" }));
     expect(post).toHaveBeenCalledWith({ type: "desktop/godModeEnter" });
   });
+
+  it("offers God mode before it is set up, saying what it needs", () => {
+    render(<DesktopWelcome />);
+    const reason = "God mode needs its own provider. Choose God mode to set it up.";
+    host({ type: "desktop/godMode", mode: "off", discussed: null, available: false, reason });
+    const button = screen.getByRole("button", { name: "God mode" });
+    expect(button).toHaveAccessibleDescription(reason);
+    expect(screen.getByText(reason)).toBeVisible();
+    // Entering before setup opens god mode's own Setup (main.ts openSettings port).
+    fireEvent.click(button);
+    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeEnter" });
+    host({ type: "desktop/godMode", mode: "off", discussed: null, available: true, reason: "" });
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.getByRole("button", { name: "God mode" })).not.toHaveAccessibleDescription(reason);
+  });
 });

@@ -70,7 +70,7 @@ describe("GodModeSession", () => {
     expect(h.ports.openSettings).toHaveBeenCalledOnce();
     expect(h.ports.view.show).not.toHaveBeenCalled();
     expect(h.ports.keep).not.toHaveBeenCalled();
-    expect(await h.session.availability()).toEqual({ available: false, reason: "God mode needs its own provider. Set it up in Settings." });
+    expect(await h.session.availability()).toEqual({ available: false, reason: "God mode needs its own provider. Choose God mode to set it up." });
   });
 
   it("a paused driver is started, and the stage says so meanwhile", async () => {

@@ -48,7 +48,7 @@ export interface GodModeSessionPorts {
 
 const STARTING = "God mode is starting.";
 const STOPPED = "God mode's backend stopped. Leave God mode and enter again to restart it.";
-const NOT_SET_UP = "God mode needs its own provider. Set it up in Settings.";
+const NOT_SET_UP = "God mode needs its own provider. Choose God mode to set it up.";
 const FEED_MS = 2000;
 const sentence = (error: unknown, fallback: string): string => (error instanceof Error && error.message ? error.message : fallback);
 

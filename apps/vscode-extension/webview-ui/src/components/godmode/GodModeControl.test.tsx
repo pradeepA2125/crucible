@@ -35,10 +35,10 @@ describe("GodModeControl", () => {
   });
 
   it("says why it cannot start and leads to its settings", () => {
-    const god = model({ available: false, reason: "God mode needs its own provider. Set it up in Settings." });
+    const god = model({ available: false, reason: "God mode needs its own provider. Choose God mode to set it up." });
     render(<GodModeContext.Provider value={god}><GodModeControl /></GodModeContext.Provider>);
     const button = screen.getByRole("button", { name: "God mode" });
-    expect(button).toHaveAccessibleDescription("God mode needs its own provider. Set it up in Settings.");
+    expect(button).toHaveAccessibleDescription("God mode needs its own provider. Choose God mode to set it up.");
     fireEvent.click(button);
     expect(god.enter).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledWith({ type: "openSettings", section: "godMode" });

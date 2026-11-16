@@ -49,6 +49,7 @@ export function BtnPrimary({ onClick, disabled, flex, icon, className = "", chil
 interface BtnGhostProps {
   onClick?: () => void;
   "aria-label"?: string;
+  "aria-describedby"?: string;
   disabled?: boolean;
   className?: string;
   children: ReactNode;
@@ -58,13 +59,14 @@ interface BtnGhostProps {
  * Ghost button — transparent bg, border-strong border, text-2 color.
  * Used for secondary actions (e.g. "Give feedback", "Allow & remember").
  */
-export function BtnGhost({ onClick, disabled, className = "", children, "aria-label": ariaLabel }: BtnGhostProps) {
+export function BtnGhost({ onClick, disabled, className = "", children, "aria-label": ariaLabel, "aria-describedby": describedBy }: BtnGhostProps) {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
       aria-label={ariaLabel}
+      aria-describedby={describedBy}
       className={[
         "inline-flex items-center justify-center px-3 py-[6px]",
         "rounded-control text-caption font-[550] text-text-2 cursor-pointer",
