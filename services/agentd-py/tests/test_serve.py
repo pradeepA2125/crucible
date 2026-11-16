@@ -32,6 +32,24 @@ def _env(home: Path, ws: Path) -> dict[str, str]:
     return env
 
 
+# Every backend a test starts, so one left running by a failed assertion is still stopped.
+_STARTED: list[subprocess.Popen[str]] = []
+
+
+def _reap(procs: list[subprocess.Popen[str]]) -> None:
+    for proc in procs:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(10)
+    procs.clear()
+
+
+@pytest.fixture(autouse=True)
+def _reap_backends() -> object:
+    yield
+    _reap(_STARTED)
+
+
 def _start(tmp_path: Path, *args: str, env_extra: dict[str, str] | None = None):
     home = tmp_path / "home"
     ws = tmp_path / "ws"
@@ -42,6 +60,7 @@ def _start(tmp_path: Path, *args: str, env_extra: dict[str, str] | None = None):
     proc = subprocess.Popen(
         [sys.executable, "-m", "agentd.serve", *args], cwd=cwd, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    _STARTED.append(proc)
     return proc, home, ws
 
 
@@ -227,3 +246,14 @@ def test_bare_uvicorn_refuses_to_start(tmp_path: Path) -> None:
         cwd=cwd, env=_env(home, ws), capture_output=True, text=True, timeout=60)
     assert proc.returncode != 0
     assert "agentd.serve" in proc.stderr
+
+
+def test_reap_kills_what_a_failed_test_left_running() -> None:
+    # A test that fails before its own cleanup must not leave a backend behind: the autouse
+    # fixture reaps everything _start launched.
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    done = subprocess.Popen([sys.executable, "-c", "pass"])
+    done.wait(10)
+    started = [left, done]
+    _reap(started)
+    assert left.poll() is not None and started == []
