@@ -397,6 +397,11 @@ export function createProjectHost(ports: HostPorts) {
     if (!current()) throw new Error("God mode's backend restarted. Enter God mode again.");
     const access = await readAccess(false);
     if (!current() || access?.role !== "owner") throw new Error("This app does not control God mode's backend.");
+    // Every voice call carries the approval process id, and the backend refuses it (409) until
+    // the approval mode is claimed. A project's composer claims it when its chat opens; god
+    // mode's project is never shown, so voice claims it here, as the bridge does for sends.
+    if (!await controller.confirmedApprovalProcess() || !current())
+      throw new Error("God mode's approval mode is not confirmed.");
     const client = clientFactory(base);
     return voicePort(client, threadId, current, async (text, voiceRequest, hooks) => {
       let finished = false;

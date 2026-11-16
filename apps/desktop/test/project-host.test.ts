@@ -172,6 +172,7 @@ it("god mode's conversation is asked for once per driver backend, and its voice 
   vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);(h.runtime as any).readyListeners[0](root);
   expect(await h.driverThreadId()).toBe(thread);expect(await h.driverThreadId()).toBe(thread);
   expect(asked).toEqual(["POST"]);
+  vi.spyOn(CrucibleController.prototype,"confirmedApprovalProcess").mockResolvedValue("approval-1");
   const voice=await h.driverVoiceThread();expect(voice.current()).toBe(true);
   // The window shows another project, another view: god mode's thread is still current.
   view=2;open=false;expect(voice.current()).toBe(true);
@@ -199,6 +200,7 @@ it("a typed or spoken request to god mode streams the driver's answer from its o
  const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})}});
  try{
   vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);(h.runtime as any).readyListeners[0](root);
+  vi.spyOn(CrucibleController.prototype,"confirmedApprovalProcess").mockResolvedValue("approval-1");
   const voice=await h.driverVoiceThread(),chunks:string[]=[],finish=vi.fn(),recover=vi.fn();
   await voice.sendIdle("what is running?","status of every project",{chunk:text=>chunks.push(text),finish,recover});
   expect(chunks.join("")).toBe("Nothing is running.");expect(finish).toHaveBeenCalledOnce();expect(recover).not.toHaveBeenCalled();
@@ -206,6 +208,27 @@ it("a typed or spoken request to god mode streams the driver's answer from its o
   // The window's controller is not involved: god mode's conversation is never the one on screen.
   expect(send).not.toHaveBeenCalled();
  }finally{forgetOwner(port,owner);await h.dispose();}
+});
+
+it("god mode's voice claims the approval mode of its own backend first (voice calls need it)",async()=>{
+ // Found live 2026-11-16: god mode's project is never shown, so nothing claimed its approval
+ // mode and every /voice/decide answered 409 approval_not_confirmed.
+ const dir=mkdtempSync(join(tmpdir(),"gm-driver-approval-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
+ const port=55691,base=`http://127.0.0.1:${port}`;const owner=newOwner("first",root);owner.pid=63;registerOwner(port,owner);
+ const fetch=vi.fn(async(url:string)=>{
+  if(url.includes("/health?")){const nonce=new URL(url).searchParams.get("nonce")!;return new Response(JSON.stringify({pid:owner.pid,proof:healthProof("token",nonce),bound:healthBound("token",nonce,owner.pid,root)}));}
+  if(url.endsWith("/v1/project/session"))return new Response(JSON.stringify({protocol:1,workspace:root,process_id:"p",pid:owner.pid,client_id:owner.clientId,client_name:owner.name,role:"owner",trusted:true}));
+  if(url.endsWith("/v1/driver/thread"))return new Response(JSON.stringify({thread_id:"chat-00000000aaaa"}));
+  return new Response("{}",{status:503});});
+ vi.stubGlobal("fetch",fetch);
+ const claim=vi.spyOn(CrucibleController.prototype,"confirmedApprovalProcess").mockResolvedValueOnce(undefined).mockResolvedValueOnce("approval-1");
+ const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})}});
+ try{
+  vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);(h.runtime as any).readyListeners[0](root);
+  await expect(h.driverVoiceThread()).rejects.toThrow("God mode's approval mode is not confirmed.");
+  const voice=await h.driverVoiceThread();expect(voice.current()).toBe(true);
+  expect(claim).toHaveBeenCalledTimes(2);
+ }finally{claim.mockRestore();forgetOwner(port,owner);await h.dispose();}
 });
 
 it("copying a provider to god mode carries the provider, model, key and plan sign-in, and nothing else",async()=>{
