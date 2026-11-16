@@ -2871,6 +2871,15 @@ class ChatController:
                 return bool(message.metadata.get("driver"))
         return False
 
+    def adopt_unscoped_threads(self) -> int:
+        """Startup: chats an older build stored with no workspace made this project's
+        activity unknown, which refused trust and blocked sending."""
+        adopted = self._store.adopt_unscoped_threads(self._workspace_path)
+        if adopted:
+            logger.info("[chat] gave %d chat(s) with no workspace to %s", adopted,
+                        self._workspace_path)
+        return adopted
+
     def reconcile_interrupted_turns(self) -> int:
         """Startup: a turn still marked running died with the previous process."""
         return self._store.fail_running_turns(datetime.now(UTC))

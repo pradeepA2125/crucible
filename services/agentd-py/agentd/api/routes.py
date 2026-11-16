@@ -1752,6 +1752,8 @@ def build_router(
         @router.post("/chat/threads")
         async def create_chat_thread(request: dict) -> dict:
             workspace = request.get("workspace", "")
+            if not isinstance(workspace, str) or not workspace.strip():
+                raise HTTPException(422, "A conversation needs a workspace.")
             from agentd.project_ownership import OWNER
             if OWNER.active and (not isinstance(workspace,str) or Path(workspace).resolve()!=Path(OWNER.root)):
                 raise HTTPException(409,"Conversation workspace differs from its owning project.")

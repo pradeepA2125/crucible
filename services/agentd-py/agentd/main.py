@@ -473,6 +473,12 @@ if _driver_requests is not None:
 
 # A turn that was running when the last process died is recorded as failed, so its chat
 # does not keep showing the outcome of the turn before it.
+# Chats an older build stored with no workspace would leave project activity unknown,
+# which refuses trust and blocks sending; the project's own database adopts them.
+_adopt_unscoped = getattr(_chat_agent, "adopt_unscoped_threads", None)
+if _adopt_unscoped is not None:
+    app.router.add_event_handler("startup", _adopt_unscoped)
+
 _reconcile_turns = getattr(_chat_agent, "reconcile_interrupted_turns", None)
 if _reconcile_turns is not None:
     app.router.add_event_handler("startup", _reconcile_turns)

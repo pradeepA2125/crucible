@@ -280,6 +280,10 @@ class ChatThreadStore:
         return self._gates_from_row(row) if row is not None else []
 
     def create_thread(self, workspace_path: str, title: str = "New Chat") -> ChatThread:
+        if not workspace_path.strip():
+            # A chat with no workspace makes project activity unknown, which locks the
+            # project (trust and sending fail closed); see adopt_unscoped_threads.
+            raise ValueError("A chat needs a workspace.")
         thread_id = f"chat-{uuid.uuid4().hex[:12]}"
         created_at = datetime.now(UTC).isoformat()
         self._conn.execute(
@@ -411,6 +415,19 @@ class ChatThreadStore:
         self._conn.execute(
             "UPDATE chat_threads SET last_turn_json = NULL WHERE thread_id = ?", (thread_id,))
         self._conn.commit()
+
+    def adopt_unscoped_threads(self, workspace: str) -> int:
+        """Startup only: give chats stored with an empty workspace (older builds created
+        them) to this project, so its activity is known again. Only when this database is
+        the project's own: a shared one may hold other projects' chats. Returns how many."""
+        root = Path(workspace).resolve()
+        if not self._db_path.resolve().is_relative_to(root / ".crucible"):
+            return 0
+        cursor = self._conn.execute(
+            "UPDATE chat_threads SET workspace_path=? WHERE trim(workspace_path)=''",
+            (str(root),))
+        self._conn.commit()
+        return cursor.rowcount
 
     def fail_running_turns(self, ended_at: datetime) -> int:
         """Startup only: no turn survives a restart, so one still marked running died with
