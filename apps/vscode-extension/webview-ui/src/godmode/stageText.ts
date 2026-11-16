@@ -1,11 +1,14 @@
 import type { VoiceSessionState } from "../desktop/voice/voiceSession";
 
-export type StagePhase = "Listening" | "Thinking" | "Speaking";
+export type StagePhase = "Starting" | "Listening" | "Not listening" | "Thinking" | "Speaking";
+/** Whether the voice session can hear yet: it says Listening only once it can. */
+export type StageVoice = "starting" | "on" | "off";
 
 /** What the pill says. `replying`: a typed request is waiting for its answer. */
-export function stagePhase(state: VoiceSessionState, replying: boolean): StagePhase {
+export function stagePhase(state: VoiceSessionState, replying: boolean, voice: StageVoice): StagePhase {
   if (state.speaking) return "Speaking";
-  return state.deciding || state.pending > 0 || replying ? "Thinking" : "Listening";
+  if (state.deciding || state.pending > 0 || replying) return "Thinking";
+  return voice === "on" ? "Listening" : voice === "starting" ? "Starting" : "Not listening";
 }
 
 /** Quiet enough for god mode to speak up (plan 6): the user is not speaking, their words are

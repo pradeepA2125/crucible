@@ -4,7 +4,7 @@ import { INITIAL_VOICE_STATE } from "../desktop/voice/voiceSession";
 import { GodModeBar } from "./GodModeBar";
 import { GodModeStage, speakerName, type HistoryLine } from "./GodModeStage";
 import { useGodModeClient, type Send } from "./godModeClient";
-import { overlayQuiet, stageLines, stagePhase } from "./stageText";
+import { overlayQuiet, stageLines, stagePhase, type StageVoice } from "./stageText";
 import { discussedProject, projectTile } from "./tiles";
 import { useGodModeVoice } from "./useGodModeVoice";
 import type { WaveMode } from "./wave";
@@ -24,7 +24,10 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
   // The driver works on a request after the voice session has handed it over: the pill
   // says Thinking from the user's words until Crucible answers.
   const awaiting = !!state?.busy && voice?.said.at(-1)?.speaker === "you";
-  const phase = stagePhase(session, client.typing || awaiting);
+  // Until the session can hear, saying Listening loses the user's first words.
+  const stageVoice: StageVoice = voice?.active ? "on"
+    : voice && !voice.error && voice.status?.available !== false ? "starting" : "off";
+  const phase = stagePhase(session, client.typing || awaiting, stageVoice);
   const live: WaveMode | null = session.capturing ? "you" : phase === "Speaking" ? "crucible" : phase === "Thinking" ? "thinking" : null;
   const [resting, setResting] = useState<"settle" | "idle">("idle");
   const [listened, setListened] = useState(false);

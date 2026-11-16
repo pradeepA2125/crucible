@@ -151,6 +151,27 @@ describe("GodModeApp with voice", () => {
     expect(screen.getByRole("button", { name: "pradeep-site" })).toHaveTextContent("No chats yet");
   });
 
+  it("says Starting until the voice session can hear, then Listening", async () => {
+    const h = bridgeOf();
+    let started!: (value: unknown) => void;
+    (h.bridge.request as ReturnType<typeof vi.fn>).mockImplementation(async (command: VoiceCommand) =>
+      command.type === "status" ? READY : command.type === "start" ? new Promise(resolve => { started = resolve; }) : {});
+    render(<GodModeApp send={vi.fn()} bridge={h.bridge} />);
+    receive(state());
+    await waitFor(() => expect(h.sent("start")).toHaveLength(1));
+    expect(document.querySelector(".G-phase")).toHaveTextContent("Starting");
+    await act(async () => { started({ sessionId: "s1" }); });
+    await waitFor(() => expect(document.querySelector(".G-phase")).toHaveTextContent("Listening"));
+  });
+
+  it("says Not listening when voice is unavailable here", async () => {
+    const h = bridgeOf({ ...READY, available: false, reason: "No voice helpers in this build." });
+    render(<GodModeApp send={vi.fn()} bridge={h.bridge} />);
+    receive(state());
+    await waitFor(() => expect(screen.getByTestId("stage-notice")).toHaveTextContent("Voice is unavailable here"));
+    expect(document.querySelector(".G-phase")).toHaveTextContent("Not listening");
+  });
+
   it("says Thinking from the user's words until Crucible answers", async () => {
     const h = bridgeOf();
     await listening(h);

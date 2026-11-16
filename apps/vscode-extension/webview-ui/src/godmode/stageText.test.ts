@@ -3,19 +3,26 @@ import { INITIAL_VOICE_STATE } from "../desktop/voice/voiceSession";
 import { overlayQuiet, splitSentences, stageLines, stagePhase } from "./stageText";
 
 describe("stagePhase", () => {
-  it("listens when idle or capturing", () => {
-    expect(stagePhase(INITIAL_VOICE_STATE, false)).toBe("Listening");
-    expect(stagePhase({ ...INITIAL_VOICE_STATE, capturing: true }, false)).toBe("Listening");
+  it("listens when idle or capturing, once voice is on", () => {
+    expect(stagePhase(INITIAL_VOICE_STATE, false, "on")).toBe("Listening");
+    expect(stagePhase({ ...INITIAL_VOICE_STATE, capturing: true }, false, "on")).toBe("Listening");
+  });
+  it("never says Listening before voice is ready, or without voice", () => {
+    // Found live 2026-11-16: the pill said Listening ~2.5 s before the session could hear.
+    expect(stagePhase(INITIAL_VOICE_STATE, false, "starting")).toBe("Starting");
+    expect(stagePhase(INITIAL_VOICE_STATE, false, "off")).toBe("Not listening");
   });
   it("thinks while deciding or while work is pending", () => {
-    expect(stagePhase({ ...INITIAL_VOICE_STATE, deciding: true }, false)).toBe("Thinking");
-    expect(stagePhase({ ...INITIAL_VOICE_STATE, pending: 1 }, false)).toBe("Thinking");
+    expect(stagePhase({ ...INITIAL_VOICE_STATE, deciding: true }, false, "on")).toBe("Thinking");
+    expect(stagePhase({ ...INITIAL_VOICE_STATE, pending: 1 }, false, "on")).toBe("Thinking");
   });
-  it("thinks while a typed request waits for its reply", () => {
-    expect(stagePhase(INITIAL_VOICE_STATE, true)).toBe("Thinking");
+  it("thinks while a typed request waits for its reply, voice or not", () => {
+    expect(stagePhase(INITIAL_VOICE_STATE, true, "on")).toBe("Thinking");
+    expect(stagePhase(INITIAL_VOICE_STATE, true, "off")).toBe("Thinking");
+    expect(stagePhase(INITIAL_VOICE_STATE, true, "starting")).toBe("Thinking");
   });
   it("speaking wins", () => {
-    expect(stagePhase({ ...INITIAL_VOICE_STATE, speaking: true, pending: 2, deciding: true }, true)).toBe("Speaking");
+    expect(stagePhase({ ...INITIAL_VOICE_STATE, speaking: true, pending: 2, deciding: true }, true, "on")).toBe("Speaking");
   });
 });
 
