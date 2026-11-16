@@ -5,7 +5,7 @@ export type IconName =
   | "check" | "x" | "copy" | "file" | "term" | "list" | "diff" | "warn"
   | "send" | "stop" | "retry" | "bolt" | "bug"
   | "home" | "key" | "plug" | "book" | "shield" | "chip" | "gear" | "menu" | "db" | "orbit" | "fork" | "expand"
-  | "waveform";
+  | "waveform" | "target";
 
 interface Props {
   name: IconName;
@@ -16,6 +16,8 @@ interface Props {
 // Each entry is the inner content of the 16×16 viewBox symbol, converted to JSX.
 // Colors remain currentColor so CSS drives them — no hardcoded fills/strokes.
 const ICONS: Record<IconName, ReactNode> = {
+  // God mode: the mockup's ◉.
+  target: (<><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.3" /><circle cx="8" cy="8" r="2.6" fill="currentColor" /></>),
   // A voice agent's sound bars, deliberately not a microphone: the mic is reserved for dictation.
   waveform: (<path d="M2 6.5v3M5 4v8M8 2v12M11 4.5v7M14 6.5v3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />),
   folder: (<path d="M1.5 4V3a1 1 0 0 1 1-1H6l2 2h5.5a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4z" fill="none" stroke="currentColor" strokeWidth="1.2" />),

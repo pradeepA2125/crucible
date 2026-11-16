@@ -48,6 +48,8 @@ interface VoiceSessionCallbacks {
    *  typed: the words were typed into the composer, not heard. */
   utterance(id: string, text: string, decisionId?: string, typed?: boolean): void;
   reply(id: string, text: string, final: boolean): void;
+  /** A sentence the speaker has started saying (god mode shows it as it is spoken). */
+  spoken?(id: string, text: string): void;
   receipt(receipt: VoiceReceipt): void;
   error(message: string): void;
   ended(reason?: string): void;
@@ -1041,6 +1043,7 @@ export class VoiceSession {
         if (event.utteranceId === this.outputTarget) {
           this.playbackText = this.playbackText ? `${this.playbackText} ${event.text}` : event.text;
         }
+        this.events.spoken?.(event.utteranceId, event.text);
         break;
       case "receipt":
         this.events.receipt(event.receipt);

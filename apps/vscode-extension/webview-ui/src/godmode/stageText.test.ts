@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import { INITIAL_VOICE_STATE } from "../desktop/voice/voiceSession";
+import { splitSentences, stageLines, stagePhase } from "./stageText";
+
+describe("stagePhase", () => {
+  it("listens when idle or capturing", () => {
+    expect(stagePhase(INITIAL_VOICE_STATE, false)).toBe("Listening");
+    expect(stagePhase({ ...INITIAL_VOICE_STATE, capturing: true }, false)).toBe("Listening");
+  });
+  it("thinks while deciding or while work is pending", () => {
+    expect(stagePhase({ ...INITIAL_VOICE_STATE, deciding: true }, false)).toBe("Thinking");
+    expect(stagePhase({ ...INITIAL_VOICE_STATE, pending: 1 }, false)).toBe("Thinking");
+  });
+  it("thinks while a typed request waits for its reply", () => {
+    expect(stagePhase(INITIAL_VOICE_STATE, true)).toBe("Thinking");
+  });
+  it("speaking wins", () => {
+    expect(stagePhase({ ...INITIAL_VOICE_STATE, speaking: true, pending: 2, deciding: true }, true)).toBe("Speaking");
+  });
+});
+
+describe("splitSentences", () => {
+  it("splits at sentence ends", () => {
+    expect(splitSentences("Done. Next one? Yes!")).toEqual(["Done.", "Next one?", "Yes!"]);
+  });
+  it("keeps trailing text without a stop", () => {
+    expect(splitSentences("Sent. I'll tell you when")).toEqual(["Sent.", "I'll tell you when"]);
+  });
+  it("returns nothing for blank text", () => { expect(splitSentences("  ")).toEqual([]); });
+});
+
+describe("stageLines", () => {
+  it("shows what is being heard as your line, over what was said last", () => {
+    expect(stageLines([{ speaker: "crucible", text: "Sent." }], "tell crucible to")).toEqual(
+      { speaker: "you", line: "tell crucible to", previous: "Crucible: Sent." });
+  });
+  it("shows the newest thing said, with the one before it small", () => {
+    expect(stageLines([{ speaker: "you", text: "What's going on?" }, { speaker: "crucible", text: "Nothing is running." }], "")).toEqual(
+      { speaker: "crucible", line: "Nothing is running.", previous: "You: What's going on?" });
+  });
+  it("is empty before anything is said", () => {
+    expect(stageLines([], "")).toEqual({ speaker: null, line: "", previous: "" });
+  });
+});

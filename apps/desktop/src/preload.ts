@@ -42,7 +42,7 @@ window.addEventListener("dragover", event => { event.preventDefault(); event.sto
 window.addEventListener("drop", event => { event.preventDefault(); event.stopImmediatePropagation(); }, true);
 
 // The dedicated port carries bounded PCM via structured clone and exposes no raw Electron API.
-if (typeof location !== "undefined" && location.protocol === "app:" && location.host === "app" && ["/desktop-app.html", "/setup.html", "/settings.html"].includes(location.pathname)) {
+if (typeof location !== "undefined" && location.protocol === "app:" && location.host === "app" && ["/desktop-app.html", "/setup.html", "/settings.html", "/god-mode.html"].includes(location.pathname)) {
   contextBridge.exposeInMainWorld("crucibleVoice", Object.freeze({
     request: async (command: unknown) => {
       const result = await ipcRenderer.invoke(VOICE_REQUEST, command) as { value?: unknown; error?: string };

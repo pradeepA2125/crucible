@@ -62,7 +62,7 @@ it("keeps review syntax colours readable on plain and changed rows in both built
     const palette = block(`:root[data-theme="${tone}"]`), value = (name: string) => rgb(new RegExp(name + ': (#[0-9a-f]{6})').exec(palette)![1]!);
     const surface = value('--surface-0'), backgrounds = [surface, surface.map((n,i) => n * .9 + value('--diff-add')[i]! * .1), surface.map((n,i) => n * .91 + value('--diff-del')[i]! * .09)];
     const colours = ['--text-1','--text-3','--success','--warning'].map(value);
-    for (const accent of ['blue','violet','ember']) { const selector = `[data-tone="${tone}"][data-accent="${accent}"]`, rule = block(selector); colours.push(rgb(/--accent: (#[0-9a-f]{6})/.exec(rule)![1]!).map((n,i) => n * .94 + value("--text-1")[i]! * .06)); }
+    for (const accent of ['blue','violet','ember']) { const rule = block(`\n[data-tone="${tone}"]`); colours.push(rgb(new RegExp(`--hue-${accent}: (#[0-9a-f]{6})`).exec(rule)![1]!).map((n,i) => n * .94 + value("--text-1")[i]! * .06)); }
     for (const background of backgrounds) for (const colour of colours) expect(contrast(colour,background)).toBeGreaterThanOrEqual(4.5);
   }
 });

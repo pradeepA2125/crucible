@@ -13,7 +13,7 @@ import { ProjectRegistry, projectId, type ProjectEntry } from "./project-registr
 import { ProjectPool } from "./project-pool.js";
 import { DraftVault } from "./draft-vault.js";
 import { importLegacyCredentials } from "./project-credentials.js";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, safeStorage, session, shell, powerMonitor, clipboard, utilityProcess, Notification, powerSaveBlocker, screen } from "electron";
+import { app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeTheme, protocol, safeStorage, session, shell, powerMonitor, clipboard, utilityProcess, Notification, powerSaveBlocker, screen } from "electron";
 import { appendFileSync, mkdirSync, existsSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { join, dirname, basename, isAbsolute, relative } from "node:path";
@@ -51,6 +51,11 @@ import { createProjectHost } from "./host.js";
 import { DriverBridge } from "./driver/bridge.js";
 import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
 import { driverHandlerFor, driverProjects, enableGodMode } from "./driver/wiring.js";
+import { GodModeFeed } from "./driver/feed.js";
+import { GodModeView, type OverlayNative } from "./god-mode-view.js";
+import { GodModeSession } from "./god-mode-session.js";
+import type { GodModeFrame } from "./god-mode-protocol.js";
+import { VoiceOwnership } from "./voice/owner.js";
 import { normalizeThemeSettings } from "../../vscode-extension/src/theme-settings.js";
 import { assertProjectAvailable, desktopRuntimeStarting } from "./runtime.js";
 import { createNodeProcessDeps } from "../../vscode-extension/src/runtime/node-runtime-deps.js";
@@ -65,6 +70,29 @@ let pendingShortcut: DesktopShortcut | undefined;
 let pendingFile: string | undefined;
 let host: ReturnType<typeof createProjectHost> | undefined;
 let voice: VoiceHost | undefined;
+// God mode (plan 5): its overlay document owns its own voice session, which outlives the
+// main window's document. Everything here stays undefined unless god mode is enabled.
+let godModeView: GodModeView | undefined;
+let godMode: GodModeSession | undefined;
+let driverId: string | undefined, driverPath: string | undefined, beforeDriver: string | undefined;
+/** The main window's last reported layout and the document that reported it. A document
+ *  that reports none (Settings, Setup) gets the whole window, never another page's layout. */
+let godFrame: { frame: GodModeFrame; document: string } | undefined;
+let godAvailability = { available: false, reason: "" };
+const voiceOwner = new VoiceOwnership();
+/** The view changed: a conversation's voice session ends, god mode's keeps listening. */
+const endViewVoice = (reason: string) => voiceOwner.endView(reason, text => { void voice?.end(text); });
+const windowSize = () => { const [width = 0, height = 0] = window?.getContentSize() ?? []; return { width, height }; };
+const placeGodMode = () => {
+  if (!godModeView || !window || window.isDestroyed()) return;
+  const document = new URL(window.webContents.getURL() || `${APP_ORIGIN}/`).pathname;
+  godModeView.frame(godFrame?.document === document ? godFrame.frame : { main: { x: 0, y: 0, ...windowSize() }, composerTop: null }, windowSize());
+};
+const refreshGodAvailability = () => {
+  // availability() turns its own failures into a reason; this catch is only for a failed post.
+  void godMode?.availability().then(value => { godAvailability = value; godMode?.announce(); })
+    .catch(error => console.error("[god mode] could not report availability:", error));
+};
 const terminals=new Terminals(()=>utilityProcess.fork(join(__dirname,"terminal-worker.cjs"),[],{env:shellEnvironment(process.env),execArgv:[],stdio:"ignore",serviceName:"Crucible Your shell"}));
 let terminalLaunchPending=false;
 let meta: JsonState;
@@ -88,7 +116,8 @@ const publishProjects=async()=>{
   const view=context.viewId, projects=await registry.status();
   if(view!==context.viewId)return;
   const statuses=pool.summaries();
-  post({type:"desktop/projects",selected:pool.selected??null,projects:projects.map(p=>({...p,...statuses.find(s=>s.id===p.id)}))});
+  // God mode's own project is never listed: it is reached through God mode and its settings.
+  post({type:"desktop/projects",selected:pool.selected===driverId?null:pool.selected??null,projects:projects.filter(p=>p.id!==driverId).map(p=>({...p,...statuses.find(s=>s.id===p.id)}))});
 };
 const persistenceStatus=()=>post({type:"desktop/persistence",enabled:persistence(),available:DraftVault.available(safeStorage),
   project:context.projectId?registry.get(context.projectId):null, recovery:host?.hasRecovery()??false, legacy:context.projectId===meta.get("desktop.legacyCredentialCandidate") && !meta.get("desktop.legacyCredentialImport") && existsSync(join(app.getPath("userData"),"secrets.json"))});
@@ -112,14 +141,14 @@ let context: BridgeContext = { v: 1, clientId: randomUUID(), viewId: randomUUID(
 const post = (payload: Record<string, unknown>) => {
   const previousThread = context.threadId;
   syncBaselineThread(context, payload, () => baselineRequests?.cancel());
-  if (context.threadId !== previousThread) voice?.end("The conversation changed.");
+  if (context.threadId !== previousThread) endViewVoice("The conversation changed.");
   if (window && !window.isDestroyed()) window.webContents.send(CHANNEL.event, { context:{...context}, payload: payload.type === "desktop/project" ? { ...payload, projectId: context.projectId } : payload });
 };
 const openExternal = async (raw: string) => { const url = externalURL(raw); if (!url) throw new Error("Only secure web links can be opened."); await shell.openExternal(url); };
 app.on("web-contents-created", (_event, contents) => guardContents(contents, openExternal));
 const theme = () => normalizeThemeSettings({ appearance: meta.get("crucible.appearance"), accent: meta.get("crucible.accent") });
 const themeMessage = () => { const value = theme(); return { type: "themeChanged", ...value, host: "desktop", configuredAppearance: value.appearance, appearance: value.appearance === "vscode" ? nativeTheme.shouldUseDarkColors ? "dark" : "light" : value.appearance }; };
-const postTheme = () => { post(themeMessage()); inspectors?.broadcastTheme(); lifecycleWindow?.broadcastTheme(); };
+const postTheme = () => { post(themeMessage()); inspectors?.broadcastTheme(); lifecycleWindow?.broadcastTheme(); godModeView?.broadcastTheme(); };
 function restoreMainWindow():void {if(process.platform==="darwin"&&app.isReady())app.show();window?.show();window?.focus();}
 const transitions = new LifecycleTransitions();
 let awakeBlocker: number | undefined, suspended = false;
@@ -228,7 +257,8 @@ const load = async (document: string) => {
 const navigate = (document: string) => { if(closing)return; window?.show(); window?.focus(); void load(document).catch(error => notice(error instanceof Error ? error.message : "Navigation was cancelled.")); };
 const notice = async (message: string) => { if (window) await dialog.showMessageBox(window, { type: "info", title: "Crucible", message }); };
 function disposeReaders(quitting = false): Promise<void> | undefined {
-  const voiceCleanup = quitting ? voice?.dispose() : voice?.end("The project view changed.");
+  const voiceCleanup = quitting ? voice?.dispose() : undefined;
+  if (!quitting) endViewVoice("The project view changed.");
   baselineRequests?.dispose();baselineRequests=undefined;gitRequests?.dispose();gitRequests=undefined;
   fileRequests?.dispose();fileRequests=undefined;fileActions=undefined;inspectors?.dispose();finder?.stop();pendingFile=undefined;pendingShortcut=undefined;
   return voiceCleanup;
@@ -287,6 +317,18 @@ async function openProject(path?: string,threadId?:string): Promise<void> {
     if(!selectedHost){
       await assertProjectAvailable(root,createNodeProcessDeps(join(homedir(),".crucible/runtime"),{append:log,appendLine:log,show(){}}));
       if(!current())return;
+      selectedHost=loadHost(id,root,profile,log);
+    }
+    if(!current())return;
+    const selectedSlot=slots.get(id)!;if(threadId)selectedSlot.threadTarget=threadId;else delete selectedSlot.threadTarget;
+    await pool.select(id,flushDraft,active=>attachProject(entry,active,generation),current);
+    if(current())await publishProjects();
+  }catch(error){if(current())await notice(error instanceof Error?error.message:"Project could not be opened.");}
+  finally{if(openingLease===lease){openingLease=undefined;opening=false;}}
+}
+/** Creates a project's host and retains it, without selecting it or showing it. */
+function loadHost(id:string,root:string,profile:string,log:(text:string)=>void):ReturnType<typeof createProjectHost>{
+      let selectedHost:ReturnType<typeof createProjectHost>|undefined;
       const slot:{viewId:string;processId:string|null;document:string;threadTarget?:string}={viewId:randomUUID(),processId:null,document:"desktop-app"};slots.set(id,slot);
       const selectedCurrent=()=>pool.isSelected(id) && host===selectedHost && !closing;
       try {selectedHost=createProjectHost({root,profile,draftPersistence:persistence,localTerminalBusy:()=>terminals.busy(id),
@@ -297,7 +339,10 @@ async function openProject(path?: string,threadId?:string): Promise<void> {
         resources:__dirname,encryption:safeStorage,
         post:message=>{if(projectReplyAllowed(pool.isSelected(id) && host===selectedHost,closing,message.type))post(message);},viewIdentity:()=>slot.viewId,
         isOpen:()=>selectedCurrent() && !!window && !window.isDestroyed(),isFocused:()=>selectedCurrent() && (window?.isFocused()??false),
-        showChat:()=>{slot.document="desktop-app";if(selectedCurrent() && !opening && new URL(window!.webContents.getURL()).pathname!=="/desktop-app.html")navigate("desktop-app");},
+        showChat:()=>{
+          // God mode's own project has no chat view: after its Setup the window goes back to where it was.
+          if(id===driverId){if(selectedCurrent() && !opening)returnFromDriver();return;}
+          slot.document="desktop-app";if(selectedCurrent() && !opening && new URL(window!.webContents.getURL()).pathname!=="/desktop-app.html")navigate("desktop-app");},
         showSetup:()=>{slot.document="setup";if(selectedCurrent() && !opening)navigate("setup");},
         showSettings:section=>{if(selectedCurrent()){settingsSection=section;navigate("settings");}},openExternal,
         revealFile:async path=>{if(!selectedCurrent())return;const view=slot.viewId;const file=relative(root,path).split("\\").join("/");if(view!==slot.viewId)return;
@@ -314,13 +359,7 @@ async function openProject(path?: string,threadId?:string): Promise<void> {
       });
       }catch(error){slots.delete(id);throw error;}
       pool.add(id,selectedHost);
-    }
-    if(!current())return;
-    const selectedSlot=slots.get(id)!;if(threadId)selectedSlot.threadTarget=threadId;else delete selectedSlot.threadTarget;
-    await pool.select(id,flushDraft,active=>attachProject(entry,active,generation),current);
-    if(current())await publishProjects();
-  }catch(error){if(current())await notice(error instanceof Error?error.message:"Project could not be opened.");}
-  finally{if(openingLease===lease){openingLease=undefined;opening=false;}}
+      return selectedHost;
 }
 async function selectRecent(id:string,threadId?:string):Promise<void>{
   const entry=registry.get(id);
@@ -328,31 +367,63 @@ async function selectRecent(id:string,threadId?:string):Promise<void>{
   catch {throw new Error("Project folder is missing or its identity changed. Use Locate to choose its folder again.");}
   await openProject(entry.root,threadId);
 }
+/** God mode's own project in the main window, on its Setup page: the only way it appears there. */
+async function openDriverSetup():Promise<void>{
+  if(!driverId||!driverPath)return;
+  if(pool.selected&&pool.selected!==driverId)beforeDriver=pool.selected;
+  godMode?.leave();
+  slots.get(driverId)!.document="setup";
+  await openProject(driverPath);
+}
+/** After god mode's Setup: back to the project that was open, or the welcome page. */
+function returnFromDriver():void{
+  refreshGodAvailability();
+  const previous=beforeDriver;beforeDriver=undefined;
+  if(previous&&pool.get(previous))void selectRecent(previous).catch(error=>notice(error instanceof Error?error.message:"Project could not be opened."));
+  else navigate("desktop");
+}
 function sender(event: Electron.IpcMainInvokeEvent): void {
   if (!window) throw new Error("Desktop window is closed.");
   assertSender({ id: event.sender.id, frameIsMain: event.senderFrame === window.webContents.mainFrame, url: event.senderFrame?.url ?? "" }, window.webContents.id);
 }
 ipcMain.handle(VOICE_REQUEST, async (event, raw: unknown) => {
   try {
-    sender(event);
+    // Two documents may speak: the main window's (a conversation) and god mode's overlay.
+    const overlay = !!godModeView?.owns(event.sender.id);
+    if (overlay) godModeView!.bootstrap(event); else sender(event);
     if (!voice || closing) throw new Error("Local voice is unavailable.");
     const document = new URL(event.senderFrame!.url).pathname;
     const request = voiceRequest.parse(raw);
     const isSetupAction = request.type === "status" || request.type === "install" || request.type === "cancelInstall";
     const isSettingsAction = isSetupAction || request.type === "remove";
-    if (document !== "/desktop-app.html" &&
+    if (document !== "/desktop-app.html" && document !== "/god-mode.html" &&
         !(isSetupAction && document === "/setup.html") &&
         !(isSettingsAction && document === "/settings.html")) {
       throw new Error("Open the desktop conversation or setup to use local voice.");
     }
+    if (request.type === "start") {
+      if (overlay) {
+        const driver = driverId ? pool.get(driverId) : undefined;
+        if (!driver || godMode?.mode() === "off" || request.threadId !== await driver.driverThreadId()) throw new Error("God mode listens only on its own conversation.");
+      }
+      // Entering god mode told the conversation's session to end; one still starting releases
+      // the microphone when its start fails, so the overlay waits for that before claiming.
+      if (overlay && voiceOwner.owner()?.scope === "view") await voiceOwner.whenFree(5000);
+      // Claimed before the session exists, so the thread and the events go to this document.
+      voiceOwner.claim(overlay ? "godMode" : "view", event.sender.id);
+      try { return { value: await voice.request(request) }; }
+      catch (error) { if (voiceOwner.owner()?.contentsId === event.sender.id) voiceOwner.release(); throw error; }
+    }
+    if (!isSettingsAction && voiceOwner.owner()?.contentsId !== event.sender.id) throw new Error(voiceOwner.refusal());
     return { value: await voice.request(request) };
   } catch (error) {
     return { error: error instanceof Error && error.name !== "ZodError" ? error.message : "Invalid local voice request." };
   }
 });
-ipcMain.handle(CHANNEL.bootstrap, event => { if (lifecycleWindow?.owns(event.sender.id)) return lifecycleWindow.bootstrap(event); if (inspectors?.owns(event.sender.id)) return inspectors.bootstrap(event); sender(event); return { ...context }; });
+ipcMain.handle(CHANNEL.bootstrap, event => { if (godModeView?.owns(event.sender.id)) return godModeView.bootstrap(event); if (lifecycleWindow?.owns(event.sender.id)) return lifecycleWindow.bootstrap(event); if (inspectors?.owns(event.sender.id)) return inspectors.bootstrap(event); sender(event); return { ...context }; });
 ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
   if (lifecycleWindow?.owns(event.sender.id)) return lifecycleWindow.handle(event, raw);
+  if (godModeView?.owns(event.sender.id)) { if(closing)return {error:"Crucible is closing."}; return godModeView.handle(event, raw); }
   if (inspectors?.owns(event.sender.id)) { if(closing)return {error:"Crucible is closing."}; return inspectors.handle(event, raw); }
   let validSender = false;
   const requestHost=host,requestView=context.viewId;
@@ -432,7 +503,41 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
       }catch(error){if(current())post({type:"desktop/terminalResult",requestId:request.requestId,error:error instanceof Error?error.message:"Terminal action failed."});}
       return{};
     }
-    if(payload.type==="desktop/projectsRead"){await publishProjects();return{};}
+    if(payload.type==="desktop/godModeFrame"){
+      // The renderer measures in CSS pixels; the overlay is placed in window points.
+      const zoom=window!.webContents.getZoomFactor(),scale=(value:number)=>Math.round(value*zoom),main=payload.main as GodModeFrame["main"];
+      godFrame={document:new URL(event.senderFrame!.url).pathname,frame:{main:{x:scale(main.x),y:scale(main.y),width:scale(main.width),height:scale(main.height)},composerTop:payload.composerTop===null?null:scale(payload.composerTop as number)}};
+      placeGodMode();return{};
+    }
+    if(payload.type==="desktop/godModeSettingsRead"||payload.type==="desktop/godModeCopySetup"||payload.type==="desktop/godModeOpenSetup"){
+      if(new URL(event.senderFrame!.url).pathname!=="/settings.html")throw new Error("Change God mode in Settings.");
+      const driver=driverId?pool.get(driverId):undefined;
+      if(payload.type==="desktop/godModeOpenSetup"){if(!driver)throw new Error("God mode is not available in this app.");await openDriverSetup();return{};}
+      // The provider is copied only here, on the user's click, and only from the project on screen.
+      const source=requestHost&&context.projectId&&context.projectId!==driverId?{host:requestHost,id:context.projectId}:undefined;
+      let error="";
+      if(payload.type==="desktop/godModeCopySetup"){
+        try{
+          if(!driver||!source||payload.projectId!==source.id)throw new Error("Open the project whose setup God mode should use.");
+          const setup=await source.host.providerSetup();
+          if(!setup)throw new Error(`${registry.get(source.id).name} has no provider set up yet.`);
+          await driver.adoptProvider(setup);refreshGodAvailability();
+        }catch(failure){error=failure instanceof Error?failure.message:"The setup could not be copied.";}
+      }
+      if(!requestCurrent())return{};
+      // A setup that cannot be read is shown as missing, and the section says why.
+      const unread=(failure:unknown)=>{error||=failure instanceof Error?failure.message:"A provider setup could not be read.";return undefined;};
+      const provider=await driver?.providerSetup().catch(unread),offered=provider?undefined:await source?.host.providerSetup().catch(unread);
+      post({type:"desktop/godModeSettings",enabled:!!godMode&&!!driver,runtime:driver?.runtimeReady()??false,
+        provider:provider?{backend:provider.backend,model:provider.model}:null,
+        copyFrom:offered&&source?{projectId:source.id,name:registry.get(source.id).name,backend:offered.backend,model:offered.model}:null,error});
+      return{};
+    }
+    if(payload.type==="desktop/godModeEnter"){
+      if(!godMode)throw new Error("God mode is not available in this app.");
+      await godMode.enter();return{};
+    }
+    if(payload.type==="desktop/projectsRead"){await publishProjects();if(godMode){godMode.announce();refreshGodAvailability();}return{};}
     if(payload.type==="desktop/selectProject"){await selectRecent(payload.projectId as string,payload.threadId as string|undefined);return{};}
     if(payload.type==="desktop/locateProject"){
       const previous=registry.get(payload.projectId as string);
@@ -525,6 +630,7 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
     const document = new URL(event.senderFrame!.url).pathname;
     await requestHost!.handle(payload, document === "/setup.html");
     if (!requestCurrent())return{};
+    if (payload.type === "webviewReady" && godMode) { godMode.announce(); refreshGodAvailability(); }
     if (document === "/desktop-app.html" && payload.type === "webviewReady") {
       if (pendingFile) { post({type:"desktop/fileOpen",path:pendingFile}); pendingFile=undefined; }
       if (pendingShortcut) { post({type:"desktop/shortcut",action:pendingShortcut}); pendingShortcut=undefined; }
@@ -549,7 +655,7 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
 app.on("before-quit", event => {
   if(closed)return;event.preventDefault();
   if(systemShutdown){void finishQuit();return;}
-  if(closing)return;closing=true;voice?.end();projectOpenGeneration++;openingLease=undefined;opening=false;
+  if(closing)return;closing=true;godMode?.leave();voice?.end();projectOpenGeneration++;openingLease=undefined;opening=false;
   if(!lifecycleWindow){void finishQuit();return;}
   restoreMainWindow();
   void previewQuit().catch(async error=>{
@@ -587,8 +693,8 @@ else {
       // God mode (typed, pre-Stage): its backend is a project of its own in the profile, and
       // this bridge carries out what that backend asks for against the open projects.
       // Recents holds real paths, so the folder is compared by its real path as well.
-      const profile=app.getPath("userData"),driverPath=await realpath(driverRoot(profile));
-      const isDriver=(root:string)=>root===driverPath || isDriverRoot(profile,root);
+      const profile=app.getPath("userData"),driverFolder=await realpath(driverRoot(profile));driverPath=driverFolder;
+      const isDriver=(root:string)=>root===driverFolder || isDriverRoot(profile,root);
       const bridge=new DriverBridge({
         projects:()=>driverProjects({recents:registry.list(),hostOf:id=>pool.get(id),isDriver,woken:id=>pool.resumed(id)}),
         // Opening reports its own failures to the user and does not throw, so what counts
@@ -596,10 +702,48 @@ else {
         openChat:(projectId,chatId)=>selectRecent(projectId,chatId).then(()=>pool.isSelected(projectId),()=>false),
         log:text=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600}),
       });
-      enableGodMode({isDriver,handle:(op,args)=>bridge.handle(op,args)});
+      const projects=()=>driverProjects({recents:registry.list(),hostOf:id=>pool.get(id),isDriver,woken:id=>pool.resumed(id)});
+      const feed=new GodModeFeed({projects,admission:project=>bridge.admission(project),now:Date.now});
+      enableGodMode({isDriver,handle:(op,args)=>bridge.handle(op,args),
+        observe:(op,args,ok)=>{feed.noteOp(op,args);godMode?.observed(op,ok);}});
+      godModeView=new GodModeView({
+        create:()=>{
+          const view=new WebContentsView({webPreferences:{...WINDOW_SECURITY,preload:join(__dirname,"preload.cjs"),session:session.fromPartition("persist:crucible-desktop"),devTools:!app.isPackaged}});
+          view.webContents.setZoomFactor(window?.webContents.getZoomFactor()??1);
+          // A crashed overlay must not leave god mode half on: the session ends with it.
+          view.webContents.on("render-process-gone",()=>godMode?.leave());
+          return view as unknown as OverlayNative;
+        },
+        attach:view=>window?.contentView.addChildView(view as unknown as WebContentsView),
+        detach:view=>{if(window&&!window.isDestroyed())window.contentView.removeChildView(view as unknown as WebContentsView);window?.webContents.focus();},
+        theme:themeMessage,command:(type,payload)=>godMode!.command(type,payload),
+      });
+      godMode=new GodModeSession({
+        view:{mode:()=>godModeView!.mode(),show:async mode=>{placeGodMode();await godModeView!.show(mode);},hide:()=>godModeView!.hide(),post:payload=>godModeView!.post(payload)},
+        feed,
+        driver:()=>{
+          const loaded=driverId?pool.get(driverId):undefined;if(!loaded)return undefined;
+          const port=loaded.driverPort();
+          return {backendRunning:()=>loaded.backendRunning(),setUp:async()=>(await port.facts()).setUp,
+            wake:async()=>{await port.wake();pool.resumed(driverId!);},driverThreadId:loaded.driverThreadId,driverVoiceThread:loaded.driverVoiceThread,request:port.request};
+        },
+        keep:on=>{if(driverId)pool.keep(driverId,on);},
+        endVoice:()=>{if(voiceOwner.owner()?.scope==="godMode")void voice?.end();},
+        endViewVoice,
+        openChat:async(id,threadId)=>{
+          // A project that is not set up would open on its Setup page, not on a chat.
+          const port=pool.get(id)?.driverPort();
+          if(port&&!(await port.facts()).setUp)throw new Error(`${registry.get(id).name} is not set up yet. Open it from Recents to finish its setup.`);
+          await selectRecent(id,threadId);if(!pool.isSelected(id))throw new Error(`${registry.get(id).name} could not be opened.`);},
+        openProjectPicker:()=>openProject(),
+        openSettings:()=>{if(host&&context.projectId!==driverId){settingsSection="godMode";navigate("settings");}else void openDriverSetup();},
+        postWindow:payload=>post({...payload,...godAvailability}),
+        every:(ms,run)=>{const timer=setInterval(run,ms);return()=>clearInterval(timer);},
+        log:text=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600}),
+      });
       // Listed once: adding it on every launch would put it first in Recents each time.
       if(!registry.list().some(entry=>entry.root===driverPath)){
-        try{await registry.add(driverPath);}
+        try{await registry.add(driverFolder);}
         catch(error){console.error("[god mode] could not be listed (Recents may be full):",error);}
       }
     }
@@ -618,6 +762,13 @@ else {
       platform: process.platform,
       architecture: process.arch,
       thread: async id => {
+        // God mode's session belongs to the driver's own conversation, whatever the window shows.
+        if (voiceOwner.owner()?.scope === "godMode") {
+          const driver = driverId ? pool.get(driverId) : undefined;
+          if (!driver) throw new Error("God mode is not available in this app.");
+          const thread = await driver.driverVoiceThread();
+          return { ...thread, current: () => !closing && godMode?.mode() !== "off" && thread.current() };
+        }
         const source = host, view = context.viewId;
         if (!source || id !== context.threadId) throw new Error("Open the intended conversation before starting voice.");
         const thread = await source.voiceThread(id);
@@ -625,14 +776,16 @@ else {
           id === context.threadId && !closing && thread.current() };
       },
       publish: event => {
-        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-          window.webContents.send(VOICE_EVENT, event);
-        }
+        // Events go to the document that owns the session; the session's end frees it.
+        if (voiceOwner.owner()?.scope === "godMode") godModeView?.send(VOICE_EVENT, event);
+        else if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(VOICE_EVENT, event);
+        if (event.type === "ended") voiceOwner.release();
       },
     });
     const dedicated = session.fromPartition("persist:crucible-desktop");
     await secureSession(dedicated, await realpath(join(__dirname, "renderer")), contents =>
-      !!window && contents === window.webContents && !!voice?.canUseMicrophone);
+      !!window && (contents === window.webContents || !!godModeView?.owns(contents.id)) && !!voice?.canUseMicrophone &&
+      voiceOwner.owner()?.contentsId === contents.id);
     const savedWindow=restoredWindow(meta.get("desktop.window"),screen.getAllDisplays().map(d=>d.workArea));
     window = new BrowserWindow({ ...savedWindow.bounds, minWidth: Math.min(720,savedWindow.bounds.width), minHeight: Math.min(560,savedWindow.bounds.height), title: "Crucible", backgroundColor: "#181818",
       webPreferences: { ...WINDOW_SECURITY, preload: join(__dirname, "preload.cjs"), session: dedicated, devTools: !app.isPackaged },
@@ -646,9 +799,9 @@ else {
     app.on("activate",restoreMainWindow);
     finder = new NativeFind(window.webContents,()=>context.viewId,post);
     window.webContents.on("found-in-page",(_event,result)=>finder?.result(result));
-    window.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) { voice?.end("The conversation view closed."); finder?.stop(); baselineRequests?.cancel(); gitRequests?.cancel(); fileRequests?.cancelSearch(); host?.abandonPreparedDraft(); context.viewId = randomUUID(); if(context.projectId){const slot=slots.get(context.projectId);if(slot)slot.viewId=context.viewId;} sequence = 0; draftReady = false; } });
-    window.webContents.on("render-process-gone", (_event,details) => { diagnose("renderer-gone",{code:details.exitCode,reason:details.reason}); voice?.end(); rendererAlive = false; baselineRequests?.cancel(); host?.abandonPreparedDraft(); });
-    window.on("unresponsive", () => { diagnose("unresponsive"); voice?.end("The conversation window stopped responding."); rendererAlive = false; });
+    window.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) { endViewVoice("The conversation view closed."); finder?.stop(); baselineRequests?.cancel(); gitRequests?.cancel(); fileRequests?.cancelSearch(); host?.abandonPreparedDraft(); context.viewId = randomUUID(); if(context.projectId){const slot=slots.get(context.projectId);if(slot)slot.viewId=context.viewId;} sequence = 0; draftReady = false; } });
+    window.webContents.on("render-process-gone", (_event,details) => { diagnose("renderer-gone",{code:details.exitCode,reason:details.reason}); endViewVoice("The conversation window closed."); rendererAlive = false; baselineRequests?.cancel(); host?.abandonPreparedDraft(); });
+    window.on("unresponsive", () => { diagnose("unresponsive"); endViewVoice("The conversation window stopped responding."); rendererAlive = false; });
     window.on("responsive", () => { diagnose("responsive"); rendererAlive = true; });
     const reload = () => {
       if(closing)return;
@@ -665,12 +818,16 @@ else {
       else { pendingShortcut=action; navigate("desktop-app"); }
     };
     window.webContents.on("before-input-event", (event, input) => {
+      // The Stage says "Esc to leave"; after a click on the sidebar focus is here, not on the Stage.
+      if (input.key === "Escape" && godMode?.mode() === "stage") { event.preventDefault(); if (input.type === "keyDown") godMode.leave(); return; }
       const action=desktopShortcutForKey(input,process.platform);
       if (action) { event.preventDefault(); if (input.type==="keyDown") shortcut(action); return; }
       const primary=process.platform==="darwin" ? input.meta && !input.control : input.control && !input.meta;
       if (primary && !input.alt && !input.shift && input.key.toLowerCase() === "r") { event.preventDefault(); if (input.type === "keyDown") reload(); }
     });
     window.on("focus", () => { void host?.refreshThreadList(); });
+    window.on("resize", placeGodMode);
+    window.webContents.on("did-navigate", placeGodMode);
     window.on("close", event => { if (!closed) { event.preventDefault(); app.quit(); } });
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       ...(process.platform === "darwin" ? [{ role: "appMenu" as const }] : []),
@@ -681,7 +838,19 @@ else {
     nativeTheme.on("updated", postTheme);
     await load("desktop");
     projectsTimer=setInterval(()=>{if(!closing&&!suspended)void pool.poll().then(()=>{updateLifecycle();return publishProjects();}).catch(console.error);},5000);
-    const initial = process.env.CRUCIBLE_DESKTOP_PROJECT ?? meta.get<string>("lastProject");
+    if(godMode&&driverPath){
+      // God mode's backend is a project of its own: loaded here, never selected, started
+      // when it is set up. Until then the composer's control leads to its settings.
+      const entry=registry.list().find(candidate=>candidate.root===driverPath);
+      if(entry){
+        driverId=entry.id;
+        const profile=app.getPath("userData"),log=(text:string)=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600});
+        try{const loaded=pool.get(entry.id)??loadHost(entry.id,entry.root,profile,log);
+          void loaded.start().then(refreshGodAvailability,error=>log(`[god mode] its backend did not start: ${error instanceof Error?error.message:String(error)}\n`));}
+        catch(error){console.error("[god mode] could not be loaded:",error);}
+      }
+    }
+    const saved=meta.get<string>("lastProject"),initial = process.env.CRUCIBLE_DESKTOP_PROJECT ?? (saved&&saved!==driverPath?saved:undefined);
     if (initial) await openProject(initial);
   }).catch(error => { console.error("Desktop startup failed:", error instanceof Error ? error.message : "Unknown error"); app.quit(); });
 }

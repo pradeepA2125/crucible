@@ -6,7 +6,7 @@ export interface RetainedProject {
   canDetach(): boolean; detach(): void; flush(): void; activity(): Promise<ProjectActivity>;
   pause(): Promise<boolean>; dispose(discardDrafts?:boolean): Promise<void>;
 }
-interface Slot<T> { host: T; backgroundAt: number; idleAt?: number; paused: boolean; reading: boolean; status: ProjectActivity; }
+interface Slot<T> { host: T; backgroundAt: number; idleAt?: number; paused: boolean; reading: boolean; status: ProjectActivity; kept?: boolean; }
 /** Hosts retain drafts/controllers. Only the selected slot may publish to the view.
  * An unresolved read owns its slot until actual settlement; no timeout work pileup. */
 export class ProjectPool<T extends RetainedProject> {
@@ -40,6 +40,12 @@ export class ProjectPool<T extends RetainedProject> {
     const slot = this.slots.get(id); if (!slot || !slot.paused) return;
     slot.paused = false; slot.backgroundAt = this.now(); delete slot.idleAt; slot.status = { state: "unknown", attention: [] };
   }
+  /** God mode keeps its own project running while it is on: a kept project is still polled,
+   *  but it is not paused for being idle, and a runtime install is refused instead of stopping it. */
+  keep(id: string, on: boolean): void {
+    const slot = this.slots.get(id); if (!slot) return;
+    slot.kept = on; slot.backgroundAt = this.now(); delete slot.idleAt;
+  }
   summaries(): Array<{ id: string; paused: boolean } & ProjectActivity> { return [...this.slots].map(([id,s]) => ({ id, paused:s.paused, state:s.status.state,attention:s.status.attention })); }
   observations(): Array<{id:string;paused:boolean;activity:ProjectActivity}> { return [...this.slots].map(([id,s])=>({id,paused:s.paused,activity:s.status})); }
   async refresh():Promise<Array<{id:string;paused:boolean;activity:ProjectActivity}>> {
@@ -51,7 +57,7 @@ export class ProjectPool<T extends RetainedProject> {
       s.reading = true; s.status={state:"unknown",attention:[]};
       try {
         s.status = await s.host.activity();
-        if (this.selected === id || s.status.state !== "idle" || !s.host.canDetach()) { delete s.idleAt; return; }
+        if (this.selected === id || s.kept || s.status.state !== "idle" || !s.host.canDetach()) { delete s.idleAt; return; }
         s.idleAt ??= this.now();
         if (!this.changing && this.now() - Math.max(s.idleAt, s.backgroundAt) >= 300000) {
           // Host rechecks fresh activity and owning PID immediately before pause.
@@ -68,6 +74,7 @@ export class ProjectPool<T extends RetainedProject> {
    *  stops nothing if any project is working or its state is unknown. */
   async pauseIdleForInstall(name: (id: string) => string): Promise<void> {
     if (this.changing) throw new Error("Project navigation is in progress. Retry the install in a moment.");
+    if ([...this.slots.values()].some(s => s.kept)) throw new Error("God mode is running. Leave God mode before installing.");
     this.changing = true;
     try {
       // A project without a running backend (first Setup, already paused) has nothing to stop.

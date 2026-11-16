@@ -64,3 +64,15 @@ it("a project god mode woke is tracked again: polled, counted as busy, and pause
  clock+=600000;await pool.poll();expect(b.pause).toHaveBeenCalledOnce();
  pool.resumed("nope");
 });
+
+it("a kept project is never paused for being idle, until it is let go",async()=>{
+ let clock=0;const a=host(),driver=host(),pool=new ProjectPool(()=>clock);pool.add("a",a);pool.add("driver",driver);await pool.select("a",async()=>{},async()=>{});
+ pool.keep("driver",true);await pool.poll();clock=300001;await pool.poll();clock=900000;await pool.poll();expect(driver.pause).not.toHaveBeenCalled();
+ expect(driver.activity).toHaveBeenCalled();
+ pool.keep("driver",false);await pool.poll();clock+=300001;await pool.poll();expect(driver.pause).toHaveBeenCalledOnce();
+});
+it("a runtime install is refused while god mode keeps a project, and stops nothing",async()=>{
+ const a=host(),driver=host(),pool=new ProjectPool();pool.add("a",a);pool.add("driver",driver);pool.keep("driver",true);
+ await expect(pool.pauseIdleForInstall(id=>id)).rejects.toThrow("God mode is running. Leave God mode before installing.");
+ expect(a.pause).not.toHaveBeenCalled();expect(driver.pause).not.toHaveBeenCalled();
+});

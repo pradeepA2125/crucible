@@ -1,6 +1,7 @@
 import { updateFields } from "./update-protocol.js";
 import { restoreFields } from "./restore-protocol.js";
 import { lifecycleCommands } from "./lifecycle-protocol.js";
+import { godModeCommands, godModeWindowCommands } from "./god-mode-protocol.js";
 import { terminalFields } from "./terminal-protocol.js";
 import { inspectorPayload, inspectorTypes } from "./inspector-protocol.js";
 import { threadMetadataFields } from "./thread-metadata.js";
@@ -114,6 +115,7 @@ add(["desktop/layoutSave"], { requestId: id, layout: z.object({
   sidebarVisible: flag, groupExpanded: flag,
 }).strict() });
 for (const [type, fields] of Object.entries(lifecycleCommands)) add([type], fields);
+for (const [type, fields] of Object.entries({ ...godModeCommands, ...godModeWindowCommands })) add([type], fields);
 const workspacePath = z.string().max(4096).refine(value => isWorkspacePath(value), "Choose a relative workspace path.");
 add(["desktop/filesList"], { requestId: id, path: workspacePath, cursor: z.string().max(160).regex(/^[A-Za-z0-9_-]+$/).optional() });
 add(["desktop/filesPreview", "desktop/filesImage"], { requestId: id, path: workspacePath.refine(value => !!value) });

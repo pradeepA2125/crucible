@@ -12,6 +12,7 @@ export default defineConfig({
       input: {
         index: resolve(__dirname, "index.html"),
         lifecycle: resolve(__dirname, "lifecycle.html"),
+        godMode: resolve(__dirname, "god-mode.html"),
         desktopApp: resolve(__dirname, "desktop-app.html"),
         desktopWelcome: resolve(__dirname, "desktop.html"),
         memory: resolve(__dirname, "memory.html"),

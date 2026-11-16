@@ -1,7 +1,8 @@
-import { useId } from "react";
+import { useContext, useId } from "react";
 import { Icon } from "../Icon";
 import { voicePhase } from "../../desktop/voice/voiceStatus";
 import type { VoiceComposerModel } from "./VoiceContext";
+import { GodModeContext } from "../godmode/GodModeContext";
 
 const CHIP = "flex h-7 shrink-0 items-center gap-1 rounded-control px-1.5 text-meta hover:bg-surface-2 disabled:cursor-default disabled:opacity-50";
 const PILL = "flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border-strong bg-surface-2 px-2.5 text-meta text-text hover:bg-surface-3 disabled:cursor-default disabled:opacity-50";
@@ -15,6 +16,8 @@ const PILL = "flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-
 export function VoiceControl({ voice }: { voice: VoiceComposerModel }) {
   const { status, state, active, starting, pushToTalk, download } = voice;
   const reasonId = useId();
+  // God mode holds the one voice session while it is on.
+  const god = useContext(GodModeContext), godListening = !!god && god.mode !== "off";
 
   const downloading = download && <div role="status" className="flex min-w-0 shrink items-center gap-1 text-meta text-text-2">
     <span className="px-1 text-accent"><Icon name="waveform" size={13} /></span>
@@ -27,8 +30,9 @@ export function VoiceControl({ voice }: { voice: VoiceComposerModel }) {
   if (!active && downloading && download.model !== "pocket") return downloading;
 
   if (!active) {
-    const reason = status && !status.available ? status.reason ?? "Local voice is unavailable on this desktop." : undefined;
-    const disabled = starting || !status?.available;
+    const reason = godListening ? "God mode is listening."
+      : status && !status.available ? status.reason ?? "Local voice is unavailable on this desktop." : undefined;
+    const disabled = godListening || starting || !status?.available;
     return <>
       <button type="button" onClick={voice.start} disabled={disabled} aria-label="Voice" aria-describedby={reason ? reasonId : undefined}
         title={reason ?? (starting ? "Starting voice…" : "Talk with the voice agent")}

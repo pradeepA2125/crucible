@@ -2,7 +2,7 @@ import type { IconName } from "../../components/Icon";
 import type { SettingsInMsg, SettingsState } from "../types";
 
 export type SectionId =
-  | "voice" | "updates" | "desktop" | "drafts" | "overview" | "appearance" | "provider" | "mcp" | "skills" | "agents" | "instructions" | "policies" | "sandbox" | "runtime";
+  | "voice" | "godMode" | "updates" | "desktop" | "drafts" | "overview" | "appearance" | "provider" | "mcp" | "skills" | "agents" | "instructions" | "policies" | "sandbox" | "runtime";
 
 export interface SectionMeta {
   id: Exclude<SectionId, "overview">;
@@ -28,13 +28,15 @@ export const SECTIONS: SectionMeta[] = [
 ];
 
 /** Desktop-local preferences do not appear in the VS Code settings registry. */
-export function sectionsForHost(desktop = false): SectionMeta[] {
+export function sectionsForHost(desktop = false, godMode = false): SectionMeta[] {
   if (!desktop) return SECTIONS;
   return [SECTIONS[0]!, { id: "desktop", label: "Desktop", icon: "chip", blurb: "Background work, notifications and sleep preferences.", tint: "var(--color-accent)" }, {
     id: "drafts", label: "Drafts", icon: "book",
     blurb: "Encrypted storage and recovery for unsent desktop messages.",
     tint: "var(--color-accent)",
   }, { id: "voice", label: "Local voice", icon: "spark", blurb: "Optional recognition and speech models.", tint: "var(--color-accent)" },
+  // Present only when the app was started with god mode.
+  ...(godMode ? [{ id: "godMode" as const, label: "God mode", icon: "target" as const, blurb: "Its own provider, for talking to every project at once.", tint: "var(--color-accent)" }] : []),
   { id: "updates", label: "Updates", icon: "retry", blurb: "New desktop versions from the project’s GitHub releases.", tint: "var(--color-accent)" }, ...SECTIONS.slice(1)];
 }
 

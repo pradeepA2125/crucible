@@ -144,6 +144,9 @@
 }
 
 :root[data-theme="hc"] {
+  --hue-blue: var(--accent);
+  --hue-violet: var(--accent);
+  --hue-ember: var(--accent);
   --surface-0: var(--vscode-sideBar-background, var(--vscode-editor-background, #000000));
   --on-surface-0: var(--vscode-sideBar-foreground, var(--vscode-foreground, #ffffff));
   --surface-1: var(--vscode-textCodeBlock-background, var(--vscode-editor-background, #000000));
@@ -189,13 +192,17 @@
 /* Accents. These selectors carry no :root on purpose: an element can set its own
    data-tone/data-accent to preview another accent (the Appearance swatches).
    A plain :root falls back to the dark/blue values. */
+/* The three named hues, once per tone. The accents read them, and god mode blends all three. */
 :root,
-[data-tone="dark"][data-accent="blue"] { --accent: #6aa2f5; --accent-fill: #2f6fd6; --on-accent: #ffffff; --accent-fill-hover: #2962bc; }
-[data-tone="dark"][data-accent="violet"] { --accent: #a898f0; --accent-fill: #6d5bd0; --on-accent: #ffffff; --accent-fill-hover: #6050b7; }
-[data-tone="dark"][data-accent="ember"] { --accent: #f0995a; --accent-fill: #a9531a; --on-accent: #ffffff; --accent-fill-hover: #954917; }
-[data-tone="light"][data-accent="blue"] { --accent: #2563eb; --accent-fill: #2563eb; --on-accent: #ffffff; --accent-fill-hover: #2157cf; }
-[data-tone="light"][data-accent="violet"] { --accent: #5b4bc4; --accent-fill: #5b4bc4; --on-accent: #ffffff; --accent-fill-hover: #5042ac; }
-[data-tone="light"][data-accent="ember"] { --accent: #a9531a; --accent-fill: #a9531a; --on-accent: #ffffff; --accent-fill-hover: #954917; }
+[data-tone="dark"] { --hue-blue: #6aa2f5; --hue-violet: #a898f0; --hue-ember: #f0995a; }
+[data-tone="light"] { --hue-blue: #2563eb; --hue-violet: #5b4bc4; --hue-ember: #a9531a; }
+:root,
+[data-tone="dark"][data-accent="blue"] { --accent: var(--hue-blue); --accent-fill: #2f6fd6; --on-accent: #ffffff; --accent-fill-hover: #2962bc; }
+[data-tone="dark"][data-accent="violet"] { --accent: var(--hue-violet); --accent-fill: #6d5bd0; --on-accent: #ffffff; --accent-fill-hover: #6050b7; }
+[data-tone="dark"][data-accent="ember"] { --accent: var(--hue-ember); --accent-fill: #a9531a; --on-accent: #ffffff; --accent-fill-hover: #954917; }
+[data-tone="light"][data-accent="blue"] { --accent: var(--hue-blue); --accent-fill: #2563eb; --on-accent: #ffffff; --accent-fill-hover: #2157cf; }
+[data-tone="light"][data-accent="violet"] { --accent: var(--hue-violet); --accent-fill: #5b4bc4; --on-accent: #ffffff; --accent-fill-hover: #5042ac; }
+[data-tone="light"][data-accent="ember"] { --accent: var(--hue-ember); --accent-fill: #a9531a; --on-accent: #ffffff; --accent-fill-hover: #954917; }
 
 /* High contrast overrides the accent and switches every decorative effect off.
    Its terminal fallbacks are black/white high-contrast values, deliberately not

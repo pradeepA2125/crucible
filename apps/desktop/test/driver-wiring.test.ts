@@ -45,11 +45,12 @@ describe("god mode wiring", () => {
     await expect(project!.request("GET", "/x")).rejects.toThrow("crucible is not open");
   });
 
-  it("only god mode's own folder gets the driver handler, and only while god mode is on", () => {
-    const handle = vi.fn();
+  it("only god mode's own folder gets the driver handler, and only while god mode is on", async () => {
+    const handle = vi.fn(async () => ({ ok: true as const, result: {} }));
     expect(driverHandlerFor("/profile/driver/God mode")).toBeUndefined();
     enableGodMode({ isDriver: root => root === "/profile/driver/God mode", handle });
-    expect(driverHandlerFor("/profile/driver/God mode")).toEqual({ handle });
+    await driverHandlerFor("/profile/driver/God mode")!.handle("list_projects", { a: 1 });
+    expect(handle).toHaveBeenCalledWith("list_projects", { a: 1 });
     expect(driverHandlerFor("/work/crucible")).toBeUndefined();
   });
 });
@@ -65,5 +66,21 @@ describe("god mode wiring: waking", () => {
     live.wake.mockRejectedValueOnce(new Error("crucible could not be started."));
     await expect(project!.wake()).rejects.toThrow("could not be started");
     expect(woken).toHaveBeenCalledOnce();   // a failed wake reports nothing
+  });
+});
+
+describe("god mode sees what its driver does", () => {
+  it("reports each request and whether it worked, without changing the answer", async () => {
+    const seen: unknown[] = [];
+    enableGodMode({ isDriver: root => root === "/driver", observe: (op, args, ok) => { seen.push([op, args, ok]); },
+      handle: async op => op === "stop_chat" ? { ok: false, error: "no" } : { ok: true, result: { done: true } } });
+    const handler = driverHandlerFor("/driver")!;
+    expect(await handler.handle("send_to_chat", { project: "p1" })).toEqual({ ok: true, result: { done: true } });
+    expect(await handler.handle("stop_chat", { project: "p2" })).toEqual({ ok: false, error: "no" });
+    expect(seen).toEqual([["send_to_chat", { project: "p1" }, true], ["stop_chat", { project: "p2" }, false]]);
+  });
+  it("an observer that throws never costs the driver its answer", async () => {
+    enableGodMode({ isDriver: () => true, observe: () => { throw new Error("boom"); }, handle: async () => ({ ok: true, result: {} }) });
+    expect(await driverHandlerFor("/driver")!.handle("list_projects", {})).toEqual({ ok: true, result: {} });
   });
 });

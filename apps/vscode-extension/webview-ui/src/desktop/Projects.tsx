@@ -3,13 +3,16 @@ import {CardShell} from "../components/shared/CardShell";
 import {BtnGhost,BtnDanger} from "../components/shared/buttons";
 import { Icon } from "../components/Icon";
 import {useModalFocus} from "../components/shared/useModalFocus";
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState, useRef, useCallback, useContext } from "react";
 import { vscode } from "../vscodeApi";
+import { GodModeContext } from "../components/godmode/GodModeContext";
 export interface RecentProject { id:string;root:string;name:string;missing:boolean;state?:"idle"|"busy"|"unknown";paused?:boolean;attention?:Array<{threadId:string;title:string;gates:number}>; }
 /** Host-owned recents and activity only; never attaches background conversations. */
 export function Projects({locked=false}:{locked?:boolean}) {
   const [projects,setProjects]=useState<RecentProject[]>([]),[selected,setSelected]=useState<string|null>(null),[error,setError]=useState("");
   const [removing,setRemoving]=useState<RecentProject|null>(null);
+  // While god mode is the floating bar, the project it is talking about lights up here.
+  const god=useContext(GodModeContext),discussed=god?.mode==="bar"?god.discussed:null;
   const removeOpener=useRef<HTMLElement|null>(null),modal=useRef<HTMLDivElement>(null),close=useCallback(()=>setRemoving(null),[]);useModalFocus(modal,close,removeOpener,!!removing);
   useEffect(()=>{
     const receive=(event:MessageEvent)=>{const m=event.data;
@@ -22,7 +25,7 @@ export function Projects({locked=false}:{locked?:boolean}) {
   const send=(type:string,p:RecentProject)=>{setError("");vscode.postMessage({type,projectId:p.id} as never);};
   return <section className="desktop-recent-projects" aria-label="Projects">
     <div className="desktop-projects-label"><span className="desktop-section-title">Projects</span><span>{projects.length}/32</span></div>
-    {projects.map(p=><div className={`desktop-recent-project ${selected===p.id?"is-selected":""}`} key={p.id}>
+    {projects.map(p=><div className={`desktop-recent-project ${selected===p.id?"is-selected":""}${discussed===p.id?" is-discussed":""}`} key={p.id}>
       <div className="desktop-project-row"><button type="button" disabled={locked||selected===p.id||p.missing} title={p.root} aria-current={selected===p.id?"page":undefined} onClick={()=>send("desktop/selectProject",p)}>
         <span className="desktop-project-avatar" aria-hidden="true"><Icon name="folder" size={15}/></span>
         <span className="desktop-project-copy"><span className="desktop-project-name">{p.name}</span><small><span className={`desktop-project-dot ${p.state??"unloaded"}`} aria-hidden="true" />{p.missing?"Missing":p.paused?"Paused":p.state==="busy"?"Working / review":p.state==="unknown"?"Status unknown":selected===p.id?"Open":p.state==="idle"?"Ready":"Not opened"}</small></span>

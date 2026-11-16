@@ -43,6 +43,26 @@ it("same-port restart and superseded trust reads discard old success and failure
  }finally{release(new Response("{}"));await h.dispose();forgetOwner(port,old);forgetOwner(port,next);}
 });
 
+it("god mode's passive ownership reads do not cancel each other",async()=>{
+ const dir=mkdtempSync(join(tmpdir(),"cp9-passive-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
+ const port=55686,base=`http://127.0.0.1:${port}`,owner=newOwner("solo",root);owner.pid=44;registerOwner(port,owner);
+ const session=()=>new Response(JSON.stringify({protocol:1,workspace:root,process_id:"p",pid:owner.pid,client_id:owner.clientId,client_name:owner.name,role:"owner",trusted:true}));
+ let reads=0,release!:()=>void;const held=new Promise<void>(r=>release=r);
+ const fetch=vi.fn(async(url:string)=>{
+  if(url.includes("/health?")){const nonce=new URL(url).searchParams.get("nonce")!;return new Response(JSON.stringify({pid:owner.pid,proof:healthProof("token",nonce),bound:healthBound("token",nonce,owner.pid,root)}));}
+  // The second ownership read (the first passive one) is answered last.
+  if(url.endsWith("/v1/project/session")){reads++;if(reads===2)await held;return session();}
+  return new Response("{}");});
+ vi.stubGlobal("fetch",fetch);
+ const h=fixture({root});vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);
+ vi.spyOn(h.runtime,"isInstalled").mockReturnValue(true);vi.spyOn(h.runtime,"getProviderSettings").mockResolvedValue({backend:"openai",model:"m"} as never);
+ try{(h.runtime as any).readyListeners[0](root);await vi.waitFor(()=>expect(reads).toBe(1));
+  const port_=h.driverPort(),first=port_.facts();await vi.waitFor(()=>expect(reads).toBe(2));
+  expect(await port_.facts()).toEqual({setUp:true,role:"owner",trusted:true});
+  release();expect(await first).toEqual({setUp:true,role:"owner",trusted:true});
+ }finally{release();await h.dispose();forgetOwner(port,owner);}
+});
+
 it.each(["assert","registry","flush"])("an actual open held at %s is retired by quit and cannot revive after Cancel",async boundary=>{
  const source=readFileSync(new URL("../src/main.ts",import.meta.url),"utf8"),block=source.slice(source.indexOf("async function openProject("),source.indexOf("async function selectRecent(")),code=transformSync(block,{loader:"ts",target:"es2022"}).code;
  let release!:()=>void,reached!:()=>void;const held=new Promise<void>(r=>release=r),entered=new Promise<void>(r=>reached=r),start=vi.fn(async()=>{}),dispose=vi.fn(async()=>{}),pool=new ProjectPool<any>(),created=vi.fn(()=>({canDetach:()=>true,detach(){},flush(){},activity:async()=>({state:"idle",attention:[]}),pause:async()=>true,dispose,start}));
@@ -134,4 +154,114 @@ it("trust the user gave in this app run is applied again to a restarted backend,
   await restart(53,"p4");expect(puts.length).toBe(before);
   expect(post).toHaveBeenCalledWith(expect.objectContaining({type:"desktop/access",pid:53,trusted:false}));
  }finally{await h.dispose();forgetOwner(port,owner);}
+});
+
+it("god mode's conversation is asked for once per driver backend, and its voice thread outlives what the window shows",async()=>{
+ const dir=mkdtempSync(join(tmpdir(),"gm-driver-thread-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
+ const port=55689,base=`http://127.0.0.1:${port}`;let owner=newOwner("first",root);owner.pid=60;registerOwner(port,owner);
+ let thread="chat-00000000aaaa",view=1,open=true;const asked:string[]=[];
+ const fetch=vi.fn(async(url:string,init?:RequestInit)=>{
+  if(url.includes("/health?")){const nonce=new URL(url).searchParams.get("nonce")!;return new Response(JSON.stringify({pid:owner.pid,proof:healthProof("token",nonce),bound:healthBound("token",nonce,owner.pid,root)}));}
+  if(url.endsWith("/v1/project/session"))return new Response(JSON.stringify({protocol:1,workspace:root,process_id:"p",pid:owner.pid,client_id:owner.clientId,client_name:owner.name,role:"owner",trusted:true}));
+  if(url.endsWith("/v1/driver/thread")){asked.push(String(init?.method));return new Response(JSON.stringify({thread_id:thread}));}
+  return new Response("{}",{status:503});});
+ vi.stubGlobal("fetch",fetch);
+ const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},viewIdentity:()=>view,isOpen:()=>open});
+ try{
+  await expect(h.driverThreadId()).rejects.toThrow("God mode's backend is not running.");
+  vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);(h.runtime as any).readyListeners[0](root);
+  expect(await h.driverThreadId()).toBe(thread);expect(await h.driverThreadId()).toBe(thread);
+  expect(asked).toEqual(["POST"]);
+  const voice=await h.driverVoiceThread();expect(voice.current()).toBe(true);
+  // The window shows another project, another view: god mode's thread is still current.
+  view=2;open=false;expect(voice.current()).toBe(true);
+  // The driver backend restarts: the session's thread is no longer current, and the id is asked for again.
+  forgetOwner(port,owner);owner=newOwner("second",root);owner.pid=61;registerOwner(port,owner);thread="chat-00000000bbbb";
+  (h.runtime as any).readyListeners[0](root);
+  expect(voice.current()).toBe(false);
+  expect(await h.driverThreadId()).toBe("chat-00000000bbbb");expect(asked).toEqual(["POST","POST"]);
+ }finally{forgetOwner(port,owner);await h.dispose();}
+});
+it("a typed or spoken request to god mode streams the driver's answer from its own conversation",async()=>{
+ const dir=mkdtempSync(join(tmpdir(),"gm-driver-send-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
+ const port=55690,base=`http://127.0.0.1:${port}`;const owner=newOwner("first",root);owner.pid=62;registerOwner(port,owner);
+ const bodies:any[]=[];
+ const sse=(events:Array<Record<string,unknown>>)=>new Response(events.map(event=>`data: ${JSON.stringify(event)}\n\n`).join(""),{headers:{"content-type":"text/event-stream"}});
+ const fetch=vi.fn(async(url:string,init?:RequestInit)=>{
+  if(url.includes("/health?")){const nonce=new URL(url).searchParams.get("nonce")!;return new Response(JSON.stringify({pid:owner.pid,proof:healthProof("token",nonce),bound:healthBound("token",nonce,owner.pid,root)}));}
+  if(url.endsWith("/v1/project/session"))return new Response(JSON.stringify({protocol:1,workspace:root,process_id:"p",pid:owner.pid,client_id:owner.clientId,client_name:owner.name,role:"owner",trusted:true}));
+  if(url.endsWith("/v1/driver/thread"))return new Response(JSON.stringify({thread_id:"chat-00000000aaaa"}));
+  if(url.endsWith("/v1/chat/threads/chat-00000000aaaa/message")){bodies.push(JSON.parse(String(init?.body)));
+   return sse([{type:"chat_response",payload:{chunk:"Nothing is "}},{type:"chat_response",payload:{chunk:"running."}},{type:"chat_done",payload:{}}]);}
+  return new Response("{}",{status:503});});
+ vi.stubGlobal("fetch",fetch);
+ const send=vi.spyOn(CrucibleController.prototype,"sendChatMessage");
+ const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})}});
+ try{
+  vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);(h.runtime as any).readyListeners[0](root);
+  const voice=await h.driverVoiceThread(),chunks:string[]=[],finish=vi.fn(),recover=vi.fn();
+  await voice.sendIdle("what is running?","status of every project",{chunk:text=>chunks.push(text),finish,recover});
+  expect(chunks.join("")).toBe("Nothing is running.");expect(finish).toHaveBeenCalledOnce();expect(recover).not.toHaveBeenCalled();
+  expect(bodies[0]).toMatchObject({content:"what is running?",voice_request:"status of every project",voice_requires_idle:true});
+  // The window's controller is not involved: god mode's conversation is never the one on screen.
+  expect(send).not.toHaveBeenCalled();
+ }finally{forgetOwner(port,owner);await h.dispose();}
+});
+
+it("copying a provider to god mode carries the provider, model, key and plan sign-in, and nothing else",async()=>{
+ const source=fixture(),driver=fixture({driver:{handle:async()=>({ok:true as const,result:{}})}});
+ try{
+  expect(await source.providerSetup()).toBeUndefined();
+  await source.runtime.saveProvider("chatgpt","gpt-5.6-luna");
+  await source.runtime.saveChatGPTRegistration("reg-1");
+  (source.runtime as any).host.state.update("crucible.policy.shell","allow_all");
+  const setup=await source.providerSetup();
+  expect(setup).toEqual({backend:"chatgpt",model:"gpt-5.6-luna",fields:{},registration:{CRUCIBLE_CHATGPT_REGISTRATION:"reg-1"}});
+  expect(JSON.stringify(setup)).not.toMatch(/MCP_SECRETS|SHELL_POLICY|allow_all/);
+  const restart=vi.spyOn(driver.runtime,"restart").mockResolvedValue(undefined),start=vi.spyOn(driver.runtime,"startForWorkspace").mockResolvedValue({port:1,reused:false} as never);
+  vi.spyOn(driver.runtime,"isInstalled").mockReturnValue(true);
+  await driver.adoptProvider(setup!);
+  expect(await driver.providerSetup()).toEqual(setup);
+  expect(start).toHaveBeenCalledOnce();expect(restart).not.toHaveBeenCalled();
+ }finally{await source.dispose();await driver.dispose();}
+});
+it("an API-key provider's key travels with the copy",async()=>{
+ const plain={isEncryptionAvailable:()=>true,encryptString:(text:string)=>Buffer.from(text),decryptString:(data:Buffer)=>data.toString()};
+ const source=fixture({encryption:plain});
+ try{
+  await source.runtime.saveProvider("anthropic","claude-fable-5-2","key-for-test",undefined);
+  expect(await source.providerSetup()).toEqual({backend:"anthropic",model:"claude-fable-5-2",apiKey:"key-for-test",fields:{},registration:{}});
+ }finally{await source.dispose();}
+});
+it("an OpenAI-compatible provider's Base URL travels with the copy, so god mode's backend can start",async()=>{
+ const plain={isEncryptionAvailable:()=>true,encryptString:(text:string)=>Buffer.from(text),decryptString:(data:Buffer)=>data.toString()};
+ const source=fixture({encryption:plain}),driver=fixture({encryption:plain,driver:{handle:async()=>({ok:true as const,result:{}})}});
+ try{
+  await source.runtime.saveProvider("openai_compatible","nvidia/nemotron-3-ultra-550b-a55b","nim-key",{CRUCIBLE_OPENAI_COMPAT_BASE_URL:"https://integrate.api.nvidia.com/v1"});
+  (source.runtime as any).host.state.update("crucible.policy.shell","allow_all");
+  const setup=await source.providerSetup();
+  expect(setup).toEqual({backend:"openai_compatible",model:"nvidia/nemotron-3-ultra-550b-a55b",apiKey:"nim-key",
+    fields:{CRUCIBLE_OPENAI_COMPAT_BASE_URL:"https://integrate.api.nvidia.com/v1"},registration:{}});
+  expect(JSON.stringify(setup)).not.toMatch(/SHELL_POLICY|allow_all/);
+  vi.spyOn(driver.runtime,"startForWorkspace").mockResolvedValue({port:1,reused:false} as never);
+  vi.spyOn(driver.runtime,"isInstalled").mockReturnValue(true);
+  await driver.adoptProvider(setup!);
+  expect((await driver.runtime.getProviderSettings())?.extraEnv).toMatchObject({CRUCIBLE_OPENAI_COMPAT_BASE_URL:"https://integrate.api.nvidia.com/v1"});
+  expect((await driver.driverPort().facts()).setUp).toBe(true);
+  // Copying a provider without fields afterwards leaves none of the old ones behind.
+  await driver.adoptProvider({backend:"openai_compatible",model:"m",fields:{},registration:{}});
+  expect((await driver.runtime.getProviderSettings())?.extraEnv).not.toHaveProperty("CRUCIBLE_OPENAI_COMPAT_BASE_URL");
+ }finally{await source.dispose();await driver.dispose();}
+});
+it("a provider missing a required field is not offered for the copy and does not count as set up",async()=>{
+ const plain={isEncryptionAvailable:()=>true,encryptString:(text:string)=>Buffer.from(text),decryptString:(data:Buffer)=>data.toString()};
+ const source=fixture({encryption:plain});
+ try{
+  await source.runtime.saveProvider("watsonx","openai/gpt-oss-120b","ibm-key",{WATSONX_SPACE_ID:"space-1"});
+  vi.spyOn(source.runtime,"isInstalled").mockReturnValue(true);
+  expect(await source.providerSetup()).toBeUndefined();
+  expect((await source.driverPort().facts()).setUp).toBe(false);
+  await source.runtime.saveProvider("watsonx","openai/gpt-oss-120b",undefined,{WATSONX_SPACE_ID:"space-1",WATSONX_URL:"https://us-south.ml.cloud.ibm.com"});
+  expect((await source.providerSetup())?.fields).toEqual({WATSONX_SPACE_ID:"space-1",WATSONX_URL:"https://us-south.ml.cloud.ibm.com"});
+ }finally{await source.dispose();}
 });

@@ -20,7 +20,8 @@ export function guardContents(contents: WebContents, openExternal: (url: string)
 export async function secureSession(
   session: Session, root: string, voiceAllowed: (contents: WebContents) => boolean = () => false,
 ): Promise<void> {
-  const voiceDocument = (url: string) => isAppURL(url) && new URL(url).pathname === "/desktop-app.html";
+  // The conversation view and god mode's overlay are the two documents that listen.
+  const voiceDocument = (url: string) => isAppURL(url) && ["/desktop-app.html", "/god-mode.html"].includes(new URL(url).pathname);
   const microphone = (contents: WebContents) => voiceDocument(contents.getURL()) && voiceAllowed(contents);
   session.setPermissionRequestHandler((contents, permission, callback, details) => {
     if (permission === "media") {
@@ -41,7 +42,7 @@ export async function secureSession(
       if (request.method !== "GET") return new Response(null, { status: 405 });
       const file = await assetPath(root, request.url);
       return new Response(new Uint8Array(await readFile(file)), { headers: {
-        "Content-Type": contentType(file), "Content-Security-Policy": ["/graph.html", "/desktop-app.html"].includes(new URL(request.url).pathname) ? CSP.replace("worker-src 'none'", "worker-src 'self'") : CSP,
+        "Content-Type": contentType(file), "Content-Security-Policy": ["/graph.html", "/desktop-app.html", "/god-mode.html"].includes(new URL(request.url).pathname) ? CSP.replace("worker-src 'none'", "worker-src 'self'") : CSP,
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
       } });
     } catch { return new Response("Not found", { status: 404, headers: { "Content-Security-Policy": CSP } }); }

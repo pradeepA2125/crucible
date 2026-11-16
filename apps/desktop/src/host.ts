@@ -19,7 +19,7 @@ import { createComposerModelHost } from "../../vscode-extension/src/composer-mod
 import { createHostSettingsDeps } from "../../vscode-extension/src/host-settings-deps.js";
 import { createHostSetupDeps } from "../../vscode-extension/src/host-setup-deps.js";
 import { createSettingsHandler, type SettingsInMsg } from "../../vscode-extension/src/settings-data.js";
-import { createSetupHandler, type SetupInMsg } from "../../vscode-extension/src/setup-data.js";
+import { createSetupHandler, PROVIDERS, type SetupInMsg } from "../../vscode-extension/src/setup-data.js";
 import { BackendGate, normalizeBackendUrl } from "../../vscode-extension/src/backend-auth/backend-gate.js";
 import { readBackendToken } from "../../vscode-extension/src/runtime/backend-token.js";
 import { probeHealth } from "../../vscode-extension/src/runtime/probe-health.js";
@@ -52,6 +52,19 @@ export interface HostPorts {
   /** Set only for god mode's own project: its backend is the driver, and this carries out
    *  the requests it hands to the app. */
   driver?: { handle(op: string, args: Record<string, unknown>): Promise<Answer> };
+}
+/** `fields` are the provider's own settings beyond the key (OpenAI-compatible's Base URL,
+ *  watsonx's Space ID and URL): without them its backend cannot start. */
+export interface ProviderSetup { backend: string; model: string; apiKey?: string; fields: Record<string, string>; registration: Record<string, string> }
+/** A provider's declared fields, read from a project's settings. Only the env vars the provider
+ *  declares: the same settings also carry policy flags, which never travel or count. */
+export function providerFields(backend: string, extraEnv: Record<string, string> | undefined): { fields: Record<string, string>; missing: string[] } {
+  const fields: Record<string, string> = {}, missing: string[] = [];
+  for (const field of PROVIDERS.find(provider => provider.id === backend)?.extraFields ?? []) {
+    const value = extraEnv?.[field.envVar]?.trim();
+    if (value) fields[field.envVar] = value; else if (!field.optional) missing.push(field.label);
+  }
+  return { fields, missing };
 }
 export function createProjectHost(ports: HostPorts) {
   const { root } = ports;
@@ -123,7 +136,9 @@ export function createProjectHost(ports: HostPorts) {
   const driverPort = (): Omit<DriverProject,"id"|"name"|"open"> => ({
     root, running: () => !!backendURL, refreshed: () => { void listPoller?.refresh(true); },
     facts: async () => {
-      const setUp=runtime.isInstalled() && !runtimeUpdate() && !!await runtime.getProviderSettings();
+      // A provider missing a required field (an OpenAI-compatible Base URL) cannot start a backend.
+      const settings=runtime.isInstalled() && !runtimeUpdate() ? await runtime.getProviderSettings() : undefined;
+      const setUp=!!settings && providerFields(settings.backend,settings.extraEnv).missing.length===0;
       // A running backend is asked now; what was remembered only stands for a paused one.
       if(setUp && backendURL && !await readAccess(false))return {setUp,role:"unknown",trusted:false};
       return {setUp,role:knownRole,trusted:knownTrusted};
@@ -153,7 +168,9 @@ export function createProjectHost(ports: HostPorts) {
     },
   });
   const readAccess=async(publish=true)=>{
-    const base=backendURL, read=++accessReads, generation=backendGeneration;
+    // Only a publishing read supersedes earlier ones. Passive reads (god mode's feed every 2 s,
+    // the driver's checks, rename and trust) must not cancel a publishing read or each other.
+    const base=backendURL, read=publish?++accessReads:accessReads, generation=backendGeneration;
     if(!base){projectTrusted=false;post({type:"desktop/access",state:"unavailable",workspace:root,message:"Project backend is not connected."});return;}
     const capturedOwner=ownerFor(base);
     const current=()=>base===backendURL && generation===backendGeneration && read===accessReads && capturedOwner===ownerFor(base);
@@ -307,6 +324,43 @@ export function createProjectHost(ports: HostPorts) {
     return visible;
   };
   const canDetach=()=>!restoring && handling===0 && !drafts.hasSubmission && controller.canDetachProjectView();
+  /** A conversation's voice port over this backend. `current` says whether the session
+   *  still belongs here; `sendIdle` is how a request reaches the agent when no turn runs. */
+  const voicePort = (client: HttpBackendClient, threadId: string, current: () => boolean, sendIdle: VoiceThread["sendIdle"]): VoiceThread => ({
+    current,
+    snapshot: async signal => {
+      if (!current()) throw new Error("The voice conversation changed.");
+      const live = await client.getThreadLiveState(threadId, signal);
+      if (!current()) throw new Error("The voice conversation changed.");
+      return { active: live.turnActive, turnId: live.activeTurnId ?? null,
+        processId: live.approval?.supported ? live.approval.processId : live.processId ?? null };
+    },
+    submit: (request, signal) => {
+      if (!current()) throw new Error("The voice conversation changed.");
+      return client.submitConversation(threadId, request, signal);
+    },
+    receipt: (id, signal) => {
+      if (!current()) throw new Error("The voice conversation changed.");
+      return client.conversationReceipt(threadId, id, signal);
+    },
+    sendIdle: (text, voiceRequest, hooks) => {
+      if (!current()) throw new Error("The voice conversation changed.");
+      return sendIdle(text, voiceRequest, hooks);
+    },
+    decide: (request, signal) => {
+      if (!current()) throw new Error("The voice conversation changed.");
+      return client.voiceDecide(threadId, request, signal);
+    },
+    commit: (decisionId, expectedProcessId, signal) => {
+      if (!current()) throw new Error("The voice conversation changed.");
+      return client.voiceCommit(threadId, decisionId, expectedProcessId, signal);
+    },
+    vocabulary: signal => client.voiceVocabulary(signal),
+    narrate: (heard, answer, expectedProcessId, signal, voiceModel) => {
+      if (!current()) throw new Error("The voice conversation changed.");
+      return client.voiceNarrate(threadId, { heard, answer, expectedProcessId, ...(voiceModel ? { voiceModel } : {}) }, signal);
+    },
+  });
   const voiceThread = async (threadId: string): Promise<VoiceThread> => {
     const base = backendURL, generation = backendGeneration, view = ports.viewIdentity();
     const owner = base ? ownerFor(base) : undefined;
@@ -316,44 +370,75 @@ export function createProjectHost(ports: HostPorts) {
     if (!current()) throw new Error("Open the conversation in the controlling desktop window to start voice.");
     const access = await readAccess(false);
     if (!current() || access?.role !== "owner") throw new Error("Only the controlling desktop can use voice in this conversation.");
+    return voicePort(clientFactory(base), threadId, current, (text, voiceRequest, hooks) =>
+      controller.sendChatMessage(text, undefined, undefined, undefined,
+        runtime.getPlanMode(), undefined, undefined, undefined,
+        voiceRequest ? { ...hooks, voiceRequest } : hooks));
+  };
+  // God mode's conversation lives in the driver backend and is never the one on screen.
+  let driverThread: { generation: number; id: string } | undefined;
+  const driverThreadId = async (): Promise<string> => {
+    const base = backendURL, generation = backendGeneration;
+    if (!driver || !base) throw new Error("God mode's backend is not running.");
+    if (driverThread?.generation === generation) return driverThread.id;
+    const response = await gate.authedFetchFor(base)(`${base}/v1/driver/thread`, { method: "POST",
+      headers: { "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(5000) });
+    const id = response.ok ? (await response.json().catch(() => null) as { thread_id?: unknown } | null)?.thread_id : undefined;
+    if (typeof id !== "string" || !id) throw new Error("God mode's conversation is unavailable.");
+    if (base === backendURL && generation === backendGeneration) driverThread = { generation, id };
+    return id;
+  };
+  /** Voice for god mode's conversation. It stays current while this driver backend runs,
+   *  whatever project or chat the window shows; a backend restart ends it. */
+  const driverVoiceThread = async (): Promise<VoiceThread> => {
+    const threadId = await driverThreadId();
+    const base = backendURL, generation = backendGeneration, owner = base ? ownerFor(base) : undefined;
+    const current = () => !disposed && !!owner && base === backendURL && generation === backendGeneration && ownerFor(base) === owner;
+    if (!current()) throw new Error("God mode's backend restarted. Enter God mode again.");
+    const access = await readAccess(false);
+    if (!current() || access?.role !== "owner") throw new Error("This app does not control God mode's backend.");
     const client = clientFactory(base);
-    return {
-      current,
-      snapshot: async signal => {
-        if (!current()) throw new Error("The voice conversation changed.");
-        const live = await client.getThreadLiveState(threadId, signal);
-        if (!current()) throw new Error("The voice conversation changed.");
-        return { active: live.turnActive, turnId: live.activeTurnId ?? null,
-          processId: live.approval?.supported ? live.approval.processId : live.processId ?? null };
-      },
-      submit: (request, signal) => {
-        if (!current()) throw new Error("The voice conversation changed.");
-        return client.submitConversation(threadId, request, signal);
-      },
-      receipt: (id, signal) => {
-        if (!current()) throw new Error("The voice conversation changed.");
-        return client.conversationReceipt(threadId, id, signal);
-      },
-      sendIdle: (text, voiceRequest, hooks) => {
-        if (!current()) throw new Error("The voice conversation changed.");
-        return controller.sendChatMessage(text, undefined, undefined, undefined,
-          runtime.getPlanMode(), undefined, undefined, undefined,
-          voiceRequest ? { ...hooks, voiceRequest } : hooks);
-      },
-      decide: (request, signal) => {
-        if (!current()) throw new Error("The voice conversation changed.");
-        return client.voiceDecide(threadId, request, signal);
-      },
-      commit: (decisionId, expectedProcessId, signal) => {
-        if (!current()) throw new Error("The voice conversation changed.");
-        return client.voiceCommit(threadId, decisionId, expectedProcessId, signal);
-      },
-      vocabulary: signal => client.voiceVocabulary(signal),
-      narrate: (heard, answer, expectedProcessId, signal, voiceModel) => {
-        if (!current()) throw new Error("The voice conversation changed.");
-        return client.voiceNarrate(threadId, { heard, answer, expectedProcessId, ...(voiceModel ? { voiceModel } : {}) }, signal);
-      },
-    };
+    return voicePort(client, threadId, current, async (text, voiceRequest, hooks) => {
+      let finished = false;
+      try {
+        const result = await client.sendChatMessage(threadId, text, undefined,
+          { voiceRequiresIdle: true, ...(voiceRequest ? { voiceRequest } : {}) });
+        if (result.kind === "stream") {
+          for await (const event of result.events) {
+            if (event.type !== "chat_response") continue;
+            const chunk = (event.payload as { chunk?: unknown }).chunk;
+            if (typeof chunk === "string" && chunk) hooks.chunk(chunk);
+          }
+        }
+        finished = true;
+        hooks.finish();
+      } catch (error) {
+        ports.log(`[god mode] the driver did not take a request: ${error instanceof Error ? error.message : String(error)}\n`);
+        // As the conversation's own path does: the hook reports the failure, nothing is thrown.
+        if (!finished) hooks.recover();
+      }
+    });
+  };
+  /** What god mode may copy from this project, on the user's click: the provider, its model,
+   *  its key, its declared fields and the plan sign-in it uses. Nothing else of the project's
+   *  setup travels. A provider missing a required field is not offered: it could not start. */
+  const PLAN_SIGN_INS = ["CRUCIBLE_CHATGPT_REGISTRATION", "CRUCIBLE_CLAUDE_REGISTRATION"] as const;
+  const providerSetup = async (): Promise<ProviderSetup | undefined> => {
+    const settings = await runtime.getProviderSettings();
+    if (!settings?.backend || !settings.model) return undefined;
+    const { fields, missing } = providerFields(settings.backend, settings.extraEnv);
+    if (missing.length) return undefined;
+    const registration: Record<string, string> = {};
+    for (const key of PLAN_SIGN_INS) { const value = settings.extraEnv?.[key]; if (value) registration[key] = value; }
+    return { backend: settings.backend, model: settings.model, ...(settings.apiKey?.value ? { apiKey: settings.apiKey.value } : {}), fields, registration };
+  };
+  const adoptProvider = async (setup: ProviderSetup): Promise<void> => {
+    // Always passed, even empty, so fields left from god mode's earlier provider are removed.
+    await runtime.saveProvider(setup.backend, setup.model, setup.apiKey, setup.fields);
+    if (setup.registration.CRUCIBLE_CHATGPT_REGISTRATION) await runtime.saveChatGPTRegistration(setup.registration.CRUCIBLE_CHATGPT_REGISTRATION);
+    if (setup.registration.CRUCIBLE_CLAUDE_REGISTRATION) await runtime.saveClaudeRegistration(setup.registration.CRUCIBLE_CLAUDE_REGISTRATION);
+    if (!runtime.isInstalled() || runtimeUpdate()) return;
+    if (backendURL) await runtime.restart(root); else await runtime.startForWorkspace(root);
   };
   const fileRestore=async(threadId:string,raw:RestoreAction)=>{
     const action=restoreAction.parse(raw);
@@ -375,8 +460,9 @@ export function createProjectHost(ports: HostPorts) {
     }finally{restoring=false;}
   };
   return { projectId, runtime, activity, canDetach, fileRestore, restoreBusy:()=>restoring,
+    providerSetup, adoptProvider, runtimeReady: () => runtime.isInstalled() && !runtimeUpdate(),
     driverPort, godModePolling: () => poller?.running ?? false,
-    voiceThread,
+    voiceThread, driverThreadId, driverVoiceThread,
     terminalLease: async () => {
       if(restoring)throw new Error("Wait for file recovery to finish before launching Your shell.");
       const base=backendURL,generation=backendGeneration,owner=base?ownerFor(base):undefined;

@@ -13,6 +13,7 @@ import { InstructionsSection } from "./sections/InstructionsSection";
 import { SandboxSection } from "./sections/SandboxSection";
 import { PoliciesSection } from "./sections/PoliciesSection";
 import { VoiceSection } from "./sections/VoiceSection";
+import { GodModeSection } from "./sections/GodModeSection";
 import { RuntimeSection } from "./sections/RuntimeSection";
 import { AppearanceSection } from "./sections/AppearanceSection";
 import { isAccent, isAppearance, type Accent, type Appearance } from "../theme";
@@ -28,6 +29,9 @@ import { vscode } from "./vscodeApi";
  */
 export default function SettingsApp({ initialSection = "overview" }: { initialSection?: SectionId } = {}) {
   const [desktop,setDesktop]=useState(false);
+  // Desktop only: the section exists when the app was started with god mode.
+  const [godMode,setGodMode]=useState(false);
+  useEffect(()=>{if(desktop)vscode.postMessage({type:"desktop/godModeSettingsRead"} as never);},[desktop]);
   const [state, setState] = useState<SettingsState | null>(null);
   const [local, setLocal] = useState<{ appearance: Appearance; accent: Accent } | null>(null);
   const [instructions, setInstructions] = useState<{ content: string; exists: boolean } | null>(null);
@@ -45,6 +49,7 @@ export default function SettingsApp({ initialSection = "overview" }: { initialSe
       // Appearance radios in step; it isn't a reply to this panel's own action,
       // so it doesn't clear `busy`.
       const raw = msg as { type?: unknown; appearance?: unknown; accent?: unknown; configuredAppearance?: unknown; host?:unknown };
+      if (raw.type === "desktop/godModeSettings") { setGodMode((raw as { enabled?: unknown }).enabled === true); return; }
       if (raw.type === "themeChanged") {
         setDesktop(raw.host==="desktop");
         if (isAppearance(raw.appearance) && isAccent(raw.accent)) {
@@ -122,7 +127,7 @@ export default function SettingsApp({ initialSection = "overview" }: { initialSe
 
   return (
     <div className="flex h-full min-h-0">
-      <NavRail desktop={desktop} active={section} counts={counts} onSelect={setSection} />
+      <NavRail desktop={desktop} godMode={godMode} active={section} counts={counts} onSelect={setSection} />
       <main className="min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-[560px] p-5">
           {error && (state || section === "appearance") && (
@@ -145,6 +150,7 @@ export default function SettingsApp({ initialSection = "overview" }: { initialSe
             </div>
           )}
           {desktop && section === "voice" && <VoiceSection send={send} />}
+          {desktop && godMode && section === "godMode" && <GodModeSection />}
           <div hidden={!desktop || section !== "desktop"}><DesktopPreferences hostDesktop={desktop} /></div>
           <div hidden={!desktop || section !== "updates"}><DesktopUpdates hostDesktop={desktop} /></div>
           <div hidden={!desktop || section !== "drafts"}><DraftPersistence hostDesktop={desktop} /></div>
@@ -152,14 +158,14 @@ export default function SettingsApp({ initialSection = "overview" }: { initialSe
             {section === "appearance" && local && (
               <AppearanceSection appearance={local.appearance} accent={local.accent} busy={busy} send={send} />
             )}
-            {section !== "appearance" && section !== "drafts" && section !== "desktop" && section !== "updates" && section !== "voice" && !props && (
+            {section !== "appearance" && section !== "drafts" && section !== "desktop" && section !== "updates" && section !== "voice" && section !== "godMode" && !props && (
               <div className="grid justify-items-start gap-3">
                 <p className="text-text-2">Can’t reach the Crucible backend, so this section can’t load.</p>
                 {error && <p className="text-text-3" style={{ fontSize: "var(--fs-meta)" }}>{error}</p>}
                 <BtnPrimary onClick={() => { setError(null); vscode.postMessage({ type: "settings/load" }); }}>Retry</BtnPrimary>
               </div>
             )}
-            {props && section === "overview" && <OverviewSection desktop={desktop} state={props.state} onNavigate={setSection} />}
+            {props && section === "overview" && <OverviewSection desktop={desktop} godMode={godMode} state={props.state} onNavigate={setSection} />}
             {props && section === "provider" && <ProviderSection {...props} />}
             {props && section === "mcp" && <McpSection {...props} />}
             {props && section === "skills" && <SkillsSection {...props} />}

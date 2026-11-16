@@ -32,6 +32,10 @@ import type { LayoutPort } from "./layoutClient";
 import { ResizeHandle } from "./ResizeHandle";
 import { VoiceContext } from "../components/voice/VoiceContext";
 import { useVoiceSession } from "./voice/useVoiceSession";
+import { GodModeContext } from "../components/godmode/GodModeContext";
+import { useGodMode, useGodModeFrame } from "./useGodMode";
+import { godModeBounds } from "../../../../desktop/src/god-mode-protocol";
+import "../godmode/godmode.css";
 import { LAYOUT_BOUNDS, DEFAULT_LAYOUT } from "../../../../desktop/src/layout";
 import { layoutGeometry } from "./layoutGeometry";
 import "./desktop.css";
@@ -46,7 +50,12 @@ export default function DesktopApp({ draftStore, layoutStore, fileStore, changes
   const { state, setView } = useAppState();
   const { layout, update: updateLayout, error: layoutError, retry: retryLayout } = useDesktopLayout(layoutStore);
   const sidebar = layout.sidebarVisible;
-  const shell = useRef<HTMLDivElement>(null);
+  const shell = useRef<HTMLDivElement>(null), mainArea = useRef<HTMLElement>(null);
+  const godMode = useGodMode();
+  const godFrame = useGodModeFrame(mainArea, () => mainArea.current?.querySelector<HTMLElement>("[data-composer-root]") ?? null);
+  // The bar is drawn by god mode's own view; its shadow and the blur of what lies behind it
+  // can only be drawn here, in the document that is behind it.
+  const barBacking = godMode?.mode === "bar" && godFrame ? godModeBounds("bar", godFrame, { width: window.innerWidth, height: window.innerHeight }) : undefined;
   const [viewport, setViewport] = useState(() => window.innerWidth);
   const [threadNames, setThreadNames] = useState<Metadata>({});
   const [paletteOpen, setPaletteOpen] = useState(false), [summaryOpen, setSummaryOpen] = useState(false);
@@ -195,11 +204,12 @@ export default function DesktopApp({ draftStore, layoutStore, fileStore, changes
     { id: "changes", label: "Review conversation changes", detail: "Action", run: () => { setChangesScope("conversation"); dispatchWorkspaceTab({type:"tool",kind:"changes"}); setWorkspaceOpen(true); } },
     ...[{id:"memory",label:"Memory Inspector",type:"openMemoryPanel"},{id:"axon",label:"AXON · Dependency Space",type:"openGraphPanel"},{id:"settings",label:"Settings",type:"openSettings"},{id:"setup",label:"Run Setup",type:"desktop/openSetup"}].map(item => ({ id:item.id,label:item.label,detail:"Action",run:()=>vscode.postMessage({type:item.type} as never) })),
     { id:"summary",label:summaryOpen ? "Hide pinned summary" : "Show pinned summary",detail:"Action",run:()=>setSummaryOpen(value=>!value) },
+    ...(godMode?.available ? [{ id:"god-mode",label:"God mode",detail:"Action",run:()=>godMode.enter() }] : []),
   ];
-  return <div ref={shell} className="desktop-shell" style={{ "--desktop-sidebar-width": `${sidebarWidth}px`, "--desktop-workspace-width": `${workspaceWidth}px`, "--desktop-chat-reserve": `${LAYOUT_BOUNDS.chatMin + LAYOUT_BOUNDS.divider}px` } as CSSProperties}>
+  return <GodModeContext.Provider value={godMode}><div ref={shell} className="desktop-shell" style={{ "--desktop-sidebar-width": `${sidebarWidth}px`, "--desktop-workspace-width": `${workspaceWidth}px`, "--desktop-chat-reserve": `${LAYOUT_BOUNDS.chatMin + LAYOUT_BOUNDS.divider}px` } as CSSProperties}>
     <FullAccessFirstSendDialog />
     {paletteOpen && <CommandPalette items={paletteItems} files={fileStore} openFile={openFile} close={() => setPaletteOpen(false)} /> }
-    {sidebar && <aside className="desktop-sidebar" aria-label="Conversations">
+    {sidebar && <aside className={`desktop-sidebar${godMode?.mode === "stage" ? " is-dimmed" : ""}`} aria-label="Conversations">
       <div className="desktop-brand"><span className="desktop-mark"><Icon name="spark" size={15} /></span><strong>Crucible</strong><span className="desktop-label">Desktop</span></div>
       <button type="button" className="desktop-new" disabled={locked} onClick={newConversation}><Icon name="plus" size={15} />New conversation</button>
       <button type="button" className="desktop-palette-trigger" onClick={() => setPaletteOpen(true)}><Icon name="search" size={13}/><span>Search everything</span><kbd>⌘/Ctrl K</kbd></button>
@@ -211,7 +221,9 @@ export default function DesktopApp({ draftStore, layoutStore, fileStore, changes
     </aside>}
     {sidebar && <ResizeHandle label="Resize conversations" value={sidebarWidth} min={LAYOUT_BOUNDS.sidebarMin} max={Math.max(LAYOUT_BOUNDS.sidebarMin, sidebarMax)} defaultValue={DEFAULT_LAYOUT.sidebarWidth}
       preview={value => shell.current?.style.setProperty("--desktop-sidebar-width", `${value}px`)} commit={value => updateLayout({ sidebarWidth: value })} />}
-    <main className="desktop-main">
+    <main ref={mainArea} className="desktop-main">
+      {barBacking && <div className="G-bar-backing" data-testid="god-mode-bar-backing" aria-hidden="true"
+        style={{ left: barBacking.x, top: barBacking.y, width: barBacking.width, height: barBacking.height }} />}
       <header className="desktop-header">
         <button type="button" className="desktop-icon" aria-label={sidebar ? "Hide conversations" : "Show conversations"} aria-expanded={sidebar} onClick={() => updateLayout({ sidebarVisible: !sidebar })} title="Toggle conversations"><Icon name="menu" size={16} /></button>
         <span className="desktop-header-project">{project}</span><span className="desktop-header-divider">/</span>
@@ -235,5 +247,5 @@ export default function DesktopApp({ draftStore, layoutStore, fileStore, changes
           </div></div>}
       </section>
     </main>
-  </div>;
+  </div></GodModeContext.Provider>;
 }

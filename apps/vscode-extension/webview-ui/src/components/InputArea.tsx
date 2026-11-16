@@ -13,6 +13,7 @@ import { detectTrigger } from "../composerTrigger";
 import { TriggerDropdown } from "./TriggerDropdown";
 import { VoiceContext } from "./voice/VoiceContext";
 import { VoiceControl } from "./voice/VoiceControl";
+import { GodModeControl } from "./godmode/GodModeControl";
 import type { InputAvailability } from "../inputAvailability";
 import type { ApprovalModeView, ContextUsage, ThreadUsageView } from "../types";
 
@@ -484,6 +485,7 @@ export function InputArea({ availability, draft, threadId = "", onDraftChange, a
 
   return (
     <div
+      data-composer-root=""
       className="relative rounded-composer border border-border-strong bg-[var(--input-bg)] px-3 pt-2 pb-2 text-[var(--input-fg)] focus-within:border-[var(--focus-ring)]"
     >
       {trigger && dropdownItems.length > 0 && (
@@ -573,6 +575,7 @@ export function InputArea({ availability, draft, threadId = "", onDraftChange, a
           <Icon name="list" size={13} />Plan
         </button>
         <span className="flex-1" />
+        <GodModeControl />
         <ModelMenu />
         <ContextMeter usage={contextUsage} stale={contextUsageStale} threadUsage={threadUsage} teamNames={teamNames} />
         {/* Voice, Stop and Send stay one group at the right end, so a wrapping footer never

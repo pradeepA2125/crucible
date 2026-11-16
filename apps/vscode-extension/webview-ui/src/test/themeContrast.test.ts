@@ -85,6 +85,8 @@ describe("theme palettes meet WCAG AA (4.5:1)", () => {
     }
     for (const accent of ACCENTS) {
       const a = block(`[data-tone="${tone}"][data-accent="${accent}"]`);
+      // Each accent reads its named hue, which is defined once per tone.
+      a["--accent"] = block(`[data-tone="${tone}"]`)[`--hue-${accent}`]!;
       it(`${tone}/${accent}: on-accent on accent-fill`, () => {
         expect(ratio(a["--on-accent"]!, a["--accent-fill"]!)).toBeGreaterThanOrEqual(4.5);
       });
@@ -159,5 +161,21 @@ describe("native controls follow the theme (web-design-guidelines: color-scheme)
   it("tints native controls with the accent", () => {
     expect(block(':root[data-tone="dark"]')["accent-color"]).toBe("var(--accent-fill)");
     expect(block(':root[data-tone="light"]')["accent-color"]).toBe("var(--accent-fill)");
+  });
+});
+
+describe("the three hues", () => {
+  it("are defined once per tone", () => {
+    expect(block('[data-tone="dark"]')).toMatchObject({ "--hue-blue": "#6aa2f5", "--hue-violet": "#a898f0", "--hue-ember": "#f0995a" });
+    expect(block('[data-tone="light"]')).toMatchObject({ "--hue-blue": "#2563eb", "--hue-violet": "#5b4bc4", "--hue-ember": "#a9531a" });
+  });
+  it("are what the accents read", () => {
+    for (const tone of ["dark", "light"]) for (const accent of ["blue", "violet", "ember"]) {
+      expect(block(`[data-tone="${tone}"][data-accent="${accent}"]`)["--accent"]).toBe(`var(--hue-${accent})`);
+    }
+  });
+  it("collapse to the one accent in high contrast", () => {
+    expect(block(':root[data-theme="hc"]')).toMatchObject({
+      "--hue-blue": "var(--accent)", "--hue-violet": "var(--accent)", "--hue-ember": "var(--accent)" });
   });
 });

@@ -1,0 +1,268 @@
+import { describe, expect, it, vi } from "vitest";
+import { GodModeSession, tileThread, type GodModeSessionPorts } from "../src/god-mode-session.js";
+import type { ProjectFeed, FeedThread } from "../src/god-mode-protocol.js";
+
+const P1 = "1".repeat(64), P2 = "2".repeat(64);
+const thread = (patch: Partial<FeedThread>): FeedThread => ({ threadId: "chat-000000000001", title: "t", turnActive: false, pendingGates: 0,
+  gateKinds: [], turnStartedAt: null, doing: "", lastTurn: null, updatedAt: "2026-11-15T09:00:00Z", ...patch });
+const FEED: ProjectFeed[] = [
+  { id: P1, name: "crucible", paused: false, readOnly: "", threads: [thread({ threadId: "chat-00000000000a" }),
+    thread({ threadId: "chat-00000000000b", pendingGates: 1, gateKinds: ["command"] })] },
+  { id: P2, name: "site", paused: false, readOnly: "", threads: [] }];
+
+function fixture(patch: { setUp?: boolean; running?: boolean } = {}) {
+  let mode: "off" | "stage" | "bar" = "off", running = patch.running ?? true, tick: (() => void) | undefined;
+  const overlay: any[] = [], window: any[] = [];
+  const idle = { hooks: undefined as { chunk(text: string): void; finish(): void; recover(): void } | undefined };
+  // As the real thread does, a send settles only when its stream finishes or fails.
+  const voiceThread = { snapshot: vi.fn(async (): Promise<{ active: boolean; turnId: string | null; processId: string | null }> => ({ active: false, turnId: null, processId: "p" })),
+    submit: vi.fn(async () => ({})), sendIdle: vi.fn((_text: string, _request: string | undefined, hooks: NonNullable<typeof idle.hooks>) => new Promise<void>(resolve => {
+      idle.hooks = { chunk: hooks.chunk, finish: () => { hooks.finish(); resolve(); }, recover: () => { hooks.recover(); resolve(); } }; })) };
+  const driver = { backendRunning: () => running, setUp: vi.fn(async () => patch.setUp ?? true),
+    wake: vi.fn(async () => { running = true; }), driverThreadId: vi.fn(async () => "chat-00000000dddd"),
+    driverVoiceThread: vi.fn(async () => voiceThread),
+    request: vi.fn(async (_method: string, path: string) => path.endsWith("/live") ? { status: 200, body: { turn_active: busy } } : ({ status: 200, body: { next_before: 4, messages: [
+      { index: 6, role: "assistant", text: "Nothing is running." }, { index: 5, role: "user", text: "status" }] } })) };
+  let busy = false;
+  const ports: GodModeSessionPorts = {
+    view: { mode: () => mode, show: vi.fn(async next => { mode = next; }), hide: vi.fn(() => { mode = "off"; }), post: vi.fn(payload => { overlay.push(payload); }) },
+    feed: { poll: vi.fn(async () => FEED), discussed: vi.fn(() => null), reset: vi.fn() },
+    driver: () => driver as never, keep: vi.fn(), endVoice: vi.fn(), endViewVoice: vi.fn(),
+    openChat: vi.fn(async () => {}), openProjectPicker: vi.fn(async () => {}), openSettings: vi.fn(),
+    postWindow: vi.fn(payload => { window.push(payload); }),
+    every: vi.fn((_ms, run) => { tick = run; return () => { tick = undefined; }; }), log: vi.fn(),
+  };
+  const session = new GodModeSession(ports);
+  const states = () => overlay.filter(payload => payload.type === "godMode/state");
+  return { session, ports, driver, voiceThread, idle, overlay, window, states, tick: () => tick, stop: () => { running = false; }, start: () => { running = true; }, work: (on: boolean) => { busy = on; } };
+}
+
+describe("tileThread", () => {
+  it("opens the chat that needs you, else the running one, else the newest", () => {
+    expect(tileThread(FEED[0]!)).toBe("chat-00000000000b");
+    expect(tileThread({ ...FEED[0]!, threads: [thread({ threadId: "old", updatedAt: "2026-11-15T08:00:00Z" }), thread({ threadId: "run", turnActive: true, updatedAt: "2026-11-15T07:00:00Z" })] })).toBe("run");
+    expect(tileThread({ ...FEED[0]!, threads: [thread({ threadId: "old", updatedAt: "2026-11-15T08:00:00Z" }), thread({ threadId: "new", updatedAt: "2026-11-15T09:30:00Z" })] })).toBe("new");
+    expect(tileThread(FEED[1]!)).toBeUndefined();
+  });
+  it("opens the chat the tile's words are about: the one that finished last over a newer idle one", () => {
+    expect(tileThread({ ...FEED[0]!, threads: [
+      thread({ threadId: "done", updatedAt: "2026-11-15T08:00:00Z", lastTurn: { outcome: "completed", endedAt: "2026-11-15T08:00:00Z" } }),
+      thread({ threadId: "renamed", updatedAt: "2026-11-15T09:30:00Z" })] })).toBe("done");
+  });
+});
+
+describe("GodModeSession", () => {
+  it("entering shows the stage, keeps the driver running and starts the feed", async () => {
+    const h = fixture();
+    await h.session.enter();
+    expect(h.ports.endViewVoice).toHaveBeenCalledWith("God mode started.");
+    expect(h.ports.keep).toHaveBeenCalledWith(true);
+    expect(h.ports.view.show).toHaveBeenCalledWith("stage");
+    expect(h.states().at(-1)).toMatchObject({ mode: "stage", driverThreadId: "chat-00000000dddd", unavailable: "", projects: FEED, notice: "" });
+    expect(h.window.at(-1)).toMatchObject({ type: "desktop/godMode", mode: "stage" });
+    expect(h.ports.every).toHaveBeenCalledWith(2000, expect.any(Function));
+  });
+
+  it("entering without a provider opens its settings instead of a silent stage", async () => {
+    const h = fixture({ setUp: false });
+    await h.session.enter();
+    expect(h.ports.openSettings).toHaveBeenCalledOnce();
+    expect(h.ports.view.show).not.toHaveBeenCalled();
+    expect(h.ports.keep).not.toHaveBeenCalled();
+    expect(await h.session.availability()).toEqual({ available: false, reason: "God mode needs its own provider. Set it up in Settings." });
+  });
+
+  it("a paused driver is started, and the stage says so meanwhile", async () => {
+    const h = fixture({ running: false });
+    let release!: () => void;
+    h.driver.wake.mockImplementationOnce(() => new Promise<void>(resolve => { release = () => { resolve(); }; }));
+    const entering = h.session.enter();
+    await vi.waitFor(() => expect(h.states().length).toBeGreaterThan(0));
+    expect(h.states().at(-1)).toMatchObject({ driverThreadId: null, unavailable: "God mode is starting." });
+    release(); await entering;
+  });
+
+  it("a driver that cannot start says why and the tiles still show", async () => {
+    const h = fixture({ running: false });
+    h.driver.wake.mockRejectedValueOnce(new Error("God mode could not be started."));
+    await h.session.enter();
+    expect(h.states().at(-1)).toMatchObject({ driverThreadId: null, unavailable: "God mode could not be started.", projects: FEED });
+  });
+
+  it("a driver that stops mid-session is reported on the next tick", async () => {
+    const h = fixture();
+    await h.session.enter();
+    h.stop();
+    h.tick()!(); await vi.waitFor(() => expect(h.states().at(-1)).toMatchObject({ driverThreadId: null,
+      unavailable: "God mode's backend stopped. Leave God mode and enter again to restart it." }));
+    expect(h.states().at(-1).projects).toEqual(FEED);
+  });
+
+  it("says when the driver is working on a request", async () => {
+    const h = fixture();
+    await h.session.enter();
+    expect(h.states().at(-1)).toMatchObject({ busy: false });
+    h.work(true);
+    await h.session.refresh();
+    expect(h.driver.request).toHaveBeenCalledWith("GET", "/v1/chat/threads/chat-00000000dddd/live");
+    expect(h.states().at(-1)).toMatchObject({ busy: true });
+  });
+
+  it("a tile opens its project's chat and shrinks to the bar", async () => {
+    const h = fixture();
+    await h.session.enter();
+    await h.session.command("godMode/openTile", { projectId: P1 });
+    expect(h.ports.openChat).toHaveBeenCalledWith(P1, "chat-00000000000b");
+    expect(h.ports.view.show).toHaveBeenLastCalledWith("bar");
+    expect(h.window.at(-1)).toMatchObject({ type: "desktop/godMode", mode: "bar" });
+  });
+
+  it("a tile that cannot open leaves the stage up and passes the reason on", async () => {
+    const h = fixture();
+    await h.session.enter();
+    (h.ports.openChat as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("Project folder is missing or its identity changed. Use Locate to choose its folder again."));
+    await expect(h.session.command("godMode/openTile", { projectId: P1 })).rejects.toThrow("Project folder is missing");
+    expect(h.ports.view.show).toHaveBeenLastCalledWith("stage");
+    await expect(h.session.command("godMode/openTile", { projectId: "9".repeat(64) })).rejects.toThrow("That project is no longer open.");
+  });
+
+  it("the driver opening a chat by voice also shrinks to the bar", async () => {
+    const h = fixture();
+    await h.session.enter();
+    h.session.observed("open_chat", true);
+    await vi.waitFor(() => expect(h.ports.view.show).toHaveBeenLastCalledWith("bar"));
+    h.session.observed("list_chats", true);
+    expect((h.ports.view.show as ReturnType<typeof vi.fn>).mock.calls.filter(call => call[0] === "bar")).toHaveLength(1);
+  });
+
+  it("the bar expands back to the stage", async () => {
+    const h = fixture();
+    await h.session.enter();
+    await h.session.command("godMode/openTile", { projectId: P1 });
+    await h.session.command("godMode/expand", {});
+    expect(h.ports.view.show).toHaveBeenLastCalledWith("stage");
+    expect(h.window.at(-1)).toMatchObject({ mode: "stage" });
+  });
+
+  it("leaving ends god mode's voice, lets the driver pause again and stops the feed", async () => {
+    const h = fixture();
+    await h.session.enter();
+    await h.session.command("godMode/leave", {});
+    expect(h.ports.endVoice).toHaveBeenCalledOnce();
+    expect(h.ports.keep).toHaveBeenLastCalledWith(false);
+    expect(h.ports.view.hide).toHaveBeenCalledOnce();
+    expect(h.ports.feed.reset).toHaveBeenCalledOnce();
+    expect(h.tick()).toBeUndefined();
+    expect(h.window.at(-1)).toMatchObject({ type: "desktop/godMode", mode: "off" });
+  });
+
+  it("typed words reach an idle driver and its answer streams back", async () => {
+    const h = fixture();
+    await h.session.enter();
+    const typing = h.session.command("godMode/type", { requestId: "r1", text: "what is running?" });
+    await vi.waitFor(() => expect(h.idle.hooks).toBeDefined());
+    expect(h.voiceThread.sendIdle).toHaveBeenCalledWith("what is running?", undefined, expect.anything());
+    h.idle.hooks!.chunk("Nothing "); h.idle.hooks!.chunk("is running.");
+    const history = h.overlay.filter(payload => payload.type === "godMode/history").at(-1);
+    expect(history.page).toBe("live");
+    expect(history).not.toHaveProperty("nextBefore");
+    expect(history.messages).toEqual([{ id: "typed-r1-you", role: "user", text: "what is running?" },
+      { id: "typed-r1-crucible", role: "agent", text: "Nothing is running." }]);
+    h.idle.hooks!.finish(); await typing;
+    expect(h.overlay.at(-1)).toEqual({ type: "godMode/typed", requestId: "r1", ok: true });
+  });
+
+  it("typed words correct a driver that is already working", async () => {
+    const h = fixture();
+    await h.session.enter();
+    h.voiceThread.snapshot.mockResolvedValueOnce({ active: true, turnId: "turn-1", processId: "p" });
+    await h.session.command("godMode/type", { requestId: "r2", text: "also run the tests" });
+    expect(h.voiceThread.sendIdle).not.toHaveBeenCalled();
+    expect(h.voiceThread.submit).toHaveBeenCalledWith(expect.objectContaining({ text: "also run the tests", intent: "steer" }), expect.anything());
+    expect(h.overlay.at(-1)).toEqual({ type: "godMode/typed", requestId: "r2", ok: true });
+  });
+
+  it("typed words that cannot be sent say so", async () => {
+    const h = fixture();
+    await h.session.enter();
+    const typing = h.session.command("godMode/type", { requestId: "r3", text: "status" });
+    await vi.waitFor(() => expect(h.idle.hooks).toBeDefined());
+    h.idle.hooks!.recover(); await typing;
+    expect(h.overlay.at(-1)).toEqual({ type: "godMode/typed", requestId: "r3", ok: false, error: "God mode could not take that. Try again." });
+  });
+
+  it("serves the earlier exchange oldest first", async () => {
+    const h = fixture();
+    await h.session.enter();
+    await h.session.command("godMode/history", { before: null });
+    expect(h.driver.request).toHaveBeenCalledWith("GET", "/v1/chat/threads/chat-00000000dddd/page", { query: { limit: 20 } });
+    expect(h.overlay.at(-1)).toEqual({ type: "godMode/history", page: "newest", nextBefore: 4, messages: [
+      { id: "m5", role: "user", text: "status" }, { id: "m6", role: "agent", text: "Nothing is running." }] });
+    await h.session.command("godMode/history", { before: 4 });
+    expect(h.driver.request).toHaveBeenLastCalledWith("GET", "/v1/chat/threads/chat-00000000dddd/page", { query: { limit: 20, before: 4 } });
+  });
+
+  it("the folder picker is the app's own", async () => {
+    const h = fixture();
+    await h.session.enter();
+    await h.session.command("godMode/openProjectPicker", {});
+    expect(h.ports.openProjectPicker).toHaveBeenCalledOnce();
+    await expect(h.session.command("godMode/openSettings", {})).rejects.toThrow("God mode does not know that command.");
+  });
+
+  it("the stage shows before the first read of the projects has finished", async () => {
+    const h = fixture();
+    let release!: () => void;
+    (h.ports.feed.poll as ReturnType<typeof vi.fn>).mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(FEED); }));
+    const entering = h.session.enter();
+    await vi.waitFor(() => expect(h.states().length).toBeGreaterThan(0));
+    expect(h.states()[0]).toMatchObject({ mode: "stage", projects: null, notice: "" });
+    release(); await entering;
+    expect(h.states().at(-1)).toMatchObject({ projects: FEED });
+  });
+
+  it("a tile that cannot open says why on every tick until the user's next action", async () => {
+    const h = fixture();
+    await h.session.enter();
+    (h.ports.openChat as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("crucible is not set up yet."));
+    await expect(h.session.command("godMode/openTile", { projectId: P1 })).rejects.toThrow();
+    expect(h.states().at(-1)).toMatchObject({ mode: "stage", notice: "crucible is not set up yet." });
+    await h.session.refresh(); await h.session.refresh();
+    expect(h.states().at(-1)).toMatchObject({ notice: "crucible is not set up yet." });
+    await h.session.command("godMode/history", { before: null });
+    expect(h.states().at(-1)).toMatchObject({ notice: "crucible is not set up yet." });
+    await h.session.command("godMode/openProjectPicker", {});
+    expect(h.states().at(-1)).toMatchObject({ notice: "" });
+  });
+
+  it("an overlay that fails to load lets the driver pause again", async () => {
+    const h = fixture();
+    (h.ports.view.show as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("load failed"));
+    await expect(h.session.enter()).rejects.toThrow("load failed");
+    expect(h.ports.keep).toHaveBeenLastCalledWith(false);
+  });
+
+  it("the earlier exchange asked for before the driver runs arrives once it does", async () => {
+    const h = fixture({ running: false });
+    let release!: () => void;
+    h.driver.wake.mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve; }); h.start(); });
+    const entering = h.session.enter();
+    await vi.waitFor(() => expect(h.states().length).toBeGreaterThan(0));
+    await h.session.command("godMode/history", { before: null });
+    expect(h.overlay.some(payload => payload.type === "godMode/history")).toBe(false);
+    // An earlier page asked for meanwhile is answered at once, with the cursor unchanged.
+    await h.session.command("godMode/history", { before: 9 });
+    expect(h.overlay.at(-1)).toEqual({ type: "godMode/history", page: "older", messages: [], nextBefore: 9 });
+    release(); await entering;
+    expect(h.overlay.filter(payload => payload.type === "godMode/history").at(-1)).toMatchObject({ page: "newest", nextBefore: 4 });
+  });
+
+  it("an earlier page that cannot be read is answered with nothing and logged", async () => {
+    const h = fixture();
+    await h.session.enter();
+    h.driver.request.mockRejectedValueOnce(new Error("timeout"));
+    await h.session.command("godMode/history", { before: 4 });
+    expect(h.overlay.at(-1)).toEqual({ type: "godMode/history", page: "older", messages: [], nextBefore: 4 });
+    expect(h.ports.log).toHaveBeenCalledWith(expect.stringContaining("timeout"));
+  });
+});

@@ -2,7 +2,7 @@ import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { APP_ORIGIN } from "./contract.js";
 
-export const DOCUMENTS = new Set(["/index.html", "/setup.html", "/settings.html", "/desktop.html", "/desktop-app.html", "/memory.html", "/graph.html", "/lifecycle.html"]);
+export const DOCUMENTS = new Set(["/index.html", "/setup.html", "/settings.html", "/desktop.html", "/desktop-app.html", "/memory.html", "/graph.html", "/lifecycle.html", "/god-mode.html"]);
 export const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 export function isAppURL(raw: string): boolean {
   try { const url = new URL(raw); return url.protocol === "app:" && url.hostname === "app" && !url.port && !url.username && !url.password; }

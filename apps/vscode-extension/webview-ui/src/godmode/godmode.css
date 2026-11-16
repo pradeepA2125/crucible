@@ -1,0 +1,117 @@
+/* God mode: the Stage and the Bar, built to the approved mockup
+   (.superpowers/brainstorm/48767-1794583404/content/god-mode-directions.html, options A and B).
+   The --gm-* neutrals are the mockup's, used here only (plan 5, decision 1); the three hues
+   come from styles/themes.css. Sizes are the mockup's px at the default 13px base. */
+:root {
+  --gm-main: #1b1c21; --gm-card: #202127; --gm-card2: #25262d; --gm-border: #2a2b33; --gm-border2: #383a44;
+  --gm-t1: #e9e9ee; --gm-t2: #a4a6b0; --gm-t3: #7d7f8a;
+  --gm-shadow: 0 24px 70px -20px rgba(0, 0, 0, .78), 0 2px 10px rgba(0, 0, 0, .45);
+  --gm-tint: .16;
+  --gm-px: calc(var(--fs-base) / 13);
+}
+:root[data-tone="light"] {
+  --gm-main: #ffffff; --gm-card: #ffffff; --gm-card2: #f4f4f7; --gm-border: #e1e1e8; --gm-border2: #cfcfd8;
+  --gm-t1: #1a1a1f; --gm-t2: #5c5d68; --gm-t3: #7b7c88;
+  --gm-shadow: 0 24px 70px -20px rgba(0, 0, 0, .25), 0 2px 10px rgba(0, 0, 0, .12);
+  --gm-tint: .10;
+}
+/* High contrast is not in the mockup: fall back to the app's own tokens, no tint. */
+:root[data-theme="hc"] {
+  --gm-main: var(--surface-0); --gm-card: var(--surface-1); --gm-card2: var(--surface-2); --gm-border: var(--border);
+  --gm-border2: var(--border-strong); --gm-t1: var(--text-1); --gm-t2: var(--text-2); --gm-t3: var(--text-3);
+  --gm-shadow: none; --gm-tint: 0;
+}
+
+html.G-document, html.G-document body, html.G-document #root { height: 100%; margin: 0; background: transparent; overflow: hidden; }
+.G-root { height: 100%; color: var(--gm-t1); font-size: var(--fs-base); line-height: 1.45; -webkit-font-smoothing: antialiased; }
+.G-root *, .G-root *::before { box-sizing: border-box; }
+.G-root :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* ---- Stage (option A) ---- */
+.G-stage { height: 100%; display: flex; flex-direction: column; align-items: center; position: relative; overflow: hidden; background: var(--gm-main); }
+.G-stage::before { content: ""; position: absolute; inset: -20% -10% 30% -10%;
+  background: radial-gradient(40% 46% at 30% 50%, color-mix(in srgb, var(--hue-blue) calc(var(--gm-tint) * 100%), transparent), transparent 70%),
+              radial-gradient(40% 46% at 52% 44%, color-mix(in srgb, var(--hue-violet) calc(var(--gm-tint) * 100%), transparent), transparent 70%),
+              radial-gradient(38% 44% at 74% 52%, color-mix(in srgb, var(--hue-ember) calc(var(--gm-tint) * 70%), transparent), transparent 70%);
+  filter: blur(30px); animation: G-drift 14s ease-in-out infinite alternate; pointer-events: none; }
+@keyframes G-drift { to { transform: translate3d(3%, 4%, 0) scale(1.06); } }
+
+.G-pill { position: relative; flex: none; margin-top: 18px; display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 12px;
+  border-radius: 999px; border: 1px solid var(--gm-border2); background: color-mix(in srgb, var(--gm-card) 70%, transparent);
+  backdrop-filter: blur(12px); color: var(--gm-t2); font-size: calc(var(--gm-px) * 12); }
+.G-pill b { color: var(--gm-t1); font-weight: 600; letter-spacing: .02em; }
+.G-pill kbd { font: inherit; font-size: calc(var(--gm-px) * 11); border: 1px solid var(--gm-border2); border-radius: 999px; padding: 1px 8px; color: var(--gm-t3); }
+.G-phase { color: var(--gm-t3); min-width: 62px; }
+
+.G-wave { display: block; position: relative; flex: none; width: 100%; height: 190px; margin-top: 26px; }
+
+.G-say { position: relative; flex: none; width: min(680px, 86%); text-align: center; min-height: 118px; max-height: 118px;
+  overflow-y: auto; scrollbar-width: none; }
+.G-say::-webkit-scrollbar { display: none; }
+.G-now { min-height: 118px; }
+.G-prev { color: var(--gm-t3); font-size: calc(var(--gm-px) * 13); min-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity .4s; }
+.G-history { padding-bottom: 8px; }
+.G-who { font-size: calc(var(--gm-px) * 11); letter-spacing: .08em; text-transform: uppercase; color: var(--gm-t3); margin: 8px 0 4px; }
+.G-who.is-crucible { background: linear-gradient(90deg, var(--hue-blue), var(--hue-violet), var(--hue-ember)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.G-line { font-size: calc(var(--gm-px) * 23); line-height: 1.32; font-weight: 500; letter-spacing: -.015em; }
+.G-word { opacity: 0; animation: G-word .35s ease forwards; display: inline-block; margin-right: .26em; }
+@keyframes G-word { from { opacity: 0; transform: translateY(5px); filter: blur(3px); } to { opacity: 1; transform: none; filter: none; } }
+.G-notice { margin: 8px 0 0; color: var(--gm-t2); font-size: calc(var(--gm-px) * 12); overflow-wrap: anywhere; }
+
+/* Not in the mockup: built to the UI guidelines with the composer's input surface. */
+.G-type { position: relative; flex: none; width: min(680px, 86%); margin-top: 12px; }
+.G-type input { width: 100%; min-width: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r-control);
+  background: var(--surface-2); color: var(--text-1); font: inherit; font-size: var(--fs-body); }
+.G-type input::placeholder { color: var(--input-placeholder); }
+.G-type input:focus-visible { outline: none; border-color: var(--focus-ring); }
+.G-type-error { margin: 4px 0 0; color: var(--danger); font-size: var(--fs-meta); text-align: left; overflow-wrap: anywhere; }
+
+/* The mockup shows three tiles. More projects, or a short or narrow window, need more room
+   than there is: the tiles then scroll in place. The top padding keeps the lifted tile's
+   rise and glow inside the scrolling box; with room to spare it changes no position. */
+.G-tiles { position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; margin-top: auto; padding: 10px 22px 22px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; width: 100%; }
+.G-tile { display: block; min-width: 0; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  border: 1px solid var(--gm-border); background: color-mix(in srgb, var(--gm-card) 82%, transparent); backdrop-filter: blur(14px);
+  border-radius: 12px; padding: 11px 13px; transition: border-color .35s, transform .35s, box-shadow .35s, background .35s; }
+.G-tile-head { margin: 0; font-size: calc(var(--gm-px) * 13); font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.G-tile-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.G-tile-head small { margin-left: auto; flex: none; font-weight: 400; color: var(--gm-t3); font-size: calc(var(--gm-px) * 11); white-space: nowrap; }
+.G-tile-line { display: block; margin: 5px 0 0; color: var(--gm-t2); font-size: calc(var(--gm-px) * 12); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.G-tile.is-discussed { border-color: color-mix(in srgb, var(--hue-violet) 65%, transparent); transform: translateY(-3px); background: var(--gm-card);
+  box-shadow: 0 10px 30px -14px color-mix(in srgb, var(--hue-violet) 70%, transparent), inset 0 1px 0 rgba(255, 255, 255, .06); }
+
+.G-empty { position: relative; flex: none; margin-top: auto; padding: 0 22px 22px; display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--gm-t2); }
+.G-empty p { margin: 0; }
+
+.G-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--gm-t3); flex: none; }
+.G-dot[data-state="done"] { background: var(--success); }
+.G-dot[data-state="needs"] { background: var(--warning); }
+.G-dot[data-state="failed"] { background: var(--danger); }
+.G-dot[data-state="working"] { background: var(--hue-blue); animation: G-pulse 1.4s ease-in-out infinite; }
+@keyframes G-pulse { 50% { opacity: .35; transform: scale(.8); } }
+
+@media (max-width: 520px) { .G-tiles { grid-template-columns: 1fr; } }
+
+/* ---- Bar (option B). The overlay view is sized to the bar, so the bar fills its document. ---- */
+.G-bar-root { height: 100%; display: flex; align-items: center; justify-content: center; }
+.G-bar { width: 100%; display: flex; align-items: center; gap: 12px; padding: 9px 14px 9px 10px; border-radius: 999px; font: inherit; color: inherit;
+  text-align: left; cursor: pointer; background: color-mix(in srgb, var(--gm-card) 78%, transparent); backdrop-filter: blur(18px) saturate(1.3);
+  border: 1px solid var(--gm-border2); box-shadow: var(--gm-shadow), inset 0 1px 0 rgba(255, 255, 255, .07); }
+.G-bar-wave { display: block; width: 92px; height: 34px; flex: none; }
+.G-bar-text { display: block; min-width: 0; flex: 1; }
+.G-bar-text .G-who { display: block; margin: 0; font-size: calc(var(--gm-px) * 10); }
+.G-bar-line { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; font-size: calc(var(--gm-px) * 13); }
+.G-bar-line bdi { direction: ltr; }
+.G-bar-dots { display: flex; gap: 6px; flex: none; padding-left: 10px; border-left: 1px solid var(--gm-border); }
+.G-bar-dots .G-dot { width: 9px; height: 9px; transition: box-shadow .3s, transform .3s; }
+.G-bar-dots .G-dot.is-on { transform: scale(1.35); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hue-violet) 35%, transparent); }
+
+/* In the main window, behind the bar's own view: the mockup's shadow and backdrop blur. */
+.G-bar-backing { position: fixed; z-index: 5; border-radius: 999px; pointer-events: none;
+  backdrop-filter: blur(18px) saturate(1.3); box-shadow: var(--gm-shadow); }
+
+@media (prefers-reduced-motion: reduce) {
+  .G-stage::before, .G-dot[data-state="working"] { animation: none; }
+  .G-word { animation-duration: 0s; }
+}

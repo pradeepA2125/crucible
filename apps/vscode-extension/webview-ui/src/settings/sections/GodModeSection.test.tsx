@@ -1,0 +1,64 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GodModeSection } from "./GodModeSection";
+import { sectionsForHost } from "./meta";
+
+vi.mock("../../vscodeApi", () => ({ vscode: { postMessage: vi.fn() } }));
+let post: ReturnType<typeof vi.fn>;
+beforeEach(async () => { post = (await import("../../vscodeApi")).vscode.postMessage as ReturnType<typeof vi.fn>; post.mockClear(); });
+const PROJECT = "a".repeat(64);
+const settings = (patch: Record<string, unknown> = {}) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: {
+  type: "desktop/godModeSettings", enabled: true, runtime: true, provider: null, copyFrom: null, error: "", ...patch } })); });
+
+describe("Settings › God mode", () => {
+  it("is a desktop section only, and only when god mode is on", () => {
+    expect(sectionsForHost(false).some(section => section.id === "godMode")).toBe(false);
+    expect(sectionsForHost(true).some(section => section.id === "godMode")).toBe(false);
+    const ids = sectionsForHost(true, true).map(section => section.id);
+    expect(ids.indexOf("godMode")).toBe(ids.indexOf("voice") + 1);
+  });
+
+  it("asks for its state when opened", () => {
+    render(<GodModeSection />);
+    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeSettingsRead" });
+    expect(screen.getByRole("heading", { name: "God mode" })).toBeInTheDocument();
+  });
+
+  it("without the runtime, sends the user to Setup", () => {
+    render(<GodModeSection />); settings({ runtime: false });
+    expect(screen.getByText("Install the runtime first.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Run Setup" }));
+    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeOpenSetup" });
+  });
+
+  it("offers to use the open project's provider, only on the user's click", () => {
+    render(<GodModeSection />);
+    settings({ copyFrom: { projectId: PROJECT, name: "crucible", backend: "chatgpt", model: "gpt-5.6-luna" } });
+    expect(screen.getByText("God mode uses its own provider. Use crucible's (chatgpt · gpt-5.6-luna)?")).toBeInTheDocument();
+    expect(post.mock.calls.some(call => call[0].type === "desktop/godModeCopySetup")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Use crucible's setup" }));
+    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeCopySetup", projectId: PROJECT });
+    expect(screen.getByRole("button", { name: "Use crucible's setup" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Choose another…" }));
+    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeOpenSetup" });
+  });
+
+  it("with nothing to copy, asks for a provider", () => {
+    render(<GodModeSection />); settings();
+    fireEvent.click(screen.getByRole("button", { name: "Choose a provider…" }));
+    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeOpenSetup" });
+    expect(screen.queryByRole("button", { name: /setup$/ })).toBeNull();
+  });
+
+  it("once set up, shows the provider and lets it be changed", () => {
+    render(<GodModeSection />); settings({ provider: { backend: "ollama", model: "glm-4.7-flash:latest" } });
+    expect(screen.getByText("ollama · glm-4.7-flash:latest")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Change…" }));
+    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeOpenSetup" });
+  });
+
+  it("says what went wrong", () => {
+    render(<GodModeSection />); settings({ error: "crucible's provider could not be read." });
+    expect(screen.getByRole("alert")).toHaveTextContent("crucible's provider could not be read.");
+  });
+});

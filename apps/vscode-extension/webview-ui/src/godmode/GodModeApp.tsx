@@ -1,0 +1,75 @@
+import { useEffect, useMemo, useState } from "react";
+import type { VoiceBridge } from "../desktop/voice/voiceBridge";
+import { INITIAL_VOICE_STATE } from "../desktop/voice/voiceSession";
+import { GodModeBar } from "./GodModeBar";
+import { GodModeStage, speakerName, type HistoryLine } from "./GodModeStage";
+import { useGodModeClient, type Send } from "./godModeClient";
+import { stageLines, stagePhase } from "./stageText";
+import { discussedProject, projectTile } from "./tiles";
+import { useGodModeVoice } from "./useGodModeVoice";
+import type { WaveMode } from "./wave";
+
+/** How long the wave rests at the mockup's "after a line" level before going quiet. */
+const SETTLE_MS = 2600;
+
+export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send; bridge?: VoiceBridge }) {
+  const client = useGodModeClient(send);
+  const { state, history } = client;
+  // Voice starts once god mode's conversation is known and its backend can answer.
+  const voice = useGodModeVoice({ bridge, threadId: state && !state.unavailable ? state.driverThreadId : null });
+  const lines = useMemo<HistoryLine[]>(() => history.map(message => ({
+    id: message.id, speaker: message.role === "user" ? "you" : "crucible", text: message.text })), [history]);
+
+  const session = voice?.state ?? INITIAL_VOICE_STATE;
+  // The driver works on a request after the voice session has handed it over: the pill
+  // says Thinking from the user's words until Crucible answers.
+  const awaiting = !!state?.busy && voice?.said.at(-1)?.speaker === "you";
+  const phase = stagePhase(session, client.typing || awaiting);
+  const live: WaveMode | null = session.capturing ? "you" : phase === "Speaking" ? "crucible" : phase === "Thinking" ? "thinking" : null;
+  const [resting, setResting] = useState<"settle" | "idle">("idle");
+  const [listened, setListened] = useState(false);
+  useEffect(() => { if (voice?.active) setListened(true); }, [voice?.active]);
+  useEffect(() => {
+    if (live) { setResting("settle"); return; }
+    const timer = setTimeout(() => setResting("idle"), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [live]);
+  if (!state) return <div className="G-root" />;
+  const waveMode: WaveMode = live ?? resting;
+
+  // This session's speech is the transcript once anything was heard or said; before that
+  // (and with no voice at all) it is the saved exchange with the driver.
+  const spokenNow = !!voice && (voice.said.length > 0 || !!session.partial.trim());
+  const current = lines.at(-1), before = lines.at(-2);
+  const shown = spokenNow ? stageLines(voice!.said, session.partial)
+    : voice?.active ? { speaker: null, line: "", previous: "" }
+    : { speaker: current?.speaker ?? null, line: current?.text ?? "",
+        previous: before ? `${speakerName(before.speaker)}: ${before.text}` : "" };
+  const earlier = spokenNow || voice?.active ? lines : lines.slice(0, -2);
+  const projects = state.projects ?? [];
+  const tiles = projects.map(feed => projectTile(feed, Date.now()));
+  const discussed = shown.speaker === "crucible" ? discussedProject(shown.line, projects, state.discussed) : state.discussed;
+  const unavailable = voice?.status && !voice.status.available
+    ? `Voice is unavailable here: ${(voice.status.reason ?? "it could not start").replace(/[.\s]+$/, "")}. Type instead.` : "";
+  // A session that ended after listening is not restarted behind the user's back
+  // (useGodModeVoice); the host's sentence speaks of a conversation view, so god mode says what
+  // the user can do instead. An error before listening (no microphone) keeps its own reason.
+  const voiceEnded = listened && !!voice?.error && !voice.active && !voice.starting;
+  const notice = state.unavailable || state.notice || unavailable
+    || (voice?.download ? `Downloading ${voice.download.label}…` : "")
+    || (voiceEnded ? "Voice stopped. Leave God mode and enter again to listen; typing still works." : voice?.error || "");
+  const onType = (text: string) => (voice?.active ? voice.submitText(text) : client.type(text));
+
+  return <div className="G-root">
+    {state.mode === "bar"
+      ? <GodModeBar speaker={shown.speaker} line={shown.line} tiles={tiles} discussed={discussed} waveMode={waveMode}
+          onExpand={() => send({ type: "godMode/expand" })} />
+      : <GodModeStage phase={phase} speaker={shown.speaker} line={shown.line} previous={shown.previous} tiles={tiles}
+          discussed={discussed} waveMode={waveMode} history={earlier} canLoadMore={client.canLoadMore} notice={notice}
+          empty={state.projects !== null && state.projects.length === 0}
+          onLoadMore={client.loadMore} onType={onType}
+          onOpenTile={projectId => send({ type: "godMode/openTile", projectId })}
+          onOpenProject={() => send({ type: "godMode/openProjectPicker" })}
+          onLeave={() => send({ type: "godMode/leave" })} />}
+  </div>;
+}

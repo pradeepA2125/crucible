@@ -33,7 +33,12 @@ export function driverProjects(input: WiringInput): DriverProject[] {
   });
 }
 
-interface GodMode { isDriver(root: string): boolean; handle(op: string, args: Record<string, unknown>): Promise<Answer> }
+interface GodMode {
+  isDriver(root: string): boolean;
+  handle(op: string, args: Record<string, unknown>): Promise<Answer>;
+  /** Told after each request: the Stage follows what the driver is doing. */
+  observe?(op: string, args: Record<string, unknown>, ok: boolean): void;
+}
 let godMode: GodMode | undefined;
 
 /** Set once at startup when god mode is enabled; undefined turns it off (tests). */
@@ -42,5 +47,11 @@ export function enableGodMode(value: GodMode | undefined): void { godMode = valu
 /** The driver handler for a project host, when that host is god mode's own project. The
  * host asks instead of being told, so opening a project is the same code for every project. */
 export function driverHandlerFor(root: string): { handle: GodMode["handle"] } | undefined {
-  return godMode?.isDriver(root) ? { handle: godMode.handle } : undefined;
+  const current = godMode;
+  if (!current?.isDriver(root)) return undefined;
+  return { handle: async (op, args) => {
+    const answer = await current.handle(op, args);
+    try { current.observe?.(op, args, answer.ok); } catch { /* watching must never cost the driver its answer */ }
+    return answer;
+  } };
 }
