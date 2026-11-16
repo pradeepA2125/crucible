@@ -21,9 +21,9 @@ describe("god mode's own project", () => {
     expect(isDriverRoot(profile, "/work/God mode")).toBe(false);
   });
 
-  it("god mode is off unless the flag is set", () => {
-    expect(godModeEnabled({})).toBe(false);
-    for (const on of ["1", "true", "YES", " on "]) expect(godModeEnabled({ CRUCIBLE_DESKTOP_GOD_MODE: on })).toBe(true);
-    for (const off of ["0", "false", "", "maybe"]) expect(godModeEnabled({ CRUCIBLE_DESKTOP_GOD_MODE: off })).toBe(false);
+  it("god mode is on unless the flag turns it off", () => {
+    expect(godModeEnabled({})).toBe(true);
+    for (const on of ["1", "true", "YES", " on ", "", "maybe"]) expect(godModeEnabled({ CRUCIBLE_DESKTOP_GOD_MODE: on })).toBe(true);
+    for (const off of ["0", "false", " NO ", "off"]) expect(godModeEnabled({ CRUCIBLE_DESKTOP_GOD_MODE: off })).toBe(false);
   });
 });

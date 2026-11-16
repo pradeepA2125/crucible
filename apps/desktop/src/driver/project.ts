@@ -20,8 +20,8 @@ export function isDriverRoot(profile: string, root: string): boolean {
   return resolve(root) === resolve(join(profile, "driver", DRIVER_FOLDER_NAME));
 }
 
-/** Off unless the app is started with CRUCIBLE_DESKTOP_GOD_MODE set: this is the typed,
- * pre-Stage form of god mode. */
+/** On by default since v0.9.6; CRUCIBLE_DESKTOP_GOD_MODE=0/false/no/off turns it off (the
+ * same kill-switch spelling as the backend's default-on flags). */
 export function godModeEnabled(env: NodeJS.ProcessEnv): boolean {
-  return ["1", "true", "yes", "on"].includes((env.CRUCIBLE_DESKTOP_GOD_MODE ?? "").trim().toLowerCase());
+  return !["0", "false", "no", "off"].includes((env.CRUCIBLE_DESKTOP_GOD_MODE ?? "").trim().toLowerCase());
 }
