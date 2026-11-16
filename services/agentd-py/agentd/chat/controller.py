@@ -550,8 +550,10 @@ class ChatController:
         vision_capable: bool = False,
         sandbox_runtime: SandboxRuntime | None = None,
         driver_requests: HostRequests | None = None,
+        voice_decide_rules: str = "",
     ) -> None:
         self._workspace_path = workspace_path
+        self._voice_decide_rules = voice_decide_rules
         # Set only on the god mode driver backend: this controller's agent reads and
         # drives chats through the desktop app and has no other tool (see agentd/driver).
         self.driver_requests = driver_requests
@@ -724,7 +726,8 @@ class ChatController:
             transport_source=self._conversation_transport,
             gates_pending=self._main_gate_kinds)
         # The voice front-man: decides at a pause, commits separately (spec §1).
-        self._voice = VoiceAgent(self._conversation_transport)
+        self._voice = VoiceAgent(self._conversation_transport,
+                                 decide_rules=self._voice_decide_rules)
         self._voice_pending: OrderedDict[str, _VoiceDecisionEntry] = OrderedDict()
         # thread -> (reading, basis) of the last committed spoken task, until its message.
         self._voice_basis: dict[str, tuple[str, str]] = {}
@@ -1366,7 +1369,7 @@ class ChatController:
             started = datetime.fromisoformat(info.started_at)
             if turn_id and thread_id in self._driven:
                 self._driven_turns.add(turn_id)
-            self._record_last_turn(thread_id, "running", started)
+            self._record_last_turn(thread_id, "running", started, turn_kind)
             try:
                 outcome = await self._run_loop_body(
                     thread_id, channel_id, goal, seed_history=seed_history,
@@ -1376,15 +1379,15 @@ class ChatController:
                     turn_info=info)
             except asyncio.CancelledError:
                 # Sync write before the re-raise, so the stop is on record.
-                self._record_last_turn(thread_id, "stopped", started)
+                self._record_last_turn(thread_id, "stopped", started, turn_kind)
                 raise
             if outcome.system_notice or outcome.turn_failed:
                 self._record_last_turn(
                     thread_id,
                     "provider_stopped" if thread_id in self._provider_access else "failed",
-                    started)
+                    started, turn_kind)
             elif outcome.kind in ("answer", "submit_changes"):
-                self._record_last_turn(thread_id, "completed", started)
+                self._record_last_turn(thread_id, "completed", started, turn_kind)
             else:
                 # Ended by asking (clarify, propose_mode): the card is the chat's state.
                 self._store.clear_last_turn(thread_id)
@@ -1394,12 +1397,13 @@ class ChatController:
             return outcome
 
     def _record_last_turn(self, thread_id: str, outcome: TurnOutcome | Literal["running"],
-                          started_at: datetime) -> None:
+                          started_at: datetime, turn_kind: TurnKind | None = None) -> None:
         """How this chat's latest turn ended, for other chats and the driver to report.
         Best-effort: a status record never fails the turn it describes."""
         try:
             self._store.set_last_turn(thread_id, LastTurn(
-                outcome=outcome, started_at=started_at, ended_at=datetime.now(UTC)))
+                outcome=outcome, started_at=started_at, ended_at=datetime.now(UTC),
+                turn_kind=turn_kind))
         except Exception:
             logger.warning("[controller] could not record the last turn (thread=%s)",
                            thread_id, exc_info=True)
@@ -1625,6 +1629,11 @@ class ChatController:
         pills_cb = partial(self._persist_inflight_pills, thread_id, turn_id) \
             if turn_id else None
         max_iters = int(os.environ.get("CRUCIBLE_CONTROLLER_MAX_ITERS", "500"))
+        if self.driver_requests is not None:
+            # A driver turn is short: list, read, answer. A cap in model calls (the loop
+            # runs max_iters + 1 of them) whose last one must answer, so a model stuck on
+            # one call ends with an answer, not minutes of retries (plan 7).
+            max_iters = max(1, int(os.environ.get("CRUCIBLE_DRIVER_MAX_ITERS", "16"))) - 1
         steering = None
         if turn_id:
             started_at = datetime.now(UTC).isoformat()

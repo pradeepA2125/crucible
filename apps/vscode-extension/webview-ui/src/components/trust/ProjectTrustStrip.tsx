@@ -14,7 +14,7 @@ export function ProjectTrustStrip({ channel }: { channel?: TrustChannel }) {
   return (
     <>
       {pending.length > 0 && !dismissed && (
-        <div className="mx-auto min-w-0 w-full max-w-[760px] flex-shrink-0 px-4 pt-2">
+        <div data-composer-stack="" className="mx-auto min-w-0 w-full max-w-[760px] flex-shrink-0 px-4 pt-2">
           <div role="status"
             className="surface-card flex min-w-0 flex-wrap items-center gap-2 px-2.5 py-1.5 text-meta">
             <span className="flex-none text-[var(--warning)]"><Icon name="shield" size={14} /></span>

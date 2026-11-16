@@ -486,6 +486,7 @@ export function InputArea({ availability, draft, threadId = "", onDraftChange, a
   return (
     <div
       data-composer-root=""
+      data-composer-stack=""
       className="relative rounded-composer border border-border-strong bg-[var(--input-bg)] px-3 pt-2 pb-2 text-[var(--input-fg)] focus-within:border-[var(--focus-ring)]"
     >
       {trigger && dropdownItems.length > 0 && (

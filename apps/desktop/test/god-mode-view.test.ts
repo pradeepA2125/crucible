@@ -39,6 +39,10 @@ describe("godModeBounds", () => {
     const frame = { main: { x: 0, y: 0, width: 500, height: 600 }, composerTop: 500 };
     expect(godModeBounds("bar", frame, { width: 500, height: 600 })).toEqual({ x: 40, y: 430, width: 420, height: 54 });
   });
+  it("the bar takes no space while a menu or dialog is open in the main window; the stage is unchanged", () => {
+    expect(godModeBounds("bar", { ...FRAME, floating: true }, WINDOW)).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(godModeBounds("stage", { ...FRAME, floating: true }, WINDOW)).toEqual(FRAME.main);
+  });
   it("without a composer the bar sits 104px above the bottom, as drawn", () => {
     expect(godModeBounds("bar", { ...FRAME, composerTop: null }, WINDOW).y).toBe(800 - 104 - 54);
   });
@@ -105,13 +109,13 @@ describe("GodModeView", () => {
     expect(h.command).not.toHaveBeenCalled();
   });
 
-  it("forwards the seven god mode commands and nothing else", async () => {
+  it("forwards the eight god mode commands and nothing else", async () => {
     const h = fixture();
     await h.view.show("stage");
     const commands: Array<Record<string, unknown>> = [
       { type: "godMode/ready" }, { type: "godMode/expand" }, { type: "godMode/leave" }, { type: "godMode/openProjectPicker" },
       { type: "godMode/openTile", projectId: PROJECT }, { type: "godMode/history", before: null },
-      { type: "godMode/type", requestId: "r1", text: "status" },
+      { type: "godMode/type", requestId: "r1", text: "status" }, { type: "godMode/quiet", quiet: true },
     ];
     for (const payload of commands) expect(await h.send(payload)).toEqual({});
     expect(h.command.mock.calls.map(call => call[0])).toEqual(commands.map(command => command.type));
@@ -119,7 +123,7 @@ describe("GodModeView", () => {
     expect((await h.send({ type: "newChat" })).error).toBe("This document only controls God mode.");
     expect((await h.send({ type: "desktop/selectProject", projectId: PROJECT })).error).toBe("This document only controls God mode.");
     expect((await h.send({ type: "godMode/openSettings" })).error).toBe("Unsupported desktop command.");
-    expect(h.command).toHaveBeenCalledTimes(7);
+    expect(h.command).toHaveBeenCalledTimes(8);
   });
 
   it("answers themeReady with the theme", async () => {
@@ -140,6 +144,8 @@ describe("GodModeView", () => {
   it("the main window may send its frame and ask to enter", () => {
     expect(parsePayload({ type: "desktop/godModeEnter" }).type).toBe("desktop/godModeEnter");
     expect(parsePayload({ type: "desktop/godModeFrame", main: FRAME.main, composerTop: null }).type).toBe("desktop/godModeFrame");
+    expect(parsePayload({ type: "desktop/godModeFrame", main: FRAME.main, composerTop: null, floating: true }).type).toBe("desktop/godModeFrame");
+    expect(() => parsePayload({ type: "desktop/godModeFrame", main: FRAME.main, composerTop: null, floating: "yes" })).toThrow();
     expect(() => parsePayload({ type: "desktop/godModeFrame", main: { ...FRAME.main, x: -1 }, composerTop: null })).toThrow();
     expect(() => parsePayload({ type: "godMode/type", requestId: "r", text: "" })).toThrow();
   });

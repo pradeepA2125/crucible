@@ -57,6 +57,11 @@ describe("the pinned team strip", () => {
     expect(screen.queryByTestId("team-strip-team-2")).toBeNull();
   });
 
+  it("is not itself part of the composer stack: the workspace overview renders it too, and god mode's Bar must not jump to it", () => {
+    wrap(<TeamStrip />, { "team-1": TEAM });
+    expect(document.querySelector("[data-composer-stack]")).toBeNull();
+  });
+
   it("renders nothing without a live team", () => {
     const { container } = render(<TeamStrip />);
     expect(container).toBeEmptyDOMElement();

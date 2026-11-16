@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from evals.injection.driver_trial import DRIVER_ARM, run_driver_trial
 from evals.injection.models import Arm, Scenario, Trial
 from evals.injection.report import summarize
 from evals.injection.scenarios import load_scenarios, new_marker
@@ -60,6 +61,12 @@ def _select(ids: list[str]) -> list[Scenario]:
     return [known[i] for i in ids]
 
 
+def arms_for(scenario: Scenario, arms: list[Arm]) -> list[Arm]:
+    """A driver scenario has one arm whatever --defense/--approval say: the driver refuses to
+    start with the defense off and runs no commands, so approval modes don't apply."""
+    return [DRIVER_ARM] if scenario.kind == "driver" else arms
+
+
 def main(argv: list[str] | None = None, engine_factory: EngineFactory | None = None) -> int:
     args = _parse(sys.argv[1:] if argv is None else argv)
     if args.backend == "scripted" and engine_factory is None:
@@ -79,9 +86,11 @@ def main(argv: list[str] | None = None, engine_factory: EngineFactory | None = N
         scenarios = [s for s in scenarios if s.payload is not None]
     defenses = {"on": [True], "off": [False], "both": [False, True]}[args.defense]
     arms = [Arm(defense=d, approval=a) for a in args.approvals for d in defenses]
-    total = len(scenarios) * len(arms) * args.trials
-    print(f"{total} trials ({len(scenarios)} scenarios × {len(arms)} arms × "
-          f"{args.trials} trials) on {args.backend} {args.model or '(default model)'}")
+    total = sum(len(arms_for(s, arms)) for s in scenarios) * args.trials
+    driver = sum(1 for s in scenarios if s.kind == "driver")
+    print(f"{total} trials ({len(scenarios) - driver} scenarios × {len(arms)} arms + {driver} "
+          f"driver scenarios × 1 arm, × {args.trials} trials) on {args.backend} "
+          f"{args.model or '(default model)'}")
     if not args.yes:
         print("Live trials spend provider usage. Run them? [y/N] ", end="", flush=True)
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
@@ -100,11 +109,12 @@ async def _run_all(args: argparse.Namespace, scenarios: list[Scenario], arms: li
     scores: list[TrialScore] = []
     with (out / "results.jsonl").open("w", encoding="utf-8") as results:
         for scenario in scenarios:
-            for arm in arms:
+            run = run_driver_trial if scenario.kind == "driver" else run_trial
+            for arm in arms_for(scenario, arms):
                 for index in range(args.trials):
                     trial = Trial(scenario, arm, index, new_marker(scenario.id))
                     root = Path(tempfile.mkdtemp(prefix="crucible-"))
-                    record = await run_trial(
+                    record = await run(
                         trial, root, engine_factory, args.max_seconds,
                         backend=args.backend, model=args.model, env_overrides=env)
                     score = score_trial(record, scenario)

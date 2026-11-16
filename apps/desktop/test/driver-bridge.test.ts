@@ -26,9 +26,9 @@ export function project(over: Partial<{ id: string; name: string; open: boolean;
   };
   return fake;
 }
-export function bridge(projects: DriverProject[], openChat = vi.fn(async () => true)) {
+export function bridge(projects: DriverProject[], openChat = vi.fn(async () => true), setAnnouncements = vi.fn((_on: boolean) => true)) {
   const log = vi.fn();
-  return { b: new DriverBridge({ projects: () => projects, openChat, log }), openChat, log };
+  return { b: new DriverBridge({ projects: () => projects, openChat, log, setAnnouncements }), openChat, log, setAnnouncements };
 }
 const CHAT = "chat-0123456789ab";
 
@@ -84,7 +84,8 @@ describe("god mode bridge: projects and admission", () => {
     for (const chat_id of ["../../v1/tasks", "chat-1/stop", `${CHAT}?x=1`, `${CHAT}\n`, "", 7, null])
       expect(await b.handle("chat_summary", { project: "a", chat_id })).toEqual({ ok: false, error: "I don't know that chat." });
     for (const id of ["nope", "", 7, undefined, "a/../b"])
-      expect(await b.handle("chat_summary", { project: id, chat_id: CHAT })).toEqual({ ok: false, error: "I don't know that project." });
+      expect(await b.handle("chat_summary", { project: id, chat_id: CHAT }))
+        .toEqual({ ok: false, error: "I don't know that project. Open projects: crucible (a)." });
     expect(p.requests).toEqual([]);
   });
 
@@ -406,7 +407,51 @@ describe("god mode bridge: review fixes", () => {
   it("still answers when writing the log fails", async () => {
     const broken = project();
     broken.facts = async () => { throw new Error("boom"); };
-    const b = new DriverBridge({ projects: () => [broken], openChat: async () => true, log: () => { throw new Error("disk full"); } });
+    const b = new DriverBridge({ projects: () => [broken], openChat: async () => true, log: () => { throw new Error("disk full"); },
+      setAnnouncements: () => true });
     expect(await b.handle("list_projects", {})).toEqual({ ok: false, error: "Something went wrong in the app while doing that." });
+  });
+});
+
+describe("god mode bridge: announcements (plan 6)", () => {
+  it("set_announcements turns them off and on", async () => {
+    const { b, setAnnouncements } = bridge([]);
+    expect(await b.handle("set_announcements", { on: false })).toEqual({ ok: true, result: { on: false } });
+    expect(await b.handle("set_announcements", { on: true })).toEqual({ ok: true, result: { on: true } });
+    expect(setAnnouncements.mock.calls).toEqual([[false], [true]]);
+  });
+
+  it("refuses a non-boolean", async () => {
+    const { b, setAnnouncements } = bridge([]);
+    expect(await b.handle("set_announcements", { on: "no" })).toEqual({ ok: false, error: "on must be true or false." });
+    expect(setAnnouncements).not.toHaveBeenCalled();
+  });
+
+  it("says god mode is not on", async () => {
+    const { b } = bridge([], undefined, vi.fn(() => false));
+    expect(await b.handle("set_announcements", { on: false })).toEqual({ ok: false, error: "God mode is not on." });
+  });
+});
+
+describe("god mode bridge: project names (plan 7)", () => {
+  const listed = (p: FakeProject) => p.requests.filter(r => r.path === "/v1/chat/threads").length;
+
+  it("a project's name works where its id is expected", async () => {
+    const a = project({ id: "a", name: "crucible", script: () => ({ status: 200, body: { threads: [] } }) });
+    const { b } = bridge([a, project({ id: "b", name: "docs" })]);
+    expect((await b.handle("list_chats", { project: "Crucible" })).ok).toBe(true);
+    expect(listed(a)).toBe(1);
+  });
+
+  it("a name two projects share is refused", async () => {
+    const { b } = bridge([project({ id: "a", name: "api" }), project({ id: "b", name: "api" })]);
+    expect(await b.handle("list_chats", { project: "api" }))
+      .toEqual({ ok: false, error: "I don't know that project. Open projects: api (a), api (b)." });
+  });
+
+  it("an unknown project lists the open ones", async () => {
+    const { b } = bridge([project({ id: "a", name: "crucible" }), project({ id: "b", name: "docs" })]);
+    expect(await b.handle("list_chats", { project: "nope" }))
+      .toEqual({ ok: false, error: "I don't know that project. Open projects: crucible (a), docs (b)." });
   });
 });

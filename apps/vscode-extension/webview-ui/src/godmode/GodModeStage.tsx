@@ -13,12 +13,14 @@ export interface StageProps {
   discussed: string | null; waveMode: WaveMode; history: HistoryLine[]; canLoadMore: boolean; notice: string;
   /** The projects were read and there are none (not merely unread yet). */
   empty: boolean;
+  /** The user asked god mode to be quiet: it no longer speaks up about other chats. */
+  announcementsOff: boolean;
   onLoadMore(): void; onType(text: string): Promise<void>; onOpenTile(id: string): void; onOpenProject(): void; onLeave(): void;
 }
 export const speakerName = (speaker: "you" | "crucible" | null): string => (speaker === "crucible" ? "Crucible" : "You");
 
 export function GodModeStage(props: StageProps) {
-  const { phase, speaker, line, previous, tiles, discussed, waveMode, history, canLoadMore, notice, empty, onLoadMore, onType,
+  const { phase, speaker, line, previous, tiles, discussed, waveMode, history, canLoadMore, notice, empty, announcementsOff, onLoadMore, onType,
     onOpenTile, onOpenProject, onLeave } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
   useWave(canvas, 5, waveMode);
@@ -70,7 +72,7 @@ export function GodModeStage(props: StageProps) {
   };
 
   return <div className="G-stage">
-    <div className="G-pill"><b>God mode</b><span className="G-phase" role="status">{phase}</span><kbd>Esc to leave</kbd></div>
+    <div className="G-pill"><b>God mode</b><span className="G-phase" role="status">{phase}</span>{announcementsOff && <span className="G-quiet">Updates off</span>}<kbd>Esc to leave</kbd></div>
     <canvas ref={canvas} className="G-wave" aria-hidden="true" />
     <div ref={region} className="G-say" data-testid="stage-transcript" onScroll={onScroll} tabIndex={history.length ? 0 : undefined}
       aria-label={history.length ? "Conversation with God mode" : undefined}>

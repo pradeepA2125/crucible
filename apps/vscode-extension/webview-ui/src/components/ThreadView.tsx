@@ -543,9 +543,11 @@ export function ThreadView({ state, onBack, dismissedErrorTaskId, onDismissError
       />}
 
       {historyCurrent && <ProjectTrustStrip />}
-      {historyCurrent && <TeamStrip />}
+      {/* Tagged here, not in TeamStrip: the workspace overview renders the strip too (below), and
+          only this copy sits above the composer for god mode's Bar to clear. */}
+      {historyCurrent && <div data-composer-stack="" className="flex-shrink-0"><TeamStrip /></div>}
 
-      <div data-testid="workbar-column" className="mx-auto min-w-0 w-full max-w-[760px] px-4 flex-shrink-0">
+      <div data-testid="workbar-column" data-composer-stack="" className="mx-auto min-w-0 w-full max-w-[760px] px-4 flex-shrink-0">
         <WorkBar
           workbar={state.workbar}
           liveStatus={state.liveStatus}

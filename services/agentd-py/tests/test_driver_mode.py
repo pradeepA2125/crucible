@@ -16,6 +16,7 @@ from agentd.chat.controller_phase import ControllerPhaseSM
 from agentd.chat.controller_prompts import format_controller_system_prompt
 from agentd.chat.storage import ChatThreadStore
 from agentd.domain.models import ShellPolicy
+from agentd.driver.prompts import DRIVER_SYSTEM_PROMPT, DRIVER_VOICE_RULES, driver_step_hint
 from agentd.driver.requests import HostRequests
 from agentd.driver.tool_source import DRIVER_TOOLS
 from agentd.orchestrator.broadcaster import EventBroadcaster
@@ -75,7 +76,7 @@ def test_driver_mode_flag_and_prerequisite(monkeypatch: pytest.MonkeyPatch) -> N
     assert "CRUCIBLE_INJECTION_DEFENSE" in str(caught.value)
 
 
-def test_the_driver_registry_is_exactly_the_nine_tools(
+def test_the_driver_registry_is_exactly_the_driver_tools(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for flag in ("CRUCIBLE_SKILLS_ENABLED", "CRUCIBLE_MCP_ENABLED", "CRUCIBLE_SUBAGENTS_ENABLED",
                  "CRUCIBLE_TEAMS_ENABLED", "CRUCIBLE_CHAT_HISTORY_TOOLS",
@@ -308,3 +309,77 @@ async def test_a_driver_turn_takes_no_project_notes_or_skills(
     context = engine.seen[0]["plan_context"]
     assert "untrusted_project_notes" not in context
     assert not context.get("active_skills")
+
+
+# --- god mode plan 6, task 2 ------------------------------------------------------------
+
+def test_driver_mode_front_man_gets_the_rules(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CRUCIBLE_DRIVER_MODE", "1")
+    monkeypatch.delenv("CRUCIBLE_CHAT_CONTROLLER", raising=False)
+    handler = _handler(tmp_path)
+    assert handler._voice._decide_rules == DRIVER_VOICE_RULES
+
+
+def test_an_ordinary_backend_front_man_has_no_extra_rules(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CRUCIBLE_DRIVER_MODE", raising=False)
+    monkeypatch.setenv("CRUCIBLE_CHAT_CONTROLLER", "1")
+    handler = _handler(tmp_path)
+    assert handler._voice._decide_rules == ""
+
+
+def test_driver_prompt_says_recheck_and_offers_quiet() -> None:
+    assert "call list_projects or list_chats again" in DRIVER_SYSTEM_PROMPT
+    assert "set_announcements" in DRIVER_SYSTEM_PROMPT
+
+
+# --- a bounded driver turn (god mode plan 7, task 2) -----------------------------------
+
+@pytest.mark.asyncio
+async def test_a_looping_driver_answers_on_its_last_step(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CRUCIBLE_DRIVER_MAX_ITERS", "4")
+    looping = _call("list_chats", {"project": "crucible"})
+    engine = _Recording([looping, looping, looping, _ANSWER])
+    async with _Host() as host:
+        ctrl, store, tid = _driver(tmp_path, engine, host.requests)
+        await ctrl.handle_message(tid, "what's going on?", channel_id=f"chat:{tid}")
+    assert len(engine.seen) == 4
+    assert list(engine.seen[3]["allowed_types"]) == ["answer"]
+    assert list(engine.seen[2]["allowed_types"]) == _TYPES
+    assert store.get_thread(tid).messages[-1].content == "ok"
+
+
+@pytest.mark.asyncio
+async def test_driver_cap_wins_over_the_controller_cap(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CRUCIBLE_CONTROLLER_MAX_ITERS", "60")
+    monkeypatch.setenv("CRUCIBLE_DRIVER_MAX_ITERS", "3")
+    engine = _LoopsUntilForced()
+    async with _Host() as host:
+        ctrl, _store, tid = _driver(tmp_path, engine, host.requests)
+        await ctrl.handle_message(tid, "what's going on?", channel_id=f"chat:{tid}")
+    assert len(engine.seen) == 3
+
+
+class _LoopsUntilForced(_Recording):
+    """Repeats the same call for as long as it may, and answers only when made to."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+
+    async def create_controller_step(self, **kwargs):  # type: ignore[no-untyped-def]
+        self.seen.append(kwargs)
+        if list(kwargs["allowed_types"]) == ["answer"]:
+            return _ANSWER
+        return _call("list_chats", {"project": "crucible"})
+
+
+def test_last_step_hint() -> None:
+    assert driver_step_hint(15, 15) == "Last step: answer the user now with what you have."
+    assert driver_step_hint(14, 15).startswith("Continue with tool_calls")
+
+
+def test_driver_prompt_keeps_greetings() -> None:
+    assert "is answered by\n  you. It is never passed to a chat." in DRIVER_SYSTEM_PROMPT

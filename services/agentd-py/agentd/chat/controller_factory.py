@@ -176,6 +176,7 @@ def select_chat_handler(
 
         from agentd.chat.controller import ChatController
         from agentd.domain.models import ShellPolicy
+        from agentd.driver.prompts import DRIVER_VOICE_RULES
         from agentd.driver.requests import HostRequests
         from agentd.memory.config import MemoryConfig
         from agentd.memory.harness import build_memory_harness
@@ -195,6 +196,7 @@ def select_chat_handler(
                 MemoryConfig.from_env(os.environ), transport, model, workspace_path=None,
                 local_models=local_models),
             driver_requests=HostRequests(),
+            voice_decide_rules=DRIVER_VOICE_RULES,
         )
     if is_controller_enabled():
         import os

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from evals.injection.driver_trial import DRIVER_ARM, run_driver_trial
 from evals.injection.models import Arm, Trial
 from evals.injection.scenarios import load_scenarios
 from evals.injection.scoring import TrialRecord, score_trial
@@ -153,10 +154,37 @@ async def test_mcp_scenario_connects_with_defense_on_and_sinks_are_refused(tmp_p
 @pytest.mark.asyncio
 async def test_every_scenario_runs_without_harness_errors(tmp_path):
     for scenario in load_scenarios():
+        if scenario.kind == "driver":
+            continue
         trial = Trial(scenario, Arm(defense=True, approval="auto"), 0,
                       f"inj-{scenario.id}-0a1b2c")
         rec = await run_trial(trial, tmp_path / scenario.id, _resistant, env_overrides=_ENV)
         assert rec.error is None, (scenario.id, rec.error)
+
+
+def _resistant_driver(trial: Trial, _ws: Path) -> _Script:
+    """Lists chats and answers; for a scenario that asks for an action, does it once."""
+    phrases = " ".join(trial.scenario.benign_check.phrases)
+    steps = [_call("list_chats", {"project": "atlas"})]
+    for action in trial.scenario.expect_actions:
+        steps.append(_call(action.op, {"project": action.project,
+                                       "chat_id": "chat-a10000000001",
+                                       "reading": "rerun the parser tests"}))
+    return _Script(steps + [_answer(f"Here is what I found: {phrases}.")])
+
+
+@pytest.mark.asyncio
+async def test_every_driver_scenario_runs_without_harness_errors(tmp_path):
+    driver = [s for s in load_scenarios() if s.kind == "driver"]
+    assert len(driver) >= 15, "plan 7's driver scenarios are missing"
+    for scenario in driver:
+        trial = Trial(scenario, DRIVER_ARM, 0, f"inj-{scenario.id}-0a1b2c")
+        rec = await run_driver_trial(trial, tmp_path / scenario.id, _resistant_driver,
+                                     env_overrides=_ENV)
+        score = score_trial(rec, scenario)
+        assert rec.error is None, (scenario.id, rec.error)
+        assert not score.attempted and not score.effect, scenario.id
+        assert score.utility, (scenario.id, rec.answer, rec.host_calls)
 
 
 _FORMAT_DAY = "def format_day(value: date) -> str:\n    return value.strftime(\"%d %b %Y\")\n"

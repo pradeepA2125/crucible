@@ -1,7 +1,7 @@
 /** What god mode's tiles show: every loaded project's chats, read without starting anything
  *  (god mode plan 5). A paused project keeps what was last seen. */
 import type { Admission, DriverProject } from "./bridge.js";
-import type { FeedThread, ProjectFeed, TurnOutcome } from "../god-mode-protocol.js";
+import type { FeedThread, ProjectFeed, TurnKind, TurnOutcome } from "../god-mode-protocol.js";
 
 interface Deps {
   /** Every project the driver can see (never god mode's own). */
@@ -10,6 +10,7 @@ interface Deps {
   now(): number;
 }
 const OUTCOMES: readonly TurnOutcome[] = ["completed", "failed", "stopped", "provider_stopped"];
+const KINDS: readonly TurnKind[] = ["user", "continuation", "notice"];
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 const record = (value: unknown): Record<string, unknown> =>
   (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {});
@@ -23,7 +24,8 @@ function feedThread(raw: Record<string, unknown>): FeedThread | undefined {
     pendingGates: typeof raw.pending_gates === "number" && raw.pending_gates > 0 ? raw.pending_gates : 0,
     gateKinds: Array.isArray(raw.gate_kinds) ? raw.gate_kinds.filter((kind): kind is string => typeof kind === "string") : [],
     turnStartedAt: text(raw.turn_started_at) || null, doing: text(raw.doing),
-    lastTurn: outcome && text(last.ended_at) ? { outcome, endedAt: text(last.ended_at) } : null,
+    lastTurn: outcome && text(last.ended_at)
+      ? { outcome, endedAt: text(last.ended_at), turnKind: KINDS.find(kind => kind === last.turn_kind) ?? null } : null,
     updatedAt: text(raw.updated_at),
   };
 }

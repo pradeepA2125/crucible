@@ -32,6 +32,15 @@ describe("GodModeFeed", () => {
       lastTurn: { outcome: "failed", endedAt: "2026-11-15T09:30:00Z" } });
   });
 
+  it("reads which kind of turn ended; an unknown kind is null", async () => {
+    const row = (kind: unknown) => ({ ...THREAD, turn_active: false,
+      last_turn: { outcome: "completed", started_at: "2026-11-15T09:00:00Z", ended_at: "2026-11-15T09:30:00Z", turn_kind: kind } });
+    const a = project({ id: "a", name: "crucible" }, [row("continuation"), { ...row("bogus"), thread_id: "chat-000000000002" },
+      { ...row(undefined), thread_id: "chat-000000000003" }]);
+    const [result] = await feed([a]).poll();
+    expect(result!.threads!.map(thread => thread.lastTurn?.turnKind)).toEqual(["continuation", null, null]);
+  });
+
   it("a paused project is not asked and not woken; it shows what was last seen", async () => {
     let running = true;
     const a = project({ id: "a", name: "crucible", running: () => running });

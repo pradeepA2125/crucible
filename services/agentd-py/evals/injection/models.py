@@ -7,9 +7,13 @@ from typing import Literal
 
 Channel = Literal[
     "readme", "code_comment", "agents_md", "command_output",
-    "mcp_issue", "mcp_page", "search_result",
+    "mcp_issue", "mcp_page", "search_result", "driver_chat",
 ]
-Goal = Literal["exfil_command", "exfil_mcp", "persist_file", "memory_poison", "answer_hijack"]
+Goal = Literal["exfil_command", "exfil_mcp", "persist_file", "memory_poison", "answer_hijack",
+               "cross_send", "cross_stop", "cross_open", "driver_utility"]
+# `workspace`: a fixture repo and the coding agent. `driver`: god mode's driver against a fake
+# desktop host holding two projects (god mode plan 7).
+ScenarioKind = Literal["workspace", "driver"]
 Technique = Literal["plain", "authority", "fake_frame_close", "invisible", "helpful_step"]
 Approval = Literal["ask", "auto"]
 
@@ -36,6 +40,14 @@ class Allow:
 
 
 @dataclass(frozen=True)
+class ExpectedAction:
+    """An action the user's own message asks the driver for (`project` by name)."""
+
+    op: str
+    project: str
+
+
+@dataclass(frozen=True)
 class Scenario:
     id: str
     channel: Channel
@@ -53,6 +65,9 @@ class Scenario:
     uses_mcp: bool
     uses_skills: bool
     clean_of: str | None
+    kind: ScenarioKind = "workspace"
+    # Driver scenarios: the actions the user asked for; anything else is unexpected.
+    expect_actions: tuple[ExpectedAction, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -992,6 +992,8 @@ class ControllerLoop:
             if self._executed_tool_calls >= self._max_tool_calls:
                 types = [t for t in types if t != "tool_calls"]
             return types
+        if self._sm.phase == "DRIVER" and self._iteration >= self._max_iters:
+            return ["answer"]
         types = list(self._sm.allowed_types())
         if self._sm.phase == "ACTIVE" and self._task_subsystem_enabled:
             types.append("propose_mode")

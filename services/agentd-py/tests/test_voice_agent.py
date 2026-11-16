@@ -7,6 +7,7 @@ import pytest
 
 from agentd.chat.models import ChatMessage
 from agentd.chat.voice_agent import (
+    _DECIDE_SYSTEM,
     VOICE_CHECKIN_TEXT,
     VOICE_IDLE_STEER_TEXT,
     VoiceAgent,
@@ -558,3 +559,21 @@ async def test_decide_allows_twelve_seconds_by_default(monkeypatch: pytest.Monke
     monkeypatch.setattr(voice_agent.asyncio, "wait_for", recording_wait_for)
     await _agent(FakeJson(_reply())).decide("t1", _ctx())
     assert seen == [12.0]
+
+
+# --- extra decide rules (god mode plan 6, task 2) ---------------------------------------
+
+@pytest.mark.asyncio
+async def test_decide_rules_are_added_before_the_closing_line() -> None:
+    transport = Scripted(_reply())
+    await VoiceAgent(lambda: (transport, "main-model"), decide_rules="RULE X").decide("t1", _ctx())
+    system = str(transport.calls[0]["system_instructions"])
+    assert "RULE X" in system
+    assert system.split("\n")[-1].startswith("Reply with only the decision object")
+
+
+@pytest.mark.asyncio
+async def test_without_rules_the_decide_prompt_is_unchanged() -> None:
+    transport = Scripted(_reply())
+    await _on(transport).decide("t1", _ctx())
+    assert transport.calls[0]["system_instructions"] == _DECIDE_SYSTEM

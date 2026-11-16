@@ -69,7 +69,7 @@ describe("the main window during god mode", () => {
     const main = document.querySelector(".desktop-main")!;
     main.getBoundingClientRect = () => ({ left: 260, top: 0, width: 1020, height: 800, right: 1280, bottom: 800, x: 260, y: 0, toJSON() {} });
     await act(async () => { window.dispatchEvent(new Event("resize")); await new Promise(resolve => requestAnimationFrame(() => resolve(undefined))); });
-    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeFrame", main: { x: 260, y: 0, width: 1020, height: 800 }, composerTop: null });
+    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeFrame", main: { x: 260, y: 0, width: 1020, height: 800 }, composerTop: null, floating: false });
   });
 
   it("follows the composer as its draft grows, without the window changing", async () => {

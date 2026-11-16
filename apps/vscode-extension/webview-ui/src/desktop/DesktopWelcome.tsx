@@ -5,7 +5,7 @@ import { Icon } from "../components/Icon";
 import { vscode } from "../vscodeApi";
 import { Projects } from "./Projects";
 import { useGodModeFrame } from "./useGodMode";
-const NO_COMPOSER=()=>null;
+const NO_COMPOSER=()=>[];
 /** The existing projectless document, composed from the same React/theme system. */
 export function DesktopWelcome(){
  const [notice,setNotice]=useState(""),[godMode,setGodMode]=useState(false),mainArea=useRef<HTMLElement>(null);

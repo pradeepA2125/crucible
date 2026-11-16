@@ -1,14 +1,9 @@
-import { pickTileThread, type ProjectFeed } from "../../../../desktop/src/god-mode-protocol";
+import { GATE_WORDS, pickTileThread, type ProjectFeed } from "../../../../desktop/src/god-mode-protocol";
 
 export type TileState = "done" | "working" | "needs" | "failed" | "idle" | "empty" | "paused" | "unknown";
 /** A click on a tile opens the chat its words are about; the app picks it with the same rule
  *  (`pickTileThread`), so the tile carries no chat id of its own. */
 export interface Tile { id: string; name: string; state: TileState; label: string; line: string }
-
-const GATE_WORDS: Record<string, string> = {
-  command: "a command card", edit: "an edit card", mcp_tool: "a tool card", clarify: "a question",
-  mode: "a plan choice", team_plan: "a team plan",
-};
 
 export function formatElapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));

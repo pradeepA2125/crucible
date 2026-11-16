@@ -10,7 +10,7 @@ const thread = (patch: Partial<FeedThread>): FeedThread => ({
 const feed = (patch: Partial<ProjectFeed>): ProjectFeed => ({
   id: "p1", name: "pradeep-site", paused: false, readOnly: "", threads: [], ...patch,
 });
-const ended = (outcome: NonNullable<FeedThread["lastTurn"]>["outcome"], endedAt: string) => ({ outcome, endedAt });
+const ended = (outcome: NonNullable<FeedThread["lastTurn"]>["outcome"], endedAt: string) => ({ outcome, endedAt, turnKind: "user" as const });
 
 describe("projectTile", () => {
   it("needs you wins over a running chat", () => {

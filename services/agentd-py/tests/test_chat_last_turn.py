@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agentd.chat.models import LastTurn
+from agentd.chat.models import LastTurn, NoticeRecord
 from agentd.chat.storage import ChatThreadStore
 from agentd.providers.plan_access import PlanUsageLimitReached
 from tests.test_auto_taint_controller import _controller, _Script
@@ -188,3 +188,57 @@ async def test_an_image_in_history_the_model_cannot_read_records_failed(
                                    step_review=None)
     assert outcome.kind == "answer"
     assert store.get_thread(tid).last_turn.outcome == "failed"
+
+
+# --- which kind of turn ended (god mode plan 6, task 1) ---------------------------------
+
+_CLARIFY = {"type": "clarify", "thought": "t", "question": "which module?",
+            "options": ["src/tax.py", "src/taxutil.py"]}
+
+
+@pytest.mark.asyncio
+async def test_last_turn_records_user_turn_kind(tmp_path: Path) -> None:
+    ctrl, store, tid, _ = _controller(tmp_path, _Script([_ANSWER]))
+    await _turn(ctrl, tid)
+    last = store.get_thread(tid).last_turn
+    assert last.outcome == "completed"
+    assert last.turn_kind == "user"
+
+
+@pytest.mark.asyncio
+async def test_last_turn_records_notice_turn_kind(tmp_path: Path) -> None:
+    ctrl, store, tid, _ = _controller(tmp_path, _Script([_ANSWER, _ANSWER]))
+    await _turn(ctrl, tid)
+    store.insert_notice(NoticeRecord(
+        notice_id="n1", thread_id=tid, source_kind="agent", source_id="a1",
+        kind="agent_finished",
+        payload={"label": "x", "name": "explore", "status": "completed", "report": "ok",
+                 "files_changed": []},
+        delivery="wake", created_at=datetime.now(UTC)))
+    await ctrl.handle_notices(tid)
+    last = store.get_thread(tid).last_turn
+    assert last.outcome == "completed"
+    assert last.turn_kind == "notice"
+
+
+@pytest.mark.asyncio
+async def test_last_turn_records_continuation_kind(tmp_path: Path) -> None:
+    ctrl, store, tid, _ = _controller(tmp_path, _Script([_CLARIFY, _ANSWER]))
+    await _turn(ctrl, tid)
+    await ctrl.resolve_clarify(tid, "src/tax.py", channel_id=f"chat:{tid}", goal="go")
+    last = store.get_thread(tid).last_turn
+    assert last.outcome == "completed"
+    assert last.turn_kind == "continuation"
+
+
+def test_old_last_turn_rows_read_without_kind(tmp_path: Path) -> None:
+    store = ChatThreadStore(tmp_path / "c.sqlite3")
+    t = store.create_thread("/ws", "A")
+    old = ('{"outcome": "completed", "started_at": "2026-11-15T09:00:00Z", '
+           '"ended_at": "2026-11-15T09:01:00Z"}')
+    store._conn.execute("UPDATE chat_threads SET last_turn_json = ? WHERE thread_id = ?",
+                        (old, t.thread_id))
+    store._conn.commit()
+    last = store.get_thread(t.thread_id).last_turn
+    assert last.outcome == "completed"
+    assert last.turn_kind is None

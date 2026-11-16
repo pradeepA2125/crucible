@@ -87,6 +87,16 @@ async def test_idle_chat_reports_its_last_outcome(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_thread_listing_carries_turn_kind(tmp_path: Path) -> None:
+    ctrl, store, tid, _ = _controller(tmp_path, _Script([]))
+    now = datetime.now(UTC)
+    store.set_last_turn(tid, LastTurn(outcome="completed", started_at=now, ended_at=now,
+                                      turn_kind="user"))
+    (summary,) = await _threads(_app(ctrl), str(tmp_path))
+    assert summary["last_turn"]["turn_kind"] == "user"
+
+
+@pytest.mark.asyncio
 async def test_running_chat_reports_when_it_started_and_what_it_is_doing(tmp_path: Path) -> None:
     never = asyncio.Event()
 

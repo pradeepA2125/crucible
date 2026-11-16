@@ -4,7 +4,7 @@ import { INITIAL_VOICE_STATE } from "../desktop/voice/voiceSession";
 import { GodModeBar } from "./GodModeBar";
 import { GodModeStage, speakerName, type HistoryLine } from "./GodModeStage";
 import { useGodModeClient, type Send } from "./godModeClient";
-import { stageLines, stagePhase } from "./stageText";
+import { overlayQuiet, stageLines, stagePhase } from "./stageText";
 import { discussedProject, projectTile } from "./tiles";
 import { useGodModeVoice } from "./useGodModeVoice";
 import type { WaveMode } from "./wave";
@@ -28,6 +28,9 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
   const live: WaveMode | null = session.capturing ? "you" : phase === "Speaking" ? "crucible" : phase === "Thinking" ? "thinking" : null;
   const [resting, setResting] = useState<"settle" | "idle">("idle");
   const [listened, setListened] = useState(false);
+  // The app waits for this before it speaks up about other chats (plan 6).
+  const quiet = overlayQuiet(session, client.typing) && !voice?.starting;
+  useEffect(() => { send({ type: "godMode/quiet", quiet }); }, [send, quiet]);
   useEffect(() => { if (voice?.active) setListened(true); }, [voice?.active]);
   useEffect(() => {
     if (live) { setResting("settle"); return; }
@@ -66,7 +69,7 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
           onExpand={() => send({ type: "godMode/expand" })} />
       : <GodModeStage phase={phase} speaker={shown.speaker} line={shown.line} previous={shown.previous} tiles={tiles}
           discussed={discussed} waveMode={waveMode} history={earlier} canLoadMore={client.canLoadMore} notice={notice}
-          empty={state.projects !== null && state.projects.length === 0}
+          empty={state.projects !== null && state.projects.length === 0} announcementsOff={state.announcements === false}
           onLoadMore={client.loadMore} onType={onType}
           onOpenTile={projectId => send({ type: "godMode/openTile", projectId })}
           onOpenProject={() => send({ type: "godMode/openProjectPicker" })}

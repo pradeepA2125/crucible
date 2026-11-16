@@ -33,7 +33,7 @@ import { ResizeHandle } from "./ResizeHandle";
 import { VoiceContext } from "../components/voice/VoiceContext";
 import { useVoiceSession } from "./voice/useVoiceSession";
 import { GodModeContext } from "../components/godmode/GodModeContext";
-import { useGodMode, useGodModeFrame } from "./useGodMode";
+import { composerStack, useGodMode, useGodModeFrame } from "./useGodMode";
 import { godModeBounds } from "../../../../desktop/src/god-mode-protocol";
 import "../godmode/godmode.css";
 import { LAYOUT_BOUNDS, DEFAULT_LAYOUT } from "../../../../desktop/src/layout";
@@ -52,7 +52,7 @@ export default function DesktopApp({ draftStore, layoutStore, fileStore, changes
   const sidebar = layout.sidebarVisible;
   const shell = useRef<HTMLDivElement>(null), mainArea = useRef<HTMLElement>(null);
   const godMode = useGodMode();
-  const godFrame = useGodModeFrame(mainArea, () => mainArea.current?.querySelector<HTMLElement>("[data-composer-root]") ?? null);
+  const godFrame = useGodModeFrame(mainArea, () => composerStack(mainArea.current));
   // The bar is drawn by god mode's own view; its shadow and the blur of what lies behind it
   // can only be drawn here, in the document that is behind it.
   const barBacking = godMode?.mode === "bar" && godFrame ? godModeBounds("bar", godFrame, { width: window.innerWidth, height: window.innerHeight }) : undefined;
@@ -222,7 +222,7 @@ export default function DesktopApp({ draftStore, layoutStore, fileStore, changes
     {sidebar && <ResizeHandle label="Resize conversations" value={sidebarWidth} min={LAYOUT_BOUNDS.sidebarMin} max={Math.max(LAYOUT_BOUNDS.sidebarMin, sidebarMax)} defaultValue={DEFAULT_LAYOUT.sidebarWidth}
       preview={value => shell.current?.style.setProperty("--desktop-sidebar-width", `${value}px`)} commit={value => updateLayout({ sidebarWidth: value })} />}
     <main ref={mainArea} className="desktop-main">
-      {barBacking && <div className="G-bar-backing" data-testid="god-mode-bar-backing" aria-hidden="true"
+      {barBacking && !godFrame?.floating && <div className="G-bar-backing" data-testid="god-mode-bar-backing" aria-hidden="true"
         style={{ left: barBacking.x, top: barBacking.y, width: barBacking.width, height: barBacking.height }} />}
       <header className="desktop-header">
         <button type="button" className="desktop-icon" aria-label={sidebar ? "Hide conversations" : "Show conversations"} aria-expanded={sidebar} onClick={() => updateLayout({ sidebarVisible: !sidebar })} title="Toggle conversations"><Icon name="menu" size={16} /></button>

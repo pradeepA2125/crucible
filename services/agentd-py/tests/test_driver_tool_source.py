@@ -44,6 +44,7 @@ _ANSWERS: dict[str, Callable[[dict], dict]] = {
     "send_to_chat": lambda a: {"delivered": "started"},
     "stop_chat": lambda a: {"stopped": True},
     "open_chat": lambda a: {"opened": True},
+    "set_announcements": lambda a: {"on": a["on"]},
 }
 
 
@@ -89,11 +90,11 @@ async def _run(src: DriverToolSource, tool: str, **args: object) -> ToolOutput:
 
 
 @pytest.mark.asyncio
-async def test_nine_untrusted_tools() -> None:
+async def test_ten_untrusted_tools() -> None:
     async with _Host() as host:
         src = _source(host)
         assert tuple(d.name for d in src.definitions()) == DRIVER_TOOLS
-        assert len(DRIVER_TOOLS) == 9
+        assert len(DRIVER_TOOLS) == 10
         assert all(d.output_trust == "untrusted" for d in src.definitions())
         assert src.owns("send_to_chat")
         assert not src.owns("read_file")
@@ -369,3 +370,42 @@ async def test_long_host_text_cannot_blow_the_budget_or_stall_paging() -> None:
         page = (await _run(src, "read_chat", project="p1", chat_id="c")).output
         assert page.splitlines()[1].startswith("#7 user ")  # the row is shown, clipped
         assert page.splitlines()[-1] == "Older messages: call read_chat with before=1."
+
+
+# --- announcements on and off (god mode plan 6, task 2) ---------------------------------
+
+@pytest.mark.asyncio
+async def test_set_announcements_refused_outside_users_turn() -> None:
+    async with _Host() as host:
+        out = await _run(_source(host, kind="notice"), "set_announcements", on=False)
+        assert out.is_error
+        assert "only the user can" in out.output
+        assert host.asked == []
+
+
+@pytest.mark.asyncio
+async def test_set_announcements_asks_the_app() -> None:
+    async with _Host() as host:
+        src = _source(host)
+        assert (await _run(src, "set_announcements", on=False)).output == "Updates are off."
+        assert (await _run(src, "set_announcements", on=True)).output == "Updates are on."
+        assert host.asked == [("set_announcements", {"on": False}),
+                              ("set_announcements", {"on": True})]
+
+
+@pytest.mark.asyncio
+async def test_set_announcements_needs_a_boolean() -> None:
+    async with _Host() as host:
+        out = await _run(_source(host), "set_announcements", on="no")
+        assert out.is_error
+        assert host.asked == []
+
+
+def test_project_is_described_as_name_or_id() -> None:
+    src = DriverToolSource(HostRequests(), utterance=lambda: "", turn_kind=lambda: "user",
+                           history_read_content=lambda: False)
+    described = [d for d in src.definitions() if "project" in d.parameters["properties"]]
+    assert described
+    for definition in described:
+        assert definition.parameters["properties"]["project"].get("description") == (
+            "The project's name or id, as list_projects or list_chats shows it.")

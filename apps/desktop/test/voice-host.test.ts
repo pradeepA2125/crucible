@@ -547,3 +547,79 @@ describe("desktop voice front-man", () => {
     expect(mocks.speak).not.toHaveBeenCalled();
   });
 });
+
+describe("announcements (god mode plan 6)", () => {
+  const announced = (events: Record<string, unknown>[]) => events.filter(event => String(event.utteranceId ?? "").startsWith("announce-"));
+
+  it("announce speaks as its own reply", async () => {
+    mocks.speak.mockImplementation(async (_text, audio) => { audio(new ArrayBuffer(4), 24000); });
+    const { host, events } = await fixture(idle);
+    expect(host.replying()).toBe(false);
+    expect(host.announce('crucible finished "Hero scene rewrite".')).toBe(true);
+    await vi.waitFor(() => expect(announced(events).some(event => event.type === "audio")).toBe(true));
+    const mine = announced(events);
+    expect(mine.map(event => event.type)).toEqual(["narrating", "reply", "speaking", "audio"]);
+    expect(new Set(mine.map(event => event.utteranceId)).size).toBe(1);
+    expect(mine[1]).toMatchObject({ text: 'crucible finished "Hero scene rewrite".', final: true });
+    expect(mocks.speak).toHaveBeenCalledWith('crucible finished "Hero scene rewrite".', expect.any(Function), expect.any(AbortSignal));
+  });
+
+  it("announce waits for a reply in progress", async () => {
+    mocks.speak.mockResolvedValue(undefined);
+    const { host, sessionId, decide, commit, events } = await fixture(idle);
+    decide.mockResolvedValueOnce({ decisionId: "d1", turn: "complete", action: "start_task", say: "On it.", request: "Fix it", turnId: null });
+    commit.mockResolvedValueOnce({ action: "start_task", message: "fix it", voiceRequest: "Fix it" });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
+    await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "fix it", silenceMs: 700, finalCall: false });
+    await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" });
+    await flush();
+    expect(host.replying()).toBe(true);
+    expect(host.announce("crucible finished.")).toBe(false);
+    expect(announced(events)).toEqual([]);
+  });
+
+  it("a new utterance cancels an announcement", async () => {
+    const signals: AbortSignal[] = [];
+    mocks.speak.mockImplementation((_text, _audio, signal) => {
+      signals.push(signal);
+      return new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    });
+    const { host, sessionId, events } = await fixture(idle);
+    expect(host.announce("crucible finished.")).toBe(true);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
+    await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "what was that", silenceMs: 700, finalCall: false });
+    await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" });
+    expect(signals[0]!.aborted).toBe(true);
+    expect(announced(events).filter(event => event.type === "audio")).toEqual([]);
+  });
+
+  it("a typed request's answer is in progress until it is narrated, so no announcement cuts it off", async () => {
+    mocks.speak.mockResolvedValue(undefined);
+    const { host, sessionId, sendIdle } = await fixture(idle);
+    await host.request({ type: "snapshot", sessionId, utteranceId: "t1" });
+    await host.request({ type: "submit", sessionId, utteranceId: "t1", text: "what's running?", intent: "auto" });
+    const hooks = sendIdle.mock.calls[0]?.[2];
+    expect(hooks).toBeDefined();
+    expect(host.replying()).toBe(true);
+    expect(host.announce("crucible finished.")).toBe(false);
+    hooks!.chunk("Nothing is running.");
+    hooks!.finish();
+    await vi.waitFor(() => expect(host.replying()).toBe(false));
+  });
+
+  it("a text-only session shows the announcement and speaks nothing", async () => {
+    const { host, events } = await fixture(idle, { tts: "none" });
+    expect(host.announce("crucible finished.")).toBe(true);
+    await flush();
+    expect(announced(events).map(event => event.type)).toEqual(["narrating", "reply"]);
+    expect(mocks.speak).not.toHaveBeenCalled();
+  });
+
+  it("with no session there is nothing to say it with", async () => {
+    const path = await helpers(["crucible-whisper"]);
+    const host = statusHost(path, "darwin", "arm64");
+    expect(host.announce("crucible finished.")).toBe(false);
+    expect(host.replying()).toBe(false);
+  });
+});

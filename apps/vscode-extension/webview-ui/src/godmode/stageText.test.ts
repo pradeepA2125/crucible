@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { INITIAL_VOICE_STATE } from "../desktop/voice/voiceSession";
-import { splitSentences, stageLines, stagePhase } from "./stageText";
+import { overlayQuiet, splitSentences, stageLines, stagePhase } from "./stageText";
 
 describe("stagePhase", () => {
   it("listens when idle or capturing", () => {
@@ -40,5 +40,23 @@ describe("stageLines", () => {
   });
   it("is empty before anything is said", () => {
     expect(stageLines([], "")).toEqual({ speaker: null, line: "", previous: "" });
+  });
+});
+
+describe("overlayQuiet (god mode plan 6)", () => {
+  it("is quiet when nothing is heard, decided or typed", () => {
+    expect(overlayQuiet(INITIAL_VOICE_STATE, false)).toBe(true);
+  });
+  it("is not quiet while the user speaks or their words are being answered", () => {
+    expect(overlayQuiet({ ...INITIAL_VOICE_STATE, capturing: true }, false)).toBe(false);
+    expect(overlayQuiet({ ...INITIAL_VOICE_STATE, partial: "and then" }, false)).toBe(false);
+    expect(overlayQuiet({ ...INITIAL_VOICE_STATE, deciding: true }, false)).toBe(false);
+    expect(overlayQuiet({ ...INITIAL_VOICE_STATE, pending: 1 }, false)).toBe(false);
+  });
+  it("is not quiet while Crucible's reply is still playing (synthesis ends before playback)", () => {
+    expect(overlayQuiet({ ...INITIAL_VOICE_STATE, speaking: true }, false)).toBe(false);
+  });
+  it("is not quiet while a typed request waits", () => {
+    expect(overlayQuiet(INITIAL_VOICE_STATE, true)).toBe(false);
   });
 });

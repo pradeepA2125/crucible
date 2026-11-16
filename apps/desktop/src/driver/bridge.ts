@@ -43,6 +43,8 @@ export interface BridgePorts {
   projects(): DriverProject[];
   openChat(projectId: string, chatId: string): Promise<boolean>;
   log(text: string): void;
+  /** God mode's own updates on or off ("be quiet"). False when god mode is not on. */
+  setAnnouncements(on: boolean): boolean;
 }
 export interface Admission { read: boolean; drive: boolean; reason: string }
 
@@ -108,6 +110,11 @@ export class DriverBridge {
       send_to_chat: args => this.sendToChat(args),
       stop_chat: args => this.stopChat(args),
       open_chat: args => this.openChat(args),
+      set_announcements: async args => {
+        if (typeof args.on !== "boolean") throw new Refusal("on must be true or false.");
+        if (!this.ports.setAnnouncements(args.on)) throw new Refusal("God mode is not on.");
+        return { on: args.on };
+      },
     };
   }
 
@@ -141,10 +148,16 @@ export class DriverBridge {
     return { read: true, drive: true, reason: "" };
   }
 
+  /** A project by id or, since chat listings show the driver names, by one exact
+   *  (case-insensitive) name. Anything else is refused with the open projects listed. */
   protected project(args: Args): DriverProject {
-    const found = typeof args.project === "string" ? this.ports.projects().find(p => p.id === args.project) : undefined;
-    if (!found) throw new Refusal("I don't know that project.");
-    return found;
+    const projects = this.ports.projects(), wanted = typeof args.project === "string" ? args.project : "";
+    const byId = projects.find(p => p.id === wanted);
+    if (byId) return byId;
+    const byName = projects.filter(p => p.name.toLowerCase() === wanted.toLowerCase());
+    if (wanted && byName.length === 1) return byName[0]!;
+    const open = projects.map(p => `${p.name} (${p.id})`).join(", ");
+    throw new Refusal(`I don't know that project.${open ? ` Open projects: ${open}.` : ""}`);
   }
 
   protected chatId(args: Args): string {

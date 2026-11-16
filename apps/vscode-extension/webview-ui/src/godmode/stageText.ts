@@ -8,6 +8,13 @@ export function stagePhase(state: VoiceSessionState, replying: boolean): StagePh
   return state.deciding || state.pending > 0 || replying ? "Thinking" : "Listening";
 }
 
+/** Quiet enough for god mode to speak up (plan 6): the user is not speaking, their words are
+ *  not being decided or answered, no typed request is waiting, and nothing is still playing
+ *  (the host finishes synthesising before the renderer finishes playing). */
+export function overlayQuiet(state: VoiceSessionState, typing: boolean): boolean {
+  return !state.capturing && !state.partial.trim() && !state.deciding && state.pending === 0 && !state.speaking && !typing;
+}
+
 /** Sentences in order; text after the last stop is kept as its own piece. */
 export function splitSentences(text: string): string[] {
   return (text.match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)/g) ?? []).map(piece => piece.trim()).filter(Boolean);

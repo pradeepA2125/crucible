@@ -78,6 +78,11 @@ type Session = {
   /** The voice-started task still running: its answer streams in and is narrated at the end,
    *  whatever is said in between (a status question used to cancel its narration). */
   task: Reply | undefined;
+  /** Speech being synthesised, and narration calls waiting on the model: while either is above
+   *  zero, something is being said or about to be (god mode's announcements wait). Synthesis
+   *  ends before the renderer finishes playing; the overlay's own `speaking` covers playback. */
+  speaking: number;
+  narrating: number;
 };
 
 type VoiceTts = "system" | "pocket" | "none";
@@ -231,6 +236,27 @@ export class VoiceHost {
     await Promise.all([this.end(), this.assets.cancelAndWait()]);
   }
 
+  /** Whether the session is saying something or about to: a voice-started or typed task still
+   *  owed its narration, a narration call waiting on the model, or speech being synthesised. */
+  replying(): boolean {
+    const session = this.session;
+    return !!session && (!!session.task || session.narrating > 0 || session.speaking > 0);
+  }
+
+  /** God mode's announcement (plan 6), said as a reply of its own: shown as Crucible's line,
+   *  spoken when the session has a voice, and stopped by the user's next words like any reply.
+   *  False when there is no session or something is already being said. */
+  announce(text: string): boolean {
+    const session = this.session;
+    if (!session || this.replying()) return false;
+    const reply = this.newReply(session, `announce-${randomUUID()}`, "", "");
+    // The renderer plays only the reply it was told to: this tells it.
+    this.options.publish({ type: "narrating", sessionId: session.id, utteranceId: reply.utteranceId });
+    this.append(session, reply, text, true);
+    this.speak(session, reply, text);
+    return true;
+  }
+
   private helper(name: string): string {
     return helperPath(this.options.helpers, name, this.options.platform);
   }
@@ -281,7 +307,7 @@ export class VoiceHost {
       const detector = await this.startDetector(abort.signal);
       const sessionId = randomUUID();
       this.session = { id: sessionId, thread, signal: abort, model, tts, voiceModel, recognizer, synthesizer, detector,
-        utterances: new Map(), receipts: 0, reply: undefined, task: undefined };
+        utterances: new Map(), receipts: 0, reply: undefined, task: undefined, speaking: 0, narrating: 0 };
       return { sessionId, vad: detector !== undefined };
     } catch (error) {
       await Promise.all([recognizer?.close(), synthesizer?.close()]);
@@ -368,6 +394,10 @@ export class VoiceHost {
       const current = await session.thread.snapshot(AbortSignal.any([session.signal.signal, AbortSignal.timeout(4000)]));
       this.requireSession(session.id);
       if (current.active || !snapshot.processId || snapshot.processId !== current.processId) throw new Error(changedTurn);
+      // A typed request's answer is owed its narration, like a spoken start_task: as the
+      // session's task it is not cancelled by later replies, and replying() sees it.
+      if (session.task && session.task !== reply) session.task.cancel.abort();
+      session.task = reply;
       this.startIdle(session, reply, text, undefined);
       return {};
     }
@@ -508,13 +538,15 @@ export class VoiceHost {
       session.reply = reply;
     }
     this.options.publish({ type: "narrating", sessionId: session.id, utteranceId: reply.utteranceId });
+    session.narrating++;
     void session.thread.narrate(reply.heard, answer, reply.processId,
       AbortSignal.any([reply.cancel.signal, AbortSignal.timeout(20_000)]), session.voiceModel)
       .catch(error => {
         this.trace("host", "narrate", { fallback: true, reason: error instanceof Error ? error.message : null });
         return `${firstSentences(speakable(answer), 2)} The rest is on screen.`;
       })
-      .then(say => { if (this.currentReply(session, reply)) this.speak(session, reply, say); });
+      .then(say => { if (this.currentReply(session, reply)) this.speak(session, reply, say); })
+      .finally(() => { session.narrating--; });
   }
 
   /** `shownAs` is the utterance the panel shows it under: a voice correction is keyed by its
@@ -584,6 +616,7 @@ export class VoiceHost {
     if (!text) return;
     reply.spoken += text.length;
     const speech = reply.speech.signal;
+    session.speaking++;
     reply.output = reply.output.then(async () => {
       if (!this.currentReply(session, reply) || speech.aborted) return;
       // The app compares what the microphone hears against this, so its own voice coming
@@ -603,7 +636,7 @@ export class VoiceHost {
       if (this.currentReply(session, reply) && !speech.aborted) {
         this.error(session, "The reply is available in text. The local voice could not read it.");
       }
-    });
+    }).finally(() => { session.speaking--; });
   }
 
   private trace(source: DiagnosticSource, event: string, data: Record<string, DiagnosticValue>): void {

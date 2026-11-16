@@ -12,7 +12,7 @@ const TILES: Tile[] = [
 function props(overrides: Partial<StageProps> = {}): StageProps {
   return {
     phase: "Listening", speaker: "you", line: "What's going on across my projects?", previous: "", tiles: TILES,
-    discussed: null, waveMode: "idle", history: [], canLoadMore: false, notice: "", empty: false,
+    discussed: null, waveMode: "idle", history: [], canLoadMore: false, notice: "", empty: false, announcementsOff: false,
     onLoadMore: vi.fn(), onType: vi.fn(async () => {}), onOpenTile: vi.fn(), onOpenProject: vi.fn(), onLeave: vi.fn(),
     ...overrides,
   };

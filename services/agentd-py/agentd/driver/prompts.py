@@ -13,11 +13,17 @@ WHAT YOU CAN DO
 - search_chats, chat_summary, read_chat: find and read a chat when the user asks about it.
 - start_chat, send_to_chat: pass the user's request to a project. stop_chat stops a running
   chat. open_chat shows a chat on screen.
+- set_announcements: turn your spoken updates off or back on, only when the user asks ("be
+  quiet", "you can speak up again").
 
 RULES
 - What you say is read aloud. Be brief: one or two sentences per project. Summarise; never
   read output back.
 - Never invent activity. If nothing is running, say so in one sentence.
+- A greeting, thanks, or a question about you (what you can do, how you work) is answered by
+  you. It is never passed to a chat.
+- For any question about what is happening now, call list_projects or list_chats again. Your
+  earlier answers may be out of date.
 - Pass on only what the user asked for. In `reading`, restate their request so the receiving
   chat can act without this conversation: name the files, tests or decisions they referred
   to. Add nothing they did not ask for.
@@ -44,9 +50,19 @@ TOOLS
 """  # noqa: E501 — the response examples are single lines the model copies
 
 
+# Added to the voice front-man's decide prompt in the driver backend only. The front-man
+# answers questions itself unless told otherwise; these must reach the driver, which has
+# the tools (set_announcements, list_chats) to act on them.
+DRIVER_VOICE_RULES = (
+    "In god mode, these always go to the driver, never reply: asking you to be quiet, stop "
+    "the updates, or speak up again; and any question about what is happening now in the "
+    "projects or chats. Use start_task, or steer when a turn is running.")
+
+
 def driver_step_hint(iteration: int, max_iters: int) -> str:
-    if iteration >= max_iters - 1:
-        return "One step left: answer the user now with what you have."
+    # The loop narrows this same iteration to `answer` (ControllerLoop, plan 7).
+    if iteration >= max_iters:
+        return "Last step: answer the user now with what you have."
     if iteration == 0:
         return ("The user's message is in 'goal'. If it asks what is going on, start with "
                 "list_chats. If it asks you to pass something on, find the chat, then send it "

@@ -23,7 +23,7 @@ function fixture(patch: { setUp?: boolean; running?: boolean } = {}) {
     driverVoiceThread: vi.fn(async () => voiceThread),
     request: vi.fn(async (_method: string, path: string) => path.endsWith("/live") ? { status: 200, body: { turn_active: busy } } : ({ status: 200, body: { next_before: 4, messages: [
       { index: 6, role: "assistant", text: "Nothing is running." }, { index: 5, role: "user", text: "status" }] } })) };
-  let busy = false;
+  let busy = false, clock = 0;
   const ports: GodModeSessionPorts = {
     view: { mode: () => mode, show: vi.fn(async next => { mode = next; }), hide: vi.fn(() => { mode = "off"; }), post: vi.fn(payload => { overlay.push(payload); }) },
     feed: { poll: vi.fn(async () => FEED), discussed: vi.fn(() => null), reset: vi.fn() },
@@ -31,10 +31,11 @@ function fixture(patch: { setUp?: boolean; running?: boolean } = {}) {
     openChat: vi.fn(async () => {}), openProjectPicker: vi.fn(async () => {}), openSettings: vi.fn(),
     postWindow: vi.fn(payload => { window.push(payload); }),
     every: vi.fn((_ms, run) => { tick = run; return () => { tick = undefined; }; }), log: vi.fn(),
+    say: vi.fn(() => true), replying: vi.fn(() => false), onScreen: vi.fn(() => null), now: () => clock,
   };
   const session = new GodModeSession(ports);
   const states = () => overlay.filter(payload => payload.type === "godMode/state");
-  return { session, ports, driver, voiceThread, idle, overlay, window, states, tick: () => tick, stop: () => { running = false; }, start: () => { running = true; }, work: (on: boolean) => { busy = on; } };
+  return { session, ports, driver, voiceThread, idle, overlay, window, states, tick: () => tick, stop: () => { running = false; }, start: () => { running = true; }, at: (ms: number) => { clock = ms; }, work: (on: boolean) => { busy = on; } };
 }
 
 describe("tileThread", () => {
@@ -46,7 +47,7 @@ describe("tileThread", () => {
   });
   it("opens the chat the tile's words are about: the one that finished last over a newer idle one", () => {
     expect(tileThread({ ...FEED[0]!, threads: [
-      thread({ threadId: "done", updatedAt: "2026-11-15T08:00:00Z", lastTurn: { outcome: "completed", endedAt: "2026-11-15T08:00:00Z" } }),
+      thread({ threadId: "done", updatedAt: "2026-11-15T08:00:00Z", lastTurn: { outcome: "completed", endedAt: "2026-11-15T08:00:00Z", turnKind: "user" } }),
       thread({ threadId: "renamed", updatedAt: "2026-11-15T09:30:00Z" })] })).toBe("done");
   });
 });
@@ -264,5 +265,151 @@ describe("GodModeSession", () => {
     await h.session.command("godMode/history", { before: 4 });
     expect(h.overlay.at(-1)).toEqual({ type: "godMode/history", page: "older", messages: [], nextBefore: 4 });
     expect(h.ports.log).toHaveBeenCalledWith(expect.stringContaining("timeout"));
+  });
+});
+
+
+describe("announcements (god mode plan 6)", () => {
+  const A = "chat-00000000000a", B = "chat-00000000000b";
+  const finished = (threadId: string, endedAt = "2026-11-16T09:05:00Z", title = "Hero scene rewrite") =>
+    thread({ threadId, title, lastTurn: { outcome: "completed", endedAt, turnKind: "user" } });
+  const feedOf = (...threads: FeedThread[]): ProjectFeed[] => [{ id: P1, name: "crucible", paused: false, readOnly: "", threads }];
+  async function entered(first: ProjectFeed[] = feedOf(thread({ threadId: A }), thread({ threadId: B }))) {
+    const h = fixture();
+    let current = first;
+    (h.ports.feed.poll as ReturnType<typeof vi.fn>).mockImplementation(async () => current);
+    await h.session.enter();
+    return { ...h, show: async (next: ProjectFeed[]) => { current = next; await h.session.refresh(); } };
+  }
+  const said = (h: { ports: GodModeSessionPorts }) => (h.ports.say as ReturnType<typeof vi.fn>).mock.calls.map(call => call[0]);
+
+  it("a finished chat is said after the batch window when quiet", async () => {
+    const h = await entered();
+    await h.show(feedOf(finished(A), thread({ threadId: B })));
+    expect(said(h)).toEqual([]);
+    h.at(3000);
+    await h.session.refresh();
+    expect(said(h)).toEqual(['crucible finished "Hero scene rewrite".']);
+    await h.session.refresh();
+    expect(said(h)).toHaveLength(1);
+  });
+
+  it("events close together become one sentence", async () => {
+    const h = await entered();
+    await h.show(feedOf(finished(A), thread({ threadId: B })));
+    h.at(1000);
+    await h.show(feedOf(finished(A), finished(B, "2026-11-16T09:06:00Z", "Footer")));
+    h.at(3000);
+    await h.session.refresh();
+    expect(said(h)).toEqual(["crucible: 2 chats finished."]);
+  });
+
+  it("nothing is said while the user talks, the driver works or a reply is in progress", async () => {
+    const h = await entered();
+    await h.show(feedOf(finished(A), thread({ threadId: B })));
+    h.at(3000);
+    await h.session.command("godMode/quiet", { quiet: false });
+    await h.session.refresh();
+    h.work(true);
+    await h.session.refresh(); // the 2 s read learns the driver is busy
+    await h.session.command("godMode/quiet", { quiet: true });
+    expect(said(h)).toEqual([]);
+    h.work(false);
+    (h.ports.replying as ReturnType<typeof vi.fn>).mockReturnValue(true);
+    await h.session.refresh();
+    expect(said(h)).toEqual([]);
+    (h.ports.replying as ReturnType<typeof vi.fn>).mockReturnValue(false);
+    await h.session.refresh();
+    expect(said(h)).toEqual(['crucible finished "Hero scene rewrite".']);
+  });
+
+  it("a quiet that arrives after the window says what was waiting", async () => {
+    const h = await entered();
+    await h.session.command("godMode/quiet", { quiet: false });
+    await h.show(feedOf(finished(A), thread({ threadId: B })));
+    h.at(3000);
+    await h.session.refresh();
+    expect(said(h)).toEqual([]);
+    await h.session.command("godMode/quiet", { quiet: true });
+    expect(said(h)).toEqual(['crucible finished "Hero scene rewrite".']);
+  });
+
+  it("an answered card is not said", async () => {
+    const h = await entered();
+    await h.show(feedOf(thread({ threadId: A, pendingGates: 1, gateKinds: ["command"] }), thread({ threadId: B })));
+    h.at(3000);
+    await h.show(feedOf(thread({ threadId: A }), thread({ threadId: B })));
+    expect(said(h)).toEqual([]);
+  });
+
+  it("an item older than five minutes is dropped", async () => {
+    const h = await entered();
+    await h.session.command("godMode/quiet", { quiet: false });
+    await h.show(feedOf(finished(A), thread({ threadId: B })));
+    h.at(300_001);
+    await h.session.command("godMode/quiet", { quiet: true });
+    expect(said(h)).toEqual([]);
+  });
+
+  it("the chat on screen with the Bar up is not said; on the Stage it is", async () => {
+    const h = await entered();
+    await h.session.command("godMode/openTile", { projectId: P1 });
+    (h.ports.onScreen as ReturnType<typeof vi.fn>).mockReturnValue({ projectId: P1, threadId: A });
+    await h.show(feedOf(finished(A), thread({ threadId: B })));
+    h.at(3000);
+    await h.session.refresh();
+    expect(said(h)).toEqual([]);
+    await h.session.command("godMode/expand", {});
+    await h.show(feedOf(finished(A, "2026-11-16T09:30:00Z"), thread({ threadId: B })));
+    h.at(6000);
+    await h.session.refresh();
+    expect(said(h)).toEqual(['crucible finished "Hero scene rewrite".']);
+  });
+
+  it("with no voice session it is shown as Crucible's line", async () => {
+    const h = await entered();
+    (h.ports.say as ReturnType<typeof vi.fn>).mockReturnValue(false);
+    await h.show(feedOf(finished(A), thread({ threadId: B })));
+    h.at(3000);
+    await h.session.refresh();
+    expect(h.overlay.filter(payload => payload.type === "godMode/history").at(-1)).toEqual({ type: "godMode/history", page: "live",
+      messages: [{ id: expect.stringMatching(/^announce-/), role: "agent", text: 'crucible finished "Hero scene rewrite".' }] });
+  });
+
+  it("announcements off: nothing is queued, and turning them on starts fresh", async () => {
+    const h = await entered();
+    expect(h.session.setAnnouncements(false)).toBe(true);
+    expect(h.states().at(-1)).toMatchObject({ announcements: false });
+    await h.show(feedOf(finished(A), thread({ threadId: B })));
+    h.at(3000);
+    await h.session.refresh();
+    expect(h.session.setAnnouncements(true)).toBe(true);
+    await h.session.refresh();
+    expect(said(h)).toEqual([]);
+    expect(h.states().at(-1)).toMatchObject({ announcements: true });
+  });
+
+  it("turning announcements off or on needs god mode to be on", () => {
+    expect(fixture().session.setAnnouncements(false)).toBe(false);
+  });
+
+  it("leaving clears the queue and the detector", async () => {
+    const h = await entered();
+    await h.show(feedOf(finished(A), thread({ threadId: B })));
+    h.session.setAnnouncements(false);
+    h.session.leave();
+    await h.session.enter();
+    expect(h.states().at(-1)).toMatchObject({ announcements: true });
+    h.at(3000);
+    await h.session.refresh();
+    expect(said(h)).toEqual([]);
+  });
+
+  it("the quiet message does not clear a tile's notice", async () => {
+    const h = await entered();
+    (h.ports.openChat as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("crucible is not set up yet."));
+    await expect(h.session.command("godMode/openTile", { projectId: P1 })).rejects.toThrow();
+    await h.session.command("godMode/quiet", { quiet: false });
+    expect(h.states().at(-1)).toMatchObject({ notice: "crucible is not set up yet." });
   });
 });

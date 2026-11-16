@@ -5,6 +5,8 @@ import { randomUUID } from "node:crypto";
 import type { VoiceThread } from "./voice/host.js";
 import type { BackendReply, RequestOptions } from "./driver/bridge.js";
 import { pickTileThread, type GodModeHistoryMessage, type ProjectFeed } from "./god-mode-protocol.js";
+import { ANNOUNCE_BATCH_MS, ANNOUNCE_MAX_AGE_MS, AnnouncementDetector, announcementText, stillTrue,
+  type AnnouncementEvent } from "./driver/announcements.js";
 
 export interface DriverHostPort {
   backendRunning(): boolean;
@@ -34,6 +36,14 @@ export interface GodModeSessionPorts {
   postWindow(payload: Record<string, unknown>): void;
   every(ms: number, run: () => void): () => void;
   log(text: string): void;
+  /** Say an announcement through god mode's voice session. False when there is none or it is
+   *  already saying something; the session then shows the line itself. */
+  say(text: string): boolean;
+  /** God mode's voice session is saying something or about to. */
+  replying(): boolean;
+  /** The project and chat the main window shows (only consulted while the Bar is up). */
+  onScreen(): { projectId: string; threadId: string | null } | null;
+  now(): number;
 }
 
 const STARTING = "God mode is starting.";
@@ -62,6 +72,14 @@ export class GodModeSession {
   private historyWanted = false;
   private stuck = "";
   private epoch = 0;
+  // Announcements (plan 6): events wait here by chat until it is quiet.
+  private readonly detector = new AnnouncementDetector();
+  private readonly queued = new Map<string, AnnouncementEvent>();
+  private firstQueuedAt: number | undefined;
+  private announcing = true;
+  /** The overlay's report: the user is not speaking and no typed request waits. */
+  private overlayQuiet = true;
+  private announced = 0;
   constructor(private readonly ports: GodModeSessionPorts) {}
 
   mode(): "off" | "stage" | "bar" { return this.ports.view.mode(); }
@@ -93,6 +111,7 @@ export class GodModeSession {
     this.ports.endViewVoice("God mode started.");
     this.ports.keep(true);
     this.stuck = ""; this.notice = ""; this.projects = null; this.driverThreadId = null; this.busy = false; this.ran = false;
+    this.forgetAnnouncements();
     try { await this.ports.view.show("stage"); }
     catch (error) {
       // The overlay never loaded: god mode is not on, so nothing may stay kept for it.
@@ -125,7 +144,48 @@ export class GodModeSession {
     this.ports.view.hide();
     this.ports.feed.reset();
     this.projects = null; this.stuck = ""; this.notice = ""; this.historyWanted = false;
+    this.forgetAnnouncements();
     this.window();
+  }
+
+  private forgetAnnouncements(): void {
+    this.detector.reset(); this.queued.clear(); this.firstQueuedAt = undefined;
+    this.announcing = true; this.overlayQuiet = true;
+  }
+
+  /** "Be quiet" and "speak up again" (the driver's set_announcements). False when god mode is off. */
+  setAnnouncements(on: boolean): boolean {
+    if (this.mode() === "off") return false;
+    this.announcing = on;
+    if (!on) { this.queued.clear(); this.firstQueuedAt = undefined; }
+    this.publish();
+    return true;
+  }
+
+  private queue(events: AnnouncementEvent[]): void {
+    if (!this.announcing) return;
+    for (const event of events) {
+      // A newer outcome for a chat replaces the older; a card and an outcome are two parts.
+      this.queued.set(`${event.threadId}|${event.kind === "card" ? "card" : "outcome"}`, event);
+      this.firstQueuedAt ??= event.seenAt;
+    }
+  }
+
+  /** Say what is queued once the batch window has passed and nobody is talking: not the user,
+   *  not Crucible, and the driver is not working on the user's request. */
+  private flush(): void {
+    if (!this.queued.size || this.firstQueuedAt === undefined || this.mode() === "off") return;
+    const now = this.ports.now();
+    if (now - this.firstQueuedAt < ANNOUNCE_BATCH_MS || !this.overlayQuiet || this.busy || this.ports.replying()) return;
+    const feeds = this.projects ?? [], screen = this.mode() === "bar" ? this.ports.onScreen() : null;
+    const items = [...this.queued.values()].filter(event => stillTrue(event, feeds) && now - event.seenAt <= ANNOUNCE_MAX_AGE_MS &&
+      !(screen && event.projectId === screen.projectId && event.threadId === screen.threadId));
+    this.queued.clear(); this.firstQueuedAt = undefined;
+    if (!items.length) return;
+    const text = announcementText(items);
+    if (this.ports.say(text)) return;
+    // No voice session to say it with: it is shown as Crucible's line.
+    this.ports.view.post({ type: "godMode/history", page: "live", messages: [{ id: `announce-${++this.announced}`, role: "agent", text }] });
   }
 
   private async show(mode: "stage" | "bar"): Promise<void> {
@@ -138,7 +198,8 @@ export class GodModeSession {
     const mode = this.mode();
     if (mode === "off") return;
     this.ports.view.post({ type: "godMode/state", mode, driverThreadId: this.driverThreadId, unavailable: this.unavailable,
-      projects: this.projects, discussed: this.ports.feed.discussed(), notice: this.notice, busy: this.busy });
+      projects: this.projects, discussed: this.ports.feed.discussed(), notice: this.notice, busy: this.busy,
+      announcements: this.announcing });
   }
 
   /** One read of every project and of the driver, pushed to the overlay. Never overlaps itself. */
@@ -148,8 +209,8 @@ export class GodModeSession {
   }
   private async read(): Promise<void> {
     const epoch = this.epoch, driver = this.ports.driver();
-    let projects = this.projects;
-    try { projects = await this.ports.feed.poll(); }
+    let projects = this.projects, fresh: ProjectFeed[] | undefined;
+    try { projects = fresh = await this.ports.feed.poll(); }
     catch (error) { this.ports.log(`[god mode] the project feed failed: ${sentence(error, "unknown")}\n`); }
     let driverThreadId: string | null = null, unavailable = "", busy = false;
     if (!driver) unavailable = "God mode is not available in this app.";
@@ -167,8 +228,11 @@ export class GodModeSession {
     }
     if (epoch !== this.epoch || this.mode() === "off") return;
     this.projects = projects; this.driverThreadId = driverThreadId; this.unavailable = unavailable; this.busy = busy;
+    // Only a read that succeeded is news; the detector keeps its baseline even while off.
+    if (fresh) this.queue(this.detector.observe(fresh, this.ports.now()));
     this.publish();
     this.window();
+    this.flush();
     if (driverThreadId && this.historyWanted) {
       this.historyWanted = false;
       await this.history(null);
@@ -184,9 +248,10 @@ export class GodModeSession {
 
   async command(type: string, payload: Record<string, unknown>): Promise<void> {
     // A notice answers the user's last action; their next one replaces it.
-    if (type !== "godMode/ready" && type !== "godMode/history" && this.notice) { this.notice = ""; this.publish(); }
+    if (type !== "godMode/ready" && type !== "godMode/history" && type !== "godMode/quiet" && this.notice) { this.notice = ""; this.publish(); }
     switch (type) {
       case "godMode/ready": await this.refresh(); return;
+      case "godMode/quiet": this.overlayQuiet = payload.quiet === true; this.flush(); return;
       case "godMode/expand": await this.show("stage"); return;
       case "godMode/leave": this.leave(); return;
       case "godMode/openProjectPicker": await this.ports.openProjectPicker(); await this.refresh(); return;

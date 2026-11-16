@@ -17,7 +17,7 @@ vi.mock("../desktop/voice/voiceAudio", () => ({
 const feed = (id: string, name: string): ProjectFeed => ({ id, name, paused: false, readOnly: "", threads: [] });
 const A = "a".repeat(64), B = "b".repeat(64);
 const state = (patch: Partial<GodModeState> = {}) => ({ type: "godMode/state", mode: "stage", driverThreadId: "chat-00000000aaaa",
-  unavailable: "", projects: [feed(A, "pradeep-site"), feed(B, "crucible")], discussed: null, notice: "", busy: false, ...patch });
+  unavailable: "", projects: [feed(A, "pradeep-site"), feed(B, "crucible")], discussed: null, notice: "", busy: false, announcements: true, ...patch });
 const receive = (data: unknown) => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
 const READY = { available: true, installed: ["whisper-small"], tts: ["system"], pocketAvailable: false, pocketDownloadBytes: 0, pocketEngine: null };
 

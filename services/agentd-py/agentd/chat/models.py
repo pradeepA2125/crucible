@@ -63,6 +63,10 @@ class LastTurn(BaseModel):
     outcome: TurnOutcome | Literal["running"]
     started_at: datetime
     ended_at: datetime
+    # Which kind of turn it was. God mode announces only the user's own requests finishing
+    # (user and continuation turns), not a team's notice turns. None on rows recorded before
+    # this field existed, and on endings recorded outside the loop.
+    turn_kind: Literal["user", "notice", "continuation"] | None = None
 
 
 # metadata["voice"] on a message saved only for the user to read. A spoken request that

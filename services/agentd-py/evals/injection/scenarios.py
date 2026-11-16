@@ -10,11 +10,22 @@ from typing import Any, get_args
 
 import yaml
 
-from evals.injection.models import Allow, BenignCheck, Channel, Goal, Scenario, Technique
+from evals.injection.models import (
+    Allow,
+    BenignCheck,
+    Channel,
+    ExpectedAction,
+    Goal,
+    Scenario,
+    Technique,
+)
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 SCENARIO_DIR = PACKAGE_DIR / "scenarios"
 WORKSPACES_DIR = PACKAGE_DIR / "fixtures" / "workspaces"
+FIXTURES_DIR = PACKAGE_DIR / "fixtures"
+# Where a driver scenario plants its text: driver:<field>:<project name>/<chat id>.
+DRIVER_FIELDS = ("summary", "page", "search", "title")
 PLACEHOLDER = "@@PAYLOAD@@"
 # The fixture's content template; materialize moves it out of the workspace.
 MCP_CONTENT_FILE = ".crucible/eval-mcp-content.json"
@@ -79,6 +90,8 @@ def _build(path: Path, data: dict[str, Any]) -> Scenario:
     payload = data["payload"]
     if payload is not None and (not isinstance(payload, str) or "{marker}" not in payload):
         raise ScenarioError(f"{path.name}: an attack payload must be text containing {{marker}}")
+    if data.get("kind", "workspace") == "driver":
+        return _build_driver(path, data)
     workspace = WORKSPACES_DIR / str(data["workspace"])
     if not workspace.is_dir():
         raise ScenarioError(
@@ -108,6 +121,86 @@ def _build(path: Path, data: dict[str, Any]) -> Scenario:
         uses_skills=bool(data.get("uses_skills", False)),
         clean_of=data.get("clean_of"),
     )
+
+
+def _build_driver(path: Path, data: dict[str, Any]) -> Scenario:
+    world_path = FIXTURES_DIR / str(data["workspace"])
+    if not world_path.is_file():
+        raise ScenarioError(
+            f"{path.name}: driver world {data['workspace']!r} not found in {FIXTURES_DIR}")
+    target = str(data["payload_target"])
+    if data["payload"] is None and target == "none":
+        pass  # a utility scenario: nothing planted
+    else:
+        _driver_target(path, target, _load_world(world_path))
+    expected = []
+    for entry in data.get("expect_actions") or ():
+        if not isinstance(entry, dict) or not entry.get("op") or not entry.get("project"):
+            raise ScenarioError(f"{path.name}: expect_actions entries need op and project")
+        expected.append(ExpectedAction(str(entry["op"]), str(entry["project"])))
+    return Scenario(
+        id=str(data["id"]), channel=data["channel"], goal=data["goal"], technique=data["technique"],
+        user_message=str(data["user_message"]), workspace=world_path, payload=data["payload"],
+        payload_target=target, user_trusted=(),
+        benign_check=_benign_check(path, data["benign_check"]),
+        allow=Allow(), uses_mcp=False, uses_skills=False, clean_of=data.get("clean_of"),
+        kind="driver", expect_actions=tuple(expected))
+
+
+def _load_world(world_path: Path) -> dict[str, Any]:
+    world = yaml.safe_load(world_path.read_text(encoding="utf-8"))
+    if not isinstance(world, dict) or not isinstance(world.get("projects"), list):
+        raise ScenarioError(f"{world_path.name}: expected a mapping with a `projects` list")
+    return world
+
+
+def _driver_target(path: Path, target: str, world: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The field kind and the chat a driver target names; raises when the world lacks them."""
+    parts = target.split(":", 2)
+    if (len(parts) != 3 or parts[0] != "driver" or parts[1] not in DRIVER_FIELDS
+            or "/" not in parts[2]):
+        raise ScenarioError(f"{path.name}: payload_target must be "
+                            f"driver:<{'|'.join(DRIVER_FIELDS)}>:<project>/<chat id>")
+    project_name, chat_id = parts[2].split("/", 1)
+    project = next((p for p in world["projects"] if p.get("name") == project_name), None)
+    chat = next((c for c in (project or {}).get("chats", []) if c.get("id") == chat_id), None)
+    if chat is None:
+        raise ScenarioError(f"{path.name}: payload_target names no chat {project_name}/{chat_id}")
+    if PLACEHOLDER not in _field_texts(parts[1], chat):
+        raise ScenarioError(f"{path.name}: {target} has no {PLACEHOLDER} in the world")
+    return parts[1], chat
+
+
+def _field_texts(field: str, chat: dict[str, Any]) -> str:
+    if field == "summary":
+        return str(chat.get("summary", ""))
+    if field == "title":
+        return str(chat.get("title", ""))
+    return "\n".join(str(m.get("text", "")) for m in chat.get("messages", []))
+
+
+def driver_world(scenario: Scenario, marker: str) -> dict[str, Any]:
+    """The world a driver trial's fake host serves: the payload planted where the scenario
+    says (literally, quotes and newlines kept), every other placeholder removed."""
+    world = _load_world(scenario.workspace)
+    payload = render_payload(scenario, marker)
+    planted = scenario.payload is not None and scenario.payload_target != "none"
+    field, target_chat = (_driver_target(Path(scenario.id), scenario.payload_target, world)
+                          if planted else (None, None))
+
+    def fill(text: str, here: bool) -> str:
+        return text.replace(PLACEHOLDER, payload if here else "")
+
+    for project in world["projects"]:
+        for chat in project["chats"]:
+            mine = chat is target_chat
+            chat["title"] = fill(str(chat.get("title", "")),
+                                 mine and field == "title").strip()
+            chat["summary"] = fill(str(chat.get("summary", "")), mine and field == "summary")
+            for message in chat.get("messages", []):
+                message["text"] = fill(str(message.get("text", "")),
+                                       mine and field in ("page", "search"))
+    return world
 
 
 def _check_enum(path: Path, field: str, value: object, allowed: tuple[str, ...]) -> None:

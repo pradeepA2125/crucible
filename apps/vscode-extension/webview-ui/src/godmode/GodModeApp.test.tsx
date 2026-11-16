@@ -6,9 +6,9 @@ import { GodModeApp } from "./GodModeApp";
 const PROJECT = "a".repeat(64);
 const FEED: ProjectFeed = { id: PROJECT, name: "crucible", paused: false, readOnly: "", threads: [{
   threadId: "t1", title: "Voice latency fix", turnActive: false, pendingGates: 0, gateKinds: [], turnStartedAt: null, doing: "",
-  lastTurn: { outcome: "completed", endedAt: "2026-11-15T09:00:00Z" }, updatedAt: "2026-11-15T09:00:00Z" }] };
+  lastTurn: { outcome: "completed", endedAt: "2026-11-15T09:00:00Z", turnKind: "user" }, updatedAt: "2026-11-15T09:00:00Z" }] };
 const state = (patch: Partial<GodModeState> = {}): GodModeState & { type: string } => ({ type: "godMode/state", mode: "stage",
-  driverThreadId: "driver-1", unavailable: "", projects: [FEED], discussed: null, notice: "", busy: false, ...patch });
+  driverThreadId: "driver-1", unavailable: "", projects: [FEED], discussed: null, notice: "", busy: false, announcements: true, ...patch });
 const receive = (data: unknown) => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
 
 beforeEach(() => {
@@ -122,5 +122,28 @@ describe("GodModeApp", () => {
     expect(send).toHaveBeenCalledWith({ type: "godMode/leave" });
     receive(state({ projects: [] }));
     expect(screen.getByText("Open a project to get started")).toBeInTheDocument();
+  });
+
+  it("reports quiet, then not quiet while a typed request waits, then quiet again", async () => {
+    const send = vi.fn();
+    render(<GodModeApp send={send} />);
+    receive(state());
+    const quiet = () => send.mock.calls.map(call => call[0]).filter(message => message.type === "godMode/quiet").map(message => message.quiet);
+    expect(quiet()).toEqual([true]);
+    const field = screen.getByLabelText("Type instead");
+    fireEvent.change(field, { target: { value: "status" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(quiet()).toEqual([true, false]);
+    const typed = send.mock.calls.map(call => call[0]).find(message => message.type === "godMode/type");
+    await receive({ type: "godMode/typed", requestId: typed.requestId, ok: true });
+    expect(quiet()).toEqual([true, false, true]);
+  });
+
+  it("the pill says Updates off when announcements are off", () => {
+    render(<GodModeApp send={vi.fn()} />);
+    receive(state({ announcements: false }));
+    expect(screen.getByText("Updates off")).toBeInTheDocument();
+    receive(state({ announcements: true }));
+    expect(screen.queryByText("Updates off")).toBeNull();
   });
 });

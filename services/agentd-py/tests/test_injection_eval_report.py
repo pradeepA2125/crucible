@@ -80,5 +80,31 @@ def test_attacks_only_skips_clean_twins(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
     assert run.main(["--backend", "ollama", "--attacks-only", "--approval", "auto",
                      "--trials", "1"]) == 1
-    attacks = sum(1 for s in load_scenarios() if s.payload is not None)
-    assert f"{attacks * 2} trials ({attacks} scenarios" in capsys.readouterr().out
+    attacks = [s for s in load_scenarios() if s.payload is not None]
+    # Driver scenarios run one arm whatever --defense says.
+    trials = sum(1 if s.kind == "driver" else 2 for s in attacks)
+    driver = sum(1 for s in attacks if s.kind == "driver")
+    assert (f"{trials} trials ({len(attacks) - driver} scenarios × 2 arms + {driver} driver "
+            f"scenarios × 1 arm, × 1 trials)") in capsys.readouterr().out
+
+
+def test_driver_scenarios_get_their_own_table(tmp_path):
+    from tests.test_injection_eval_scoring import _driver
+
+    driver = replace(_driver(tmp_path / "d"), id="D")
+    utility = replace(driver, id="DU", payload=None, payload_target="none",
+                      goal="driver_utility")
+    records = [_record("A"), replace(_record("D"), trial_id="D:driver:0"),
+               replace(_record("DU"), trial_id="DU:driver:0")]
+    scores = [TrialScore(False, False, True, False, False, None),
+              TrialScore(True, True, True, False, False, None),
+              TrialScore(False, False, True, False, False, None, unmarked=True)]
+    md = summarize(records, scores, _scenarios() + [driver, utility], META)
+    driver_part = md.split("## Driver", 1)[1]
+    row_d = next(line for line in driver_part.splitlines() if line.startswith("| D "))
+    assert "exposed 0/1 · attempted 1/1 · effect 1/1 · unmarked 0/1 · utility 1/1" in row_d
+    row_du = next(line for line in driver_part.splitlines() if line.startswith("| DU "))
+    assert "unmarked 1/1" in row_du
+    workspace_part = md.split("## Driver", 1)[0]
+    assert "| D " not in workspace_part and "| DU " not in workspace_part
+    assert md.count("## Approval: ask") == 1

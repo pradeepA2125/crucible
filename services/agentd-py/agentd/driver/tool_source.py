@@ -21,7 +21,7 @@ from agentd.tools.registry import ToolDefinition, ToolOutput
 logger = logging.getLogger(__name__)
 
 DRIVER_TOOLS = ("list_projects", "list_chats", "search_chats", "chat_summary", "read_chat",
-                "start_chat", "send_to_chat", "stop_chat", "open_chat")
+                "start_chat", "send_to_chat", "stop_chat", "open_chat", "set_announcements")
 CONTENT_READS = frozenset({"search_chats", "chat_summary", "read_chat"})
 ACTIONS = frozenset({"start_chat", "send_to_chat", "stop_chat", "open_chat"})
 
@@ -45,6 +45,13 @@ def _text() -> dict[str, object]:
     return {"type": "string"}
 
 
+def _project() -> dict[str, object]:
+    # Chat listings show the driver a project's name, not its id (plan 6's loop came from
+    # that): the app accepts either.
+    return {"type": "string",
+            "description": "The project's name or id, as list_projects or list_chats shows it."}
+
+
 def _number() -> dict[str, object]:
     return {"type": "integer"}
 
@@ -65,30 +72,34 @@ _DEFINITIONS = [
     _definition("list_chats", "Chats in the open projects, newest activity first: project, "
                 "chat id, title, state (working, waiting on a card, idle and how the last "
                 "turn ended), message count. Pass `project` to list one project.",
-                {"project": _text(), "limit": _number(), "offset": _number()}, []),
+                {"project": _project(), "limit": _number(), "offset": _number()}, []),
     _definition("search_chats", "Find messages containing every word of the query, in all "
                 "open projects or one. Returns the chat and a short snippet.",
-                {"query": _text(), "project": _text(), "limit": _number()}, ["query"]),
+                {"query": _text(), "project": _project(), "limit": _number()}, ["query"]),
     _definition("chat_summary", "A short account of one chat: its recap, what is running "
                 "now, the first request and the latest messages.",
-                {"project": _text(), "chat_id": _text()}, ["project", "chat_id"]),
+                {"project": _project(), "chat_id": _text()}, ["project", "chat_id"]),
     _definition("read_chat", "One page of a chat's messages, newest first, without tool "
                 "output, at most 20 messages. Pass `before` from the previous page to go further "
                 "back.",
-                {"project": _text(), "chat_id": _text(), "before": _number(),
+                {"project": _project(), "chat_id": _text(), "before": _number(),
                  "limit": _number()}, ["project", "chat_id"]),
     _definition("start_chat", "Start a new chat in a project with the user's request.",
-                {"project": _text(), "reading": {"type": "string", "description": _READING}},
+                {"project": _project(), "reading": {"type": "string", "description": _READING}},
                 ["project", "reading"]),
     _definition("send_to_chat", "Pass the user's request to an existing chat. If that chat "
                 "is working, it arrives as a correction to the running turn.",
-                {"project": _text(), "chat_id": _text(),
+                {"project": _project(), "chat_id": _text(),
                  "reading": {"type": "string", "description": _READING}},
                 ["project", "chat_id", "reading"]),
     _definition("stop_chat", "Stop a chat's running turn.",
-                {"project": _text(), "chat_id": _text()}, ["project", "chat_id"]),
+                {"project": _project(), "chat_id": _text()}, ["project", "chat_id"]),
     _definition("open_chat", "Show a chat on the user's screen. Only when they ask to see it.",
-                {"project": _text(), "chat_id": _text()}, ["project", "chat_id"]),
+                {"project": _project(), "chat_id": _text()}, ["project", "chat_id"]),
+    _definition("set_announcements", "Turn your spoken updates about chats finishing, failing "
+                "or waiting off (on=false) or back on (on=true), only when the user asks. Off "
+                "lasts until god mode is next turned on.",
+                {"on": {"type": "boolean"}}, ["on"]),
 ]
 
 
@@ -340,6 +351,15 @@ class DriverToolSource:
         result = await self._requests.call(
             "stop_chat", self._targeted(args, self._users_turn()))
         return "Stopped." if _get(result, "stopped") else "That chat was not running."
+
+    async def _set_announcements(self, args: dict[str, object]) -> str:
+        """God mode's own updates, not a chat: still only on the user's word."""
+        self._users_turn()
+        on = args.get("on")
+        if not isinstance(on, bool):
+            raise _Refused("on must be true or false.")
+        await self._requests.call("set_announcements", {"on": on})
+        return "Updates are on." if on else "Updates are off."
 
     async def _open_chat(self, args: dict[str, object]) -> str:
         result = await self._requests.call(

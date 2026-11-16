@@ -506,7 +506,7 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
     if(payload.type==="desktop/godModeFrame"){
       // The renderer measures in CSS pixels; the overlay is placed in window points.
       const zoom=window!.webContents.getZoomFactor(),scale=(value:number)=>Math.round(value*zoom),main=payload.main as GodModeFrame["main"];
-      godFrame={document:new URL(event.senderFrame!.url).pathname,frame:{main:{x:scale(main.x),y:scale(main.y),width:scale(main.width),height:scale(main.height)},composerTop:payload.composerTop===null?null:scale(payload.composerTop as number)}};
+      godFrame={document:new URL(event.senderFrame!.url).pathname,frame:{main:{x:scale(main.x),y:scale(main.y),width:scale(main.width),height:scale(main.height)},composerTop:payload.composerTop===null?null:scale(payload.composerTop as number),floating:payload.floating===true}};
       placeGodMode();return{};
     }
     if(payload.type==="desktop/godModeSettingsRead"||payload.type==="desktop/godModeCopySetup"||payload.type==="desktop/godModeOpenSetup"){
@@ -701,6 +701,7 @@ else {
         // is whether that project is the one on screen afterwards.
         openChat:(projectId,chatId)=>selectRecent(projectId,chatId).then(()=>pool.isSelected(projectId),()=>false),
         log:text=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600}),
+        setAnnouncements:on=>godMode?.setAnnouncements(on)??false,
       });
       const projects=()=>driverProjects({recents:registry.list(),hostOf:id=>pool.get(id),isDriver,woken:id=>pool.resumed(id)});
       const feed=new GodModeFeed({projects,admission:project=>bridge.admission(project),now:Date.now});
@@ -740,6 +741,11 @@ else {
         postWindow:payload=>post({...payload,...godAvailability}),
         every:(ms,run)=>{const timer=setInterval(run,ms);return()=>clearInterval(timer);},
         log:text=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600}),
+        // Announcements go through god mode's own voice session only, never a conversation's.
+        say:text=>voiceOwner.owner()?.scope==="godMode"&&!!voice?.announce(text),
+        replying:()=>voiceOwner.owner()?.scope==="godMode"&&!!voice?.replying(),
+        onScreen:()=>context.projectId?{projectId:context.projectId,threadId:context.threadId}:null,
+        now:Date.now,
       });
       // Listed once: adding it on every launch would put it first in Recents each time.
       if(!registry.list().some(entry=>entry.root===driverPath)){
