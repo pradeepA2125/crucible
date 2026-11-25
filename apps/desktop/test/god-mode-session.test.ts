@@ -21,9 +21,9 @@ function fixture(patch: { setUp?: boolean; running?: boolean } = {}) {
   const driver = { backendRunning: () => running, setUp: vi.fn(async () => patch.setUp ?? true),
     wake: vi.fn(async () => { running = true; }), driverThreadId: vi.fn(async () => "chat-00000000dddd"),
     driverVoiceThread: vi.fn(async () => voiceThread),
-    request: vi.fn(async (_method: string, path: string) => path.endsWith("/live") ? { status: 200, body: { turn_active: busy } } : ({ status: 200, body: { next_before: 4, messages: [
+    request: vi.fn(async (_method: string, path: string) => path.endsWith("/live") ? { status: 200, body: { turn_active: busy, driver_step: liveStep } } : ({ status: 200, body: { next_before: 4, messages: [
       { index: 6, role: "assistant", text: "Nothing is running." }, { index: 5, role: "user", text: "status" }] } })) };
-  let busy = false, clock = 0;
+  let busy = false, clock = 0, liveStep: unknown = null;
   const ports: GodModeSessionPorts = {
     view: { mode: () => mode, show: vi.fn(async next => { mode = next; }), hide: vi.fn(() => { mode = "off"; }), post: vi.fn(payload => { overlay.push(payload); }) },
     feed: { poll: vi.fn(async () => FEED), discussed: vi.fn(() => null), reset: vi.fn() },
@@ -35,7 +35,7 @@ function fixture(patch: { setUp?: boolean; running?: boolean } = {}) {
   };
   const session = new GodModeSession(ports);
   const states = () => overlay.filter(payload => payload.type === "godMode/state");
-  return { session, ports, driver, voiceThread, idle, overlay, window, states, tick: () => tick, stop: () => { running = false; }, start: () => { running = true; }, at: (ms: number) => { clock = ms; }, work: (on: boolean) => { busy = on; } };
+  return { session, ports, driver, voiceThread, idle, overlay, window, states, tick: () => tick, stop: () => { running = false; }, start: () => { running = true; }, at: (ms: number) => { clock = ms; }, work: (on: boolean) => { busy = on; }, step: (value: unknown) => { liveStep = value; } };
 }
 
 describe("tileThread", () => {
@@ -107,6 +107,26 @@ describe("GodModeSession", () => {
     await h.session.refresh();
     expect(h.driver.request).toHaveBeenCalledWith("GET", "/v1/chat/threads/chat-00000000dddd/live");
     expect(h.states().at(-1)).toMatchObject({ busy: true });
+  });
+
+  it("the step follows the driver's live turn", async () => {
+    const h = fixture();
+    await h.session.enter();
+    expect(h.states().at(-1)).toMatchObject({ busy: false, step: "" });
+    h.work(true); h.step({ tool: "list_chats", project: "crucible" });
+    await h.session.refresh();
+    expect(h.states().at(-1)).toMatchObject({ busy: true, step: "Listing chats in crucible…" });
+  });
+
+  it("the step clears when the turn ends", async () => {
+    const h = fixture();
+    await h.session.enter();
+    h.work(true); h.step({ tool: "read_chat", project: "site" });
+    await h.session.refresh();
+    expect(h.states().at(-1)).toMatchObject({ step: "Reading a chat in site…" });
+    h.work(false);
+    await h.session.refresh();
+    expect(h.states().at(-1)).toMatchObject({ busy: false, step: "" });
   });
 
   it("a tile opens its project's chat and shrinks to the bar", async () => {

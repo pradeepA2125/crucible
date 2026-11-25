@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import type { VoiceThread } from "./voice/host.js";
 import type { BackendReply, RequestOptions } from "./driver/bridge.js";
+import { stepText, type DriverStep } from "./driver/steps.js";
 import { pickTileThread, type GodModeHistoryMessage, type ProjectFeed } from "./god-mode-protocol.js";
 import { ANNOUNCE_BATCH_MS, ANNOUNCE_MAX_AGE_MS, AnnouncementDetector, announcementText, stillTrue,
   type AnnouncementEvent } from "./driver/announcements.js";
@@ -62,6 +63,7 @@ export class GodModeSession {
   private driverThreadId: string | null = null;
   private unavailable = "";
   private busy = false;
+  private step = "";
   private notice = "";
   private stopFeed: (() => void) | undefined;
   private refreshing: Promise<void> | undefined;
@@ -110,7 +112,7 @@ export class GodModeSession {
     const epoch = ++this.epoch;
     this.ports.endViewVoice("God mode started.");
     this.ports.keep(true);
-    this.stuck = ""; this.notice = ""; this.projects = null; this.driverThreadId = null; this.busy = false; this.ran = false;
+    this.stuck = ""; this.notice = ""; this.projects = null; this.driverThreadId = null; this.busy = false; this.step = ""; this.ran = false;
     this.forgetAnnouncements();
     try { await this.ports.view.show("stage"); }
     catch (error) {
@@ -198,7 +200,7 @@ export class GodModeSession {
     const mode = this.mode();
     if (mode === "off") return;
     this.ports.view.post({ type: "godMode/state", mode, driverThreadId: this.driverThreadId, unavailable: this.unavailable,
-      projects: this.projects, discussed: this.ports.feed.discussed(), notice: this.notice, busy: this.busy,
+      projects: this.projects, discussed: this.ports.feed.discussed(), notice: this.notice, busy: this.busy, step: this.step,
       announcements: this.announcing });
   }
 
@@ -212,7 +214,7 @@ export class GodModeSession {
     let projects = this.projects, fresh: ProjectFeed[] | undefined;
     try { projects = fresh = await this.ports.feed.poll(); }
     catch (error) { this.ports.log(`[god mode] the project feed failed: ${sentence(error, "unknown")}\n`); }
-    let driverThreadId: string | null = null, unavailable = "", busy = false;
+    let driverThreadId: string | null = null, unavailable = "", busy = false, step = "";
     if (!driver) unavailable = "God mode is not available in this app.";
     else if (!driver.backendRunning()) unavailable = this.waking ? STARTING : this.stuck || (this.ran ? STOPPED : STARTING);
     else {
@@ -222,12 +224,15 @@ export class GodModeSession {
       if (driverThreadId) {
         try {
           const live = await driver.request("GET", `/v1/chat/threads/${encodeURIComponent(driverThreadId)}/live`);
-          busy = live.status === 200 && (live.body as { turn_active?: unknown } | null)?.turn_active === true;
+          const body = live.status === 200 ? live.body as { turn_active?: unknown; driver_step?: unknown } | null : null;
+          busy = body?.turn_active === true;
+          // A step is news only while the turn runs; the Stage clears it with the answer.
+          if (busy) step = stepText(driverStep(body?.driver_step), projects ?? []);
         } catch { /* a missed read only delays the pill by one tick */ }
       }
     }
     if (epoch !== this.epoch || this.mode() === "off") return;
-    this.projects = projects; this.driverThreadId = driverThreadId; this.unavailable = unavailable; this.busy = busy;
+    this.projects = projects; this.driverThreadId = driverThreadId; this.unavailable = unavailable; this.busy = busy; this.step = step;
     // Only a read that succeeded is news; the detector keeps its baseline even while off.
     if (fresh) this.queue(this.detector.observe(fresh, this.ports.now()));
     this.publish();
@@ -328,4 +333,11 @@ export class GodModeSession {
       reply(false, sentence(error, "God mode could not take that. Try again."));
     }
   }
+}
+
+/** The driver's `/live` step, if it has the expected shape. */
+function driverStep(value: unknown): DriverStep | null {
+  if (!value || typeof value !== "object") return null;
+  const { tool, project } = value as { tool?: unknown; project?: unknown };
+  return typeof tool === "string" ? { tool, project: typeof project === "string" ? project : null } : null;
 }
