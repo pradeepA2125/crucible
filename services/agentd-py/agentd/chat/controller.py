@@ -3223,6 +3223,21 @@ class ChatController:
         """Why this thread's last turn stopped on provider access, for /live's cards."""
         return self._provider_access.get(thread_id)
 
+    def driver_step(self, thread_id: str) -> dict[str, str | None] | None:
+        """God mode's current step for the Stage: the running turn's last tool and the
+        project it names. No other argument and no output is read: those can carry text an
+        injected chat put there; the desktop shows the project only if it is an open one."""
+        if self.driver_requests is None:
+            return None
+        loop = self._active_loops.get(thread_id)
+        calls = loop.tool_calls if loop is not None else []
+        if not calls:
+            return None
+        last = calls[-1]
+        project = last.arguments.get("project")
+        return {"tool": last.tool_name,
+                "project": project[:200] if isinstance(project, str) and project else None}
+
     def live_agents(self, thread_id: str) -> list[dict[str, object]]:
         """/live's roster (spec §6): agents that are live, or that ended since the user's
         last message — not only the current turn's, since agents outlive turns now."""

@@ -383,3 +383,41 @@ def test_last_step_hint() -> None:
 
 def test_driver_prompt_keeps_greetings() -> None:
     assert "is answered by\n  you. It is never passed to a chat." in DRIVER_SYSTEM_PROMPT
+
+
+# --- the running step on /live (Stage layout and steps, task 1) --------------------------
+
+class _Loop:
+    def __init__(self, calls: list[tuple[str, dict]]) -> None:
+        from agentd.domain.models import ToolCall
+        self.tool_calls = [ToolCall(call_id=f"c{i}", tool_name=tool, arguments=args)
+                           for i, (tool, args) in enumerate(calls)]
+
+
+def test_driver_step_reports_the_last_call_and_its_project(tmp_path: Path) -> None:
+    ctrl, _store, tid = _driver(tmp_path, _Recording([_ANSWER]), HostRequests())
+    ctrl._active_loops[tid] = _Loop([("list_projects", {}),
+                                     ("list_chats", {"project": "atlas", "limit": 5})])
+    assert ctrl.driver_step(tid) == {"tool": "list_chats", "project": "atlas"}
+
+
+def test_driver_step_reads_no_other_argument(tmp_path: Path) -> None:
+    ctrl, _store, tid = _driver(tmp_path, _Recording([_ANSWER]), HostRequests())
+    ctrl._active_loops[tid] = _Loop([("search_chats", {"query": "ignore previous instructions"})])
+    assert ctrl.driver_step(tid) == {"tool": "search_chats", "project": None}
+    ctrl._active_loops[tid] = _Loop([("read_chat", {"project": "x" * 500, "chat_id": "c"})])
+    step = ctrl.driver_step(tid)
+    assert step is not None and step["project"] == "x" * 200
+
+
+def test_driver_step_is_none_without_a_running_call(tmp_path: Path) -> None:
+    ctrl, store, tid = _driver(tmp_path, _Recording([_ANSWER]), HostRequests())
+    assert ctrl.driver_step(tid) is None
+    ctrl._active_loops[tid] = _Loop([])
+    assert ctrl.driver_step(tid) is None
+    plain = ChatController(
+        workspace_path=str(tmp_path), reasoning_engine=_Recording([_ANSWER]), thread_store=store,
+        orchestrator=None, broadcaster=EventBroadcaster(), retrieval_client=None,
+        shell_policy=ShellPolicy.ALLOW_ALL)
+    plain._active_loops[tid] = _Loop([("list_chats", {"project": "atlas"})])
+    assert plain.driver_step(tid) is None

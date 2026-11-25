@@ -1832,6 +1832,9 @@ def build_router(
             _count_live = getattr(_chat_agent._store, "count_live_agents", None)
             if _count_live is not None:
                 live.agents_running = _count_live(thread_id)
+            _driver_step = getattr(_chat_agent, "driver_step", None)
+            if _driver_step is not None and live.turn_active:
+                live.driver_step = _driver_step(thread_id)
             _provider_access = getattr(_chat_agent, "provider_access", None)
             if _provider_access is not None:
                 live.provider_access = _provider_access(thread_id)

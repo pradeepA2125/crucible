@@ -347,6 +347,9 @@ class ThreadLiveState(BaseModel):
     agents: list[dict[str, Any]] | None = None
     # Queued, running or gate-parked agents in the thread (spec §6) — the Stop-all control.
     agents_running: int = 0
+    # God mode's driver only: the running turn's last tool and the project it names
+    # ({tool, project}); the desktop words it for the Stage. None otherwise.
+    driver_step: dict[str, str | None] | None = None
     # The transcript's length: a change the host did not stream triggers a reconcile (§6).
     message_count: int = 0
     # Live teams in the thread (spec v2 §9): slow-changing fields only, so the /live dedup
