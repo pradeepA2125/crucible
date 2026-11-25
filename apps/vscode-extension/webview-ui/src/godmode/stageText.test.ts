@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { INITIAL_VOICE_STATE } from "../desktop/voice/voiceSession";
-import { overlayQuiet, splitSentences, stageLines, stagePhase } from "./stageText";
+import { overlayQuiet, splitSentences, stageLines, stagePhase, typedAcknowledgement } from "./stageText";
 
 describe("stagePhase", () => {
   it("listens when idle or capturing, once voice is on", () => {
@@ -39,14 +39,14 @@ describe("splitSentences", () => {
 describe("stageLines", () => {
   it("shows what is being heard as your line, over what was said last", () => {
     expect(stageLines([{ speaker: "crucible", text: "Sent." }], "tell crucible to")).toEqual(
-      { speaker: "you", line: "tell crucible to", previous: "Crucible: Sent." });
+      { speaker: "you", line: "tell crucible to", previous: { speaker: "crucible", text: "Sent." } });
   });
   it("shows the newest thing said, with the one before it small", () => {
     expect(stageLines([{ speaker: "you", text: "What's going on?" }, { speaker: "crucible", text: "Nothing is running." }], "")).toEqual(
-      { speaker: "crucible", line: "Nothing is running.", previous: "You: What's going on?" });
+      { speaker: "crucible", line: "Nothing is running.", previous: { speaker: "you", text: "What's going on?" } });
   });
   it("is empty before anything is said", () => {
-    expect(stageLines([], "")).toEqual({ speaker: null, line: "", previous: "" });
+    expect(stageLines([], "")).toEqual({ speaker: null, line: "", previous: null });
   });
 });
 
@@ -65,5 +65,14 @@ describe("overlayQuiet (god mode plan 6)", () => {
   });
   it("is not quiet while a typed request waits", () => {
     expect(overlayQuiet(INITIAL_VOICE_STATE, true)).toBe(false);
+  });
+});
+
+describe("typedAcknowledgement", () => {
+  it("acknowledges a typed request until the answer", () => {
+    expect(typedAcknowledgement(true, { speaker: "you" })).toBe(true);
+    expect(typedAcknowledgement(false, { speaker: "you" })).toBe(false);
+    expect(typedAcknowledgement(true, { speaker: "crucible" })).toBe(false);
+    expect(typedAcknowledgement(true, undefined)).toBe(false);
   });
 });

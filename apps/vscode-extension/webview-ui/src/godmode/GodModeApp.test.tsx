@@ -8,7 +8,7 @@ const FEED: ProjectFeed = { id: PROJECT, name: "crucible", paused: false, readOn
   threadId: "t1", title: "Voice latency fix", turnActive: false, pendingGates: 0, gateKinds: [], turnStartedAt: null, doing: "",
   lastTurn: { outcome: "completed", endedAt: "2026-11-15T09:00:00Z", turnKind: "user" }, updatedAt: "2026-11-15T09:00:00Z" }] };
 const state = (patch: Partial<GodModeState> = {}): GodModeState & { type: string } => ({ type: "godMode/state", mode: "stage",
-  driverThreadId: "driver-1", unavailable: "", projects: [FEED], discussed: null, notice: "", busy: false, announcements: true, ...patch });
+  driverThreadId: "driver-1", unavailable: "", projects: [FEED], discussed: null, notice: "", busy: false, step: "", announcements: true, ...patch });
 const receive = (data: unknown) => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
 
 beforeEach(() => {
@@ -59,6 +59,7 @@ describe("GodModeApp", () => {
     const send = vi.fn();
     render(<GodModeApp send={send} />);
     receive(state());
+    fireEvent.click(screen.getByRole("button", { name: "Type a message" }));
     const field = screen.getByLabelText("Type instead");
     fireEvent.change(field, { target: { value: "what is running?" } });
     fireEvent.keyDown(field, { key: "Enter" });
@@ -67,6 +68,30 @@ describe("GodModeApp", () => {
     await receive({ type: "godMode/typed", requestId: typed.requestId, ok: false, error: "God mode's provider is not set up." });
     expect(await screen.findByRole("alert")).toHaveTextContent("God mode's provider is not set up.");
     expect(field).toHaveValue("what is running?");
+  });
+
+  it("a typed request shows On it. at once", async () => {
+    const send = vi.fn();
+    render(<GodModeApp send={send} />);
+    receive(state());
+    fireEvent.click(screen.getByRole("button", { name: "Type a message" }));
+    const field = screen.getByLabelText("Type instead");
+    fireEvent.change(field, { target: { value: "what is running?" } });
+    await act(async () => { fireEvent.keyDown(field, { key: "Enter" }); });
+    receive({ type: "godMode/history", page: "live", messages: [{ id: "u1", role: "user", text: "what is running?" }] });
+    expect(screen.getByTestId("stage-who")).toHaveTextContent("Crucible");
+    expect(screen.getByTestId("stage-line")).toHaveTextContent("On it.");
+    expect(screen.getByTestId("stage-previous")).toHaveTextContent("You: what is running?");
+    receive({ type: "godMode/history", page: "live", messages: [{ id: "a1", role: "agent", text: "Nothing is running." }] });
+    expect(screen.getByTestId("stage-line")).toHaveTextContent("Nothing is running.");
+  });
+
+  it("the Stage shows the driver's step", () => {
+    render(<GodModeApp send={vi.fn()} />);
+    receive(state({ busy: true, step: "Reading a chat in atlas…" }));
+    expect(screen.getByTestId("stage-step")).toHaveTextContent("Reading a chat in atlas…");
+    receive(state({ busy: false, step: "" }));
+    expect(screen.queryByTestId("stage-step")).toBeNull();
   });
 
   it("shows the exchange with the driver: the newest two lines large, the rest above", () => {
@@ -78,6 +103,9 @@ describe("GodModeApp", () => {
     expect(screen.getByTestId("stage-who")).toHaveTextContent("Crucible");
     expect(screen.getByTestId("stage-line")).toHaveTextContent("crucible finished the voice latency fix.");
     expect(screen.getByTestId("stage-previous")).toHaveTextContent("You: what is crucible doing?");
+    // The rest is folded behind a button until asked for.
+    expect(screen.queryAllByTestId("stage-history-line")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier conversation" }));
     expect(screen.getAllByTestId("stage-history-line").map(line => line.textContent)).toEqual(["You: hello", "Crucible: Hi. Nothing is running."]);
     expect(screen.getByRole("button", { name: "crucible, Done" })).toHaveClass("is-discussed");
   });
@@ -103,6 +131,7 @@ describe("GodModeApp", () => {
     receive(state());
     receive({ type: "godMode/history", page: "newest", nextBefore: 4, messages: [{ id: "m5", role: "user", text: "status" }, { id: "m6", role: "agent", text: "Idle." }] });
     receive({ type: "godMode/history", page: "live", messages: [{ id: "typed-r1-you", role: "user", text: "and now?" }] });
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier conversation" }));
     const transcript = screen.getByTestId("stage-transcript");
     fireEvent.scroll(transcript, { target: { scrollTop: 0 } });
     expect(send).toHaveBeenCalledWith({ type: "godMode/history", before: 4 });
@@ -130,6 +159,7 @@ describe("GodModeApp", () => {
     receive(state());
     const quiet = () => send.mock.calls.map(call => call[0]).filter(message => message.type === "godMode/quiet").map(message => message.quiet);
     expect(quiet()).toEqual([true]);
+    fireEvent.click(screen.getByRole("button", { name: "Type a message" }));
     const field = screen.getByLabelText("Type instead");
     fireEvent.change(field, { target: { value: "status" } });
     fireEvent.keyDown(field, { key: "Enter" });

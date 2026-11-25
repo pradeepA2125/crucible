@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import type { VoiceBridge } from "../desktop/voice/voiceBridge";
 import { INITIAL_VOICE_STATE } from "../desktop/voice/voiceSession";
 import { GodModeBar } from "./GodModeBar";
-import { GodModeStage, speakerName, type HistoryLine } from "./GodModeStage";
+import { GodModeStage, type HistoryLine } from "./GodModeStage";
 import { useGodModeClient, type Send } from "./godModeClient";
-import { overlayQuiet, stageLines, stagePhase, type StageVoice } from "./stageText";
+import { overlayQuiet, stageLines, stagePhase, typedAcknowledgement, type StageVoice } from "./stageText";
 import { discussedProject, projectTile } from "./tiles";
 import { useGodModeVoice } from "./useGodModeVoice";
 import type { WaveMode } from "./wave";
@@ -47,11 +47,12 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
   // (and with no voice at all) it is the saved exchange with the driver.
   const spokenNow = !!voice && (voice.said.length > 0 || !!session.partial.trim());
   const current = lines.at(-1), before = lines.at(-2);
+  const acknowledging = !spokenNow && !voice?.active && typedAcknowledgement(client.typing, current);
   const shown = spokenNow ? stageLines(voice!.said, session.partial)
-    : voice?.active ? { speaker: null, line: "", previous: "" }
-    : { speaker: current?.speaker ?? null, line: current?.text ?? "",
-        previous: before ? `${speakerName(before.speaker)}: ${before.text}` : "" };
-  const earlier = spokenNow || voice?.active ? lines : lines.slice(0, -2);
+    : voice?.active ? { speaker: null, line: "", previous: null }
+    : acknowledging ? { speaker: "crucible" as const, line: "On it.", previous: current! }
+    : { speaker: current?.speaker ?? null, line: current?.text ?? "", previous: before ?? null };
+  const earlier = spokenNow || voice?.active ? lines : lines.slice(0, acknowledging ? -1 : -2);
   const projects = state.projects ?? [];
   const tiles = projects.map(feed => projectTile(feed, Date.now()));
   const discussed = shown.speaker === "crucible" ? discussedProject(shown.line, projects, state.discussed) : state.discussed;
@@ -71,7 +72,7 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
       ? <GodModeBar speaker={shown.speaker} line={shown.line} tiles={tiles} discussed={discussed} waveMode={waveMode}
           onExpand={() => send({ type: "godMode/expand" })} />
       : <GodModeStage phase={phase} speaker={shown.speaker} line={shown.line} previous={shown.previous} tiles={tiles}
-          discussed={discussed} waveMode={waveMode} history={earlier} canLoadMore={client.canLoadMore} notice={notice}
+          discussed={discussed} waveMode={waveMode} history={earlier} canLoadMore={client.canLoadMore} notice={notice} step={state.step ?? ""}
           empty={state.projects !== null && state.projects.length === 0} announcementsOff={state.announcements === false}
           onLoadMore={client.loadMore} onType={onType}
           onOpenTile={projectId => send({ type: "godMode/openTile", projectId })}

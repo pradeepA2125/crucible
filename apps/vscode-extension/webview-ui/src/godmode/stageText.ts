@@ -11,6 +11,12 @@ export function stagePhase(state: VoiceSessionState, replying: boolean, voice: S
   return voice === "on" ? "Listening" : voice === "starting" ? "Starting" : "Not listening";
 }
 
+/** A typed request waits for its answer and the newest line is still the user's: the Stage
+ *  says "On it." meanwhile, as the voice layer does for a spoken one (not spoken here). */
+export function typedAcknowledgement(waiting: boolean, latest: { speaker: "you" | "crucible" } | undefined): boolean {
+  return waiting && latest?.speaker === "you";
+}
+
 /** Quiet enough for god mode to speak up (plan 6): the user is not speaking, their words are
  *  not being decided or answered, no typed request is waiting, and nothing is still playing
  *  (the host finishes synthesising before the renderer finishes playing). */
@@ -24,13 +30,11 @@ export function splitSentences(text: string): string[] {
 }
 
 export interface Said { speaker: "you" | "crucible"; text: string }
-const label = (speaker: Said["speaker"]): string => (speaker === "crucible" ? "Crucible" : "You");
 
 /** The Stage's large line and the small one above it: what is being heard right now, else
  *  the newest thing said. */
-export function stageLines(said: Said[], partial: string): { speaker: "you" | "crucible" | null; line: string; previous: string } {
-  const small = (entry: Said | undefined) => (entry ? `${label(entry.speaker)}: ${entry.text}` : "");
-  if (partial.trim()) return { speaker: "you", line: partial, previous: small(said.at(-1)) };
+export function stageLines(said: Said[], partial: string): { speaker: "you" | "crucible" | null; line: string; previous: Said | null } {
+  if (partial.trim()) return { speaker: "you", line: partial, previous: said.at(-1) ?? null };
   const current = said.at(-1);
-  return { speaker: current?.speaker ?? null, line: current?.text ?? "", previous: small(said.at(-2)) };
+  return { speaker: current?.speaker ?? null, line: current?.text ?? "", previous: said.at(-2) ?? null };
 }
