@@ -25,34 +25,47 @@ public struct ElementRecord: Codable, Equatable {
     public var enabled: Bool
     public var frame: Rect
     public var secure: Bool
-    public init(id: String, role: String, label: String?, value: String?, enabled: Bool, frame: Rect, secure: Bool) {
+    /// True when `label` or `value` was cut to `defaultMaxTextLength` characters.
+    public var clipped: Bool
+    public init(id: String, role: String, label: String?, value: String?, enabled: Bool, frame: Rect, secure: Bool, clipped: Bool = false) {
         self.id = id; self.role = role; self.label = label; self.value = value
-        self.enabled = enabled; self.frame = frame; self.secure = secure
+        self.enabled = enabled; self.frame = frame; self.secure = secure; self.clipped = clipped
     }
 }
 
 public let secureSubrole = "AXSecureTextField"
 public let defaultMaxElements = 400
 public let defaultMaxDepth = 30
+/// A text editor's value can be a whole document; one element must not carry megabytes.
+public let defaultMaxTextLength = 1500
+
+public func clip(_ text: String?, maxLength: Int) -> (text: String?, clipped: Bool) {
+    guard let text, text.count > maxLength else { return (text, false) }
+    return (String(text.prefix(maxLength)), true)
+}
 
 /// Depth-first walk. A secure field is reported but its value is never read into a record,
 /// so a password cannot reach the model whatever the caller does with the result.
-public func serialize(root: RawElement, maxElements: Int, maxDepth: Int) -> (records: [ElementRecord], truncated: Bool) {
+public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
+                      maxTextLength: Int = defaultMaxTextLength,
+                      shouldStop: () -> Bool = { false }) -> (records: [ElementRecord], truncated: Bool) {
     var records: [ElementRecord] = []
     var truncated = false
 
     func visit(_ element: RawElement, depth: Int) {
-        if records.count >= maxElements { truncated = true; return }
+        if records.count >= maxElements || shouldStop() { truncated = true; return }
         let isSecure = element.subrole == secureSubrole
+        let label = clip(element.label, maxLength: maxTextLength)
+        let value = clip(isSecure ? nil : element.value, maxLength: maxTextLength)
         records.append(ElementRecord(
-            id: "e\(records.count + 1)", role: element.role, label: element.label,
-            value: isSecure ? nil : element.value, enabled: element.enabled,
-            frame: element.frame, secure: isSecure))
+            id: "e\(records.count + 1)", role: element.role, label: label.text,
+            value: value.text, enabled: element.enabled,
+            frame: element.frame, secure: isSecure, clipped: label.clipped || value.clipped))
         let children = element.children
         if children.isEmpty { return }
         if depth >= maxDepth { truncated = true; return }
         for child in children {
-            if records.count >= maxElements { truncated = true; return }
+            if records.count >= maxElements || shouldStop() { truncated = true; return }
             visit(child, depth: depth + 1)
         }
     }

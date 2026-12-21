@@ -43,6 +43,8 @@ struct AXElement: RawElement {
 }
 
 enum Observer {
+    static let messagingTimeoutSeconds: Float = 1
+    static let walkBudgetSeconds: TimeInterval = 5
     static let permissionError = "Crucible needs the Accessibility permission. Open System Settings › Privacy & Security › Accessibility."
 
     static func parentPid(_ pid: Int32) -> Int32 {
@@ -93,12 +95,16 @@ enum Observer {
             return .error(id: id, error: reason)
         }
         let application = AXUIElementCreateApplication(target.processIdentifier)
+        // A hung app must not block the helper: bound each call and the whole walk.
+        AXUIElementSetMessagingTimeout(application, messagingTimeoutSeconds)
         let windowRef = AXElement(element: application).windowElement()
         guard let window = windowRef else {
             return .error(id: id, error: "\(name) has no open window.")
         }
         let root = AXElement(element: window)
-        let (records, truncated) = serialize(root: root, maxElements: maxElements, maxDepth: defaultMaxDepth)
+        let deadline = Date().addingTimeInterval(walkBudgetSeconds)
+        let (records, truncated) = serialize(root: root, maxElements: maxElements, maxDepth: defaultMaxDepth,
+                                             shouldStop: { Date() >= deadline })
         return .observation(
             id: id, app: AppRef(name: name, bundleId: target.bundleIdentifier, pid: target.processIdentifier),
             window: WindowInfo(title: root.label, frame: root.frame), elements: records, truncated: truncated)

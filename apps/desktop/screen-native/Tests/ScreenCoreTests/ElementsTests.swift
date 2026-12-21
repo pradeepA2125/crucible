@@ -35,4 +35,28 @@ final class ElementsTests: XCTestCase {
         XCTAssertFalse(truncated)
         XCTAssertEqual(records[0].secure, false)
     }
+
+    func testClipsLongValueAndLabelAndMarksIt() {
+        let long = String(repeating: "x", count: 5000)
+        let root = FakeElement(role: "AXTextArea", label: long, value: long)
+        let (records, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        XCTAssertEqual(records[0].value?.count, defaultMaxTextLength)
+        XCTAssertEqual(records[0].label?.count, defaultMaxTextLength)
+        XCTAssertTrue(records[0].clipped)
+    }
+
+    func testShortTextIsNotClipped() {
+        let (records, _) = serialize(root: FakeElement(role: "AXStaticText", value: "hi"), maxElements: 400, maxDepth: 30)
+        XCTAssertEqual(records[0].value, "hi")
+        XCTAssertFalse(records[0].clipped)
+    }
+
+    func testStopsAndTruncatesWhenTimeBudgetRunsOut() {
+        let root = FakeElement(role: "AXWindow", children: (0..<10).map { FakeElement(role: "AXButton", label: "b\($0)") })
+        var calls = 0
+        let (records, truncated) = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { calls += 1; return calls > 3 })
+        XCTAssertLessThan(records.count, 11)
+        XCTAssertGreaterThan(records.count, 0)
+        XCTAssertTrue(truncated)
+    }
 }
