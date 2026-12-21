@@ -8,6 +8,7 @@
     "build": "node build.mjs",
     "build:voice": "bash voice-native/build.sh dist/voice-native",
     "build:voice:portable": "node voice-native/build-portable.mjs dist/voice-native",
+    "build:screen": "bash screen-native/build.sh dist/screen-native",
     "start": "electron .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2",

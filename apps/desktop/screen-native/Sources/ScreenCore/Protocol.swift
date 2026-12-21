@@ -1,0 +1,93 @@
+import Foundation
+
+public enum Request: Equatable {
+    case hello(ownPid: Int32)
+    case permissions(id: String)
+    case apps(id: String)
+    case observe(id: String, app: String?, maxElements: Int)
+    case invalid(id: String?, error: String)
+}
+
+public func decodeRequest(_ line: String) -> Request {
+    guard let data = line.data(using: .utf8),
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        return .invalid(id: nil, error: "That request was not valid JSON.")
+    }
+    let id = object["id"] as? String
+    guard let type = object["type"] as? String else {
+        return .invalid(id: id, error: "The request has no type.")
+    }
+    func requireId() -> String? { id }
+    switch type {
+    case "hello":
+        guard let pid = object["ownPid"] as? Int else {
+            return .invalid(id: id, error: "The hello request has no ownPid.")
+        }
+        return .hello(ownPid: Int32(truncatingIfNeeded: pid))
+    case "permissions", "apps", "observe":
+        guard let id = requireId() else {
+            return .invalid(id: nil, error: "The \(type) request has no id.")
+        }
+        if type == "permissions" { return .permissions(id: id) }
+        if type == "apps" { return .apps(id: id) }
+        let cap = (object["maxElements"] as? Int).map { max(1, min($0, defaultMaxElements)) } ?? defaultMaxElements
+        let app = (object["app"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        return .observe(id: id, app: app, maxElements: cap)
+    default:
+        return .invalid(id: id, error: "Unknown request type: \(type).")
+    }
+}
+
+public struct AppInfo: Codable, Equatable {
+    public var name: String, bundleId: String?, pid: Int32, frontmost: Bool, refused: Bool
+    public init(name: String, bundleId: String?, pid: Int32, frontmost: Bool, refused: Bool) {
+        self.name = name; self.bundleId = bundleId; self.pid = pid; self.frontmost = frontmost; self.refused = refused
+    }
+}
+
+public struct AppRef: Codable, Equatable {
+    public var name: String, bundleId: String?, pid: Int32
+    public init(name: String, bundleId: String?, pid: Int32) { self.name = name; self.bundleId = bundleId; self.pid = pid }
+}
+
+public struct WindowInfo: Codable, Equatable {
+    public var title: String?, frame: Rect
+    public init(title: String?, frame: Rect) { self.title = title; self.frame = frame }
+}
+
+public enum Response: Encodable {
+    case ready
+    case permissions(id: String, accessibility: Bool)
+    case apps(id: String, apps: [AppInfo])
+    case observation(id: String, app: AppRef, window: WindowInfo, elements: [ElementRecord], truncated: Bool)
+    case error(id: String?, error: String)
+
+    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, truncated, error }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case .ready:
+            try c.encode("ready", forKey: .type); try c.encode(1, forKey: .version)
+        case let .permissions(id, accessibility):
+            try c.encode("permissions", forKey: .type); try c.encode(id, forKey: .id)
+            try c.encode(accessibility, forKey: .accessibility)
+        case let .apps(id, apps):
+            try c.encode("apps", forKey: .type); try c.encode(id, forKey: .id); try c.encode(apps, forKey: .apps)
+        case let .observation(id, app, window, elements, truncated):
+            try c.encode("observation", forKey: .type); try c.encode(id, forKey: .id)
+            try c.encode(app, forKey: .app); try c.encode(window, forKey: .window)
+            try c.encode(elements, forKey: .elements); try c.encode(truncated, forKey: .truncated)
+        case let .error(id, error):
+            try c.encode("error", forKey: .type); try c.encodeIfPresent(id, forKey: .id)
+            try c.encode(error, forKey: .error)
+        }
+    }
+
+    public func line() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let data = (try? encoder.encode(self)) ?? Data(#"{"type":"error","error":"Could not encode the answer."}"#.utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
+}
