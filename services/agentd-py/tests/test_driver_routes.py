@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,9 @@ from agentd.chat.storage import ChatThreadStore
 from agentd.driver.requests import HostRequests
 from agentd.driver.routes import build_driver_router
 from agentd.driver.thread import DRIVER_THREAD_TITLE
+from agentd.screen.operator import ScreenOperator, ScreenOutcome
+from agentd.screen.prompts import ScreenMode
+from agentd.screen.tasks import ScreenTasks
 
 
 def _app(tmp_path: Path, queue: HostRequests | None = None,
@@ -100,12 +104,29 @@ async def test_thread_is_stable_until_reset_and_survives_a_restart(tmp_path: Pat
     assert store.get_thread(first["thread_id"]) is not None  # the old conversation is kept
 
 
+class _Looking(ScreenOperator):
+    """Looks until it is cancelled."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+
+    async def run(self, goal: str, utterance: str, mode: ScreenMode,
+                  on_step: Callable[[str], None]) -> ScreenOutcome:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            pass
+        return ScreenOutcome("stopped", "I stopped looking at the screen.", 1)
+
+
 def _two_lane_app(tmp_path: Path) -> tuple[FastAPI, HostRequests, HostRequests]:
     projects, screen = HostRequests(), HostRequests()
+    store = ChatThreadStore(tmp_path / "chat.sqlite3")
     app = FastAPI()
     app.include_router(build_driver_router(
-        projects, ChatThreadStore(tmp_path / "chat.sqlite3"), str(tmp_path),
-        screen_requests=screen))
+        projects, store, str(tmp_path), screen_requests=screen,
+        screen_tasks=ScreenTasks(_Looking, store)))
     return app, projects, screen
 
 
@@ -157,6 +178,24 @@ async def test_screen_lane_is_separate(tmp_path: Path) -> None:
 async def test_no_screen_routes_without_a_screen_lane(tmp_path: Path) -> None:
     app, _, _ = _app(tmp_path)
     assert (await _post(app, "/screen/requests/take", {}))[0] == 404
+    assert (await _post(app, "/screen/stop"))[0] == 404
+
+
+@pytest.mark.asyncio
+async def test_screen_stop_ends_the_running_task(tmp_path: Path) -> None:
+    store = ChatThreadStore(tmp_path / "chat.sqlite3")
+    thread_id = store.create_thread(str(tmp_path), title="God mode").thread_id
+    operator = _Looking()
+    tasks = ScreenTasks(lambda: operator, store)
+    app = FastAPI()
+    app.include_router(build_driver_router(
+        HostRequests(), store, str(tmp_path), screen_requests=HostRequests(), screen_tasks=tasks))
+    assert await _post(app, "/screen/stop") == (200, {"stopped": False})
+    tasks.start(thread_id, "read Safari", "what does Safari say?", "read")
+    await operator.started.wait()
+    assert await _post(app, "/screen/stop") == (200, {"stopped": True})
+    view = tasks.view(thread_id)
+    assert view is not None and view["state"] == "stopped"
 
 
 def test_every_driver_route_is_a_post(tmp_path: Path) -> None:
@@ -166,6 +205,11 @@ def test_every_driver_route_is_a_post(tmp_path: Path) -> None:
     methods = {method for route in app.routes for method in getattr(route, "methods", set())
                if getattr(route, "path", "").startswith("/v1/driver")}
     assert methods == {"POST"}
+    assert {getattr(route, "path", "") for route in app.routes
+            if getattr(route, "path", "").startswith("/v1/driver")} == {
+        "/v1/driver/requests/take", "/v1/driver/requests/{request_id}/result",
+        "/v1/driver/screen/requests/take", "/v1/driver/screen/requests/{request_id}/result",
+        "/v1/driver/screen/stop", "/v1/driver/thread", "/v1/driver/thread/reset"}
 
 
 @pytest.mark.asyncio

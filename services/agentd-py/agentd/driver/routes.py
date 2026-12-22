@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from agentd.chat.storage import ChatThreadStore
 from agentd.driver.requests import AlreadyAnswered, HostRequests, UnknownRequest
 from agentd.driver.thread import driver_thread_id, reset_driver_thread
+from agentd.screen.tasks import ScreenTasks
 
 
 def _add_request_routes(router: APIRouter, requests: HostRequests, base: str) -> None:
@@ -49,12 +50,19 @@ def _add_request_routes(router: APIRouter, requests: HostRequests, base: str) ->
 
 def build_driver_router(requests: HostRequests, store: ChatThreadStore,
                         workspace: str, *,
-                        screen_requests: HostRequests | None = None) -> APIRouter:
+                        screen_requests: HostRequests | None = None,
+                        screen_tasks: ScreenTasks | None = None) -> APIRouter:
     router = APIRouter(prefix="/v1/driver")
     _add_request_routes(router, requests, "/requests")
     if screen_requests is not None:
         # Its own lane: reading the screen is slow and must not hold up project requests.
         _add_request_routes(router, screen_requests, "/screen/requests")
+
+    if screen_tasks is not None:
+        @router.post("/screen/stop")
+        async def stop_screen() -> dict[str, bool]:
+            """The user left god mode: nothing may go on reading their screen."""
+            return {"stopped": await screen_tasks.stop("the app")}
 
     @router.post("/thread")
     async def current_thread() -> dict[str, str]:

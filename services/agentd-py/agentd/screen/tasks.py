@@ -94,14 +94,15 @@ class ScreenTasks:
         running.add_done_callback(partial(self._finish, task))
         return task.id
 
-    async def stop(self, thread_id: str) -> bool:
+    async def stop(self, asked_from: str) -> bool:
         """Stop the running task; False when there was none to stop. It is stopped whichever
-        conversation started it: after a reset, the user asks from a new one."""
+        conversation started it: after a reset, the user asks from a new one. `asked_from` (a
+        thread, or the app itself) is only for the log."""
         if self._running is None:
             return False
         task, running = self._running
         logger.info("[screen] stopping task %s of %s, asked from %s",
-                    task.id, task.thread_id, thread_id)
+                    task.id, task.thread_id, asked_from)
         running.cancel()
         await asyncio.wait({running})
         return task.state == "stopped"  # it may have ended by itself just before
