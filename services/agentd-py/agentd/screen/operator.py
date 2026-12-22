@@ -81,7 +81,6 @@ class _Run:
     mode: ScreenMode
     on_step: Callable[[str], None]
     system_prompt: str
-    schema: dict[str, object]
     history: list[dict[str, object]] = field(default_factory=list)
     elements: dict[str, Element] = field(default_factory=dict)  # the latest observation's
     steps: int = 0
@@ -117,6 +116,19 @@ def _is_unusable_output(exc: Exception) -> bool:
     return True
 
 
+def _error_kinds(exc: BaseException) -> str:
+    """The types and statuses behind a failure, for the log. Never a message: a parse error,
+    and some providers' errors, quote the model's reply, which can quote the user's screen."""
+    kinds: list[str] = []
+    current: BaseException | None = exc
+    while current is not None:
+        status = getattr(current, "status_code", getattr(current, "status", None))
+        kinds.append(type(current).__name__
+                     + (f" (status {status})" if isinstance(status, int) else ""))
+        current = current.__cause__
+    return " from ".join(kinds)
+
+
 def _untrusted(tool: str, args: dict[str, object], text: str) -> str:
     if not is_injection_defense_enabled():
         return text
@@ -137,11 +149,7 @@ class ScreenOperator:
         a `stopped` outcome instead of raising."""
         run = _Run(
             goal, utterance, mode, on_step,
-            system_prompt=screen_system_prompt(mode, framed=is_injection_defense_enabled()),
-            # The controller's own choice (reasoning/engine.py): older transports lack the flags.
-            schema=screen_step_schema(
-                mode, tight=getattr(self._transport, "supports_oneof_grammar", False),
-                anyof=getattr(self._transport, "supports_anyof_grammar", False)))
+            system_prompt=screen_system_prompt(mode, framed=is_injection_defense_enabled()))
         try:
             summary = await self._work(run)
         except _RunFailed as exc:
@@ -170,9 +178,15 @@ class ScreenOperator:
         raise _RunFailed(_OUT_OF_STEPS)
 
     async def _next_step(self, run: _Run) -> dict[str, object]:
+        # The controller's own choice (reasoning/engine.py), read again for every step: a
+        # transport drops these flags mid-run when its endpoint can't honour a union. Older
+        # transports lack them.
+        schema = screen_step_schema(
+            run.mode, tight=getattr(self._transport, "supports_oneof_grammar", False),
+            anyof=getattr(self._transport, "supports_anyof_grammar", False))
         try:
             reply = await self._transport.generate_json(
-                model=self._model, schema_name="screen_step", schema=run.schema,
+                model=self._model, schema_name="screen_step", schema=schema,
                 system_instructions=run.system_prompt,
                 user_payload=build_step_payload(
                     run.goal, run.utterance, run.mode, run.history,
@@ -182,9 +196,9 @@ class ScreenOperator:
             if stop is not None:
                 raise _RunFailed(describe_access_stop(stop)) from exc
             unusable = _is_unusable_output(exc)
-            logger.warning("[screen] %s: model=%s mode=%s step=%d/%d",
+            logger.warning("[screen] %s: model=%s mode=%s step=%d/%d error=%s",
                            "unusable reply" if unusable else "provider error",
-                           self._model, run.mode, run.steps, self._max_steps, exc_info=exc)
+                           self._model, run.mode, run.steps, self._max_steps, _error_kinds(exc))
             if unusable:
                 raise _UnusableReply(UNREADABLE_REPLY) from exc
             raise _RunFailed(_PROVIDER_FAILED) from exc

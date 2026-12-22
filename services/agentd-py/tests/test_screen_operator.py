@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -236,6 +237,23 @@ async def test_schema_shape_follows_the_transport(oneof: bool, anyof: bool, shap
     assert shape in model.schemas[0]
 
 
+class _DowngradingModel(_Model):
+    """Drops its union support on the first call, as OpenAICompatibleTransport does when an
+    endpoint proves unable to honour strict schemas."""
+
+    async def generate_json(self, **request: Any) -> dict[str, object]:
+        self.supports_anyof_grammar = False
+        return await super().generate_json(**request)
+
+
+@pytest.mark.asyncio
+async def test_a_transport_downgraded_mid_run_gets_the_flat_schema_from_then_on() -> None:
+    model = _DowngradingModel(_observe(), _observe(), _done(), anyof=True)
+    await _run(model, _App(observe=[_screen()]))
+    assert ["anyOf" in schema for schema in model.schemas] == [True, False, False]
+    assert model.schemas[1] == screen_step_schema("read")
+
+
 def test_read_mode_never_offers_pointing() -> None:
     assert "point" not in _types(screen_step_schema("read", tight=True), "oneOf")
     flat = json.dumps(screen_step_schema("read"))
@@ -405,3 +423,22 @@ async def test_other_provider_errors_end_at_once_without_the_raw_text(
         assert outcome == ScreenOutcome(
             "failed", "The model provider returned an error, so I had to stop.", 1)
         assert "test-model" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_logs_never_carry_what_was_said_or_seen(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("DEBUG")
+    secret = "Dear Sam, the offer"
+    unreadable = RuntimeError(f"output is not valid JSON: {secret}")
+    unreadable.__cause__ = ValueError(secret)
+    # Some providers quote the rejected generation in the error itself.
+    refused = _HttpError(secret)
+    unusable: list[Reply] = [unreadable, {"type": secret}, _observe(), refused]
+    broken = _screen(_element("e1", secret, value=[secret]))
+    outcome = await _run(_Model(*unusable), _App(observe=[broken]))
+    assert outcome.state == "failed"
+    assert "RuntimeError" in caplog.text and "ValueError" in caplog.text
+    assert "_HttpError (status 400)" in caplog.text
+    assert "unreadable answer to screen.observe" in caplog.text
+    for private in (secret, "Say today's meetings.", "what meetings do I have today?"):
+        assert private not in caplog.text
