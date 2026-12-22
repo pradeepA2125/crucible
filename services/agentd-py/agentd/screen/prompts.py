@@ -349,6 +349,8 @@ class Element(BaseModel):
     id: str
     # The element that holds this one; None for the window itself, or when it isn't known.
     parent: str | None = None
+    # The nearest unnamed group between it and its parent, when there is one.
+    group: str | None = None
     role: str
     label: str | None = None
     value: str | None = None
@@ -358,12 +360,21 @@ class Element(BaseModel):
     secure: bool = False
     clipped: bool = False
     selected: bool = False
+    dialog: bool = False  # a sheet or a dialog
+
+
+class Group(BaseModel):
+    """An unnamed group. It is no element, since it says nothing, but it holds things together."""
+    id: str
+    parent: str  # the group or element it is in
+    frame: dict[str, object]
 
 
 class Observation(BaseModel):
     app: AppRef
     window: Window = Field(default_factory=Window)
     elements: list[Element]
+    groups: list[Group] = Field(default_factory=list)
     truncated: bool = False
     # The id of the element with the keyboard; None when it isn't known.
     focused: str | None = None

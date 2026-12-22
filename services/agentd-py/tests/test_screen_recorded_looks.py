@@ -1,0 +1,129 @@
+"""What a button belongs to in looks recorded from the real helper: small test pages in Electron
+and a small AppKit window, with made-up names. Each page was recorded as it is (`plain`), with
+Mallory in place of someone (`swapped`), with something of Mallory's or a text more (`inserted`),
+in another order (`moved`), and with only the number of people online changed (`unrelated`).
+
+What pages and apps leave out of a look is not guessed here: Chrome tells nothing of a plain
+`<div>`, and AppKit nothing of a stack view."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from agentd.screen.cards import ApprovalCard, build_card
+from agentd.screen.driving import find_again
+from agentd.screen.prompts import Element, Observation
+from agentd.screen.run import ScreenRun
+
+LOOKS = Path(__file__).parent / "fixtures" / "screen_looks"
+CHANGES = ("swapped", "inserted", "moved", "unrelated")
+SEND_FIELDS = {"chat": "AXTextArea|Message", "comment_form": "AXTextArea|Comment"}
+
+
+@dataclass(frozen=True)
+class Shown:
+    """One button of a page, by its name and its place among those of that name."""
+    page: str
+    button: str
+    at: int
+    next_to: str  # with the row's text first, where the card has one
+    counts_after: tuple[str, ...]  # the changes that leave the approval valid
+
+
+ALL = CHANGES
+NOT_SWAPPED = ("inserted", "moved", "unrelated")
+NOT_ITS_PLACE = ("swapped", "inserted", "unrelated")
+SURE = "This can't be undone., Remove Ben Holt from the team?"
+
+SHOWN = [
+    Shown("members_divs", "Remove", 0, "Anna Berg, anna@example.test, Members", ALL),
+    Shown("members_divs", "Remove", 1, "Ben Holt, ben@example.test, Members", NOT_SWAPPED),
+    Shown("members_divs", "Remove", 2, "Cora Lind, cora@example.test, Members", ALL),
+    # A plain text above the list can be the name of a section, so its number counts.
+    *(Shown(page, "Remove", at, f"{name}, Members, 3 people online", counts)
+      for page in ("members_flat", "native_members") for at, (name, counts) in enumerate((
+          ("Anna Berg", ("swapped", "inserted", "moved")), ("Ben Holt", ("inserted", "moved")),
+          ("Cora Lind", ("swapped", "inserted", "moved"))))),
+    Shown("members_list", "Remove", 0, "Anna Berg, Members", ALL),
+    Shown("members_list", "Remove", 1, "Ben Holt, Members", NOT_SWAPPED),
+    Shown("native_table", "Remove", 0, "Anna Berg, Members", ALL),
+    Shown("native_table", "Remove", 1, "Ben Holt, Members", NOT_SWAPPED),
+    Shown("native_table", "Remove", 2, "Cora Lind, Members", ALL),
+    # The heading is above the first request only, so one that comes in above it counts.
+    *(Shown("requests_nested", name, at, shown, counts) for name in ("Deny", "Approve")
+      for at, (shown, counts) in enumerate((
+          ("3 days off, Anna Berg, Requests", ("swapped", "unrelated")),
+          ("Sent on Monday, Laptop, $1,200, Team West, Ben Holt", NOT_SWAPPED),
+          ("5 days off, Cora Lind", NOT_ITS_PLACE)))),
+    Shown("one_person_twice", "Approve", 0, "May, 3 days off, Anna Berg, Requests", NOT_SWAPPED),
+    Shown("one_person_twice", "Approve", 1, "June, Laptop, $1,200, Anna Berg, Requests",
+          NOT_SWAPPED),
+    Shown("payment", "Pay", 0, "$20.00, To Anna Berg, Payments", ALL),
+    Shown("payment", "Pay", 1, "$50.00, To Ben Holt, Payments", NOT_SWAPPED),
+    Shown("chat", "Send", 0,
+          "The transfer is $50, Hi there, Trip, Emoji, Ben Holt, Anna Berg",
+          ("inserted", "unrelated")),
+    Shown("chat", "Emoji", 0, "The transfer is $50", ("unrelated",)),
+    Shown("comment_form", "Post comment", 0, "Leave a comment",
+          ("swapped", "inserted", "unrelated")),
+    Shown("dialog", "Remove", 0, "Anna Berg, Members", ALL),
+    Shown("dialog", "Remove", 1, "Ben Holt, Members", NOT_SWAPPED),
+    Shown("dialog", "Remove", 2, "Cora Lind, Members", ALL),
+    Shown("dialog", "Remove", 3, f"{SURE}, Please confirm", NOT_SWAPPED),
+    Shown("dialog", "Cancel", 0, f"{SURE}, Please confirm", NOT_SWAPPED),
+    Shown("native_sheet", "Remove", 0, SURE, NOT_SWAPPED),
+    Shown("native_sheet", "Cancel", 0, SURE, NOT_SWAPPED),
+]
+
+
+def _looks(page: str) -> dict[str, Observation]:
+    recorded = json.loads((LOOKS / f"{page}.json").read_text())
+    return {name: Observation.model_validate(look) for name, look in recorded.items()}
+
+
+def _buttons(look: Observation, name: str) -> list[Element]:
+    return [each for each in look.elements if each.role == "AXButton" and each.label == name]
+
+
+def _card(page: str, look: Observation, button: Element) -> ApprovalCard:
+    return build_card({"type": "press", "element_id": button.id}, look, "outward",
+                      last_typed=SEND_FIELDS.get(page))
+
+
+def _said(card: ApprovalCard) -> str:
+    facts = dict(card.facts)
+    return ", ".join(facts[name] for name in ("Row", "Next to it") if name in facts)
+
+
+@pytest.mark.parametrize("shown", SHOWN, ids=lambda each: f"{each.page} {each.button} {each.at}")
+def test_a_recorded_button(shown: Shown) -> None:
+    looks = _looks(shown.page)
+    button = _buttons(looks["plain"], shown.button)[shown.at]
+    card = _card(shown.page, looks["plain"], button)
+    assert _said(card) == shown.next_to and "Note" not in dict(card.facts)
+
+    run = ScreenRun("", "", "drive", lambda _: None, system_prompt="")
+    run.last_typed = SEND_FIELDS.get(shown.page)
+    valid = []
+    for change in CHANGES:
+        found = find_again(run, button, looks["plain"], looks[change])
+        if found is None:
+            continue
+        later = _card(shown.page, looks[change], found)
+        assert card.covers(later)  # the card and the search agree
+        assert _said(card).split(", ")[0] in _said(later)
+        valid.append(change)
+    assert tuple(valid) == shown.counts_after
+
+
+def test_every_named_button_is_in_the_table() -> None:
+    recorded = {
+        (path.stem, str(button.label), at) for path in LOOKS.glob("*.json")
+        for look in [_looks(path.stem)["plain"]]
+        for name in {each.label for each in look.elements if each.role == "AXButton" and each.label}
+        for at, button in enumerate(_buttons(look, name))}
+    senders = {("chat", "Anna Berg", 0), ("chat", "Ben Holt", 0)}  # they do nothing
+    assert recorded - senders == {(each.page, each.button, each.at) for each in SHOWN}

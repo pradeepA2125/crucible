@@ -15,6 +15,7 @@ from typing import Literal, Protocol, TypeVar
 from pydantic import BaseModel
 
 from agentd.driver.requests import HostRequestError, HostRequests
+from agentd.screen.belonging import Belonging, text_around_all
 from agentd.screen.cards import ApprovalCard, build_card, what_they_belong_to
 from agentd.screen.effects import Effect, classify, parse_chord
 from agentd.screen.names import name_or_kind, repeatable_name
@@ -29,7 +30,6 @@ from agentd.screen.reading import (
     LIST_ROLES,
     PRESSABLE_ROLES,
     SEARCH_FIELD_ROLE,
-    Belonging,
     Rect,
     element_by_id,
     equal_controls,
@@ -41,7 +41,6 @@ from agentd.screen.reading import (
     is_same_list,
     place_of,
     read_field,
-    text_around_all,
     texts_inside,
 )
 from agentd.screen.run import (

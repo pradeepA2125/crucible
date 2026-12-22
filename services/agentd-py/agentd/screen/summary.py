@@ -11,6 +11,7 @@ from typing import Literal
 
 from agentd.screen.effects import Effect
 from agentd.screen.names import name_or_kind, repeatable_name
+from agentd.screen.prompts import Observation, one_line
 from agentd.screen.run import ActionRecord
 
 _SUMMARY_MAX = 600  # about 40 seconds of speech
@@ -25,6 +26,7 @@ _DRAFT_ITSELF = "That text was not sent, as far as I can tell."
 _DRAFT_BEFORE = "The text I typed was not sent, as far as I can tell."
 _DRAFT_UNKNOWN = "I can't tell whether the text I typed was sent."
 _NOT_KNOWN = "I can't tell whether anything was sent."
+_MAYBE_FAILED = "I can't tell whether it was sent."
 _NOT_SENT = "As far as I can tell, nothing was sent."
 CLAIM_CORRECTION = (
     "Not finished yet: your summary can be heard as if something was sent, posted, shared, "
@@ -69,6 +71,8 @@ _DENIED = re.compile(
 _DENIES_SENDING = re.compile(
     rf"(?:\b(?:not|never|nothing)|n['’]t)\s+(?:\w+\s+){{0,3}}?(?:{_SENDING_WORDS}|send|post|"
     r"reply|forward|submit|share|publish|deliver)\b|\bunsent\b", re.IGNORECASE)
+
+_QUOTED = re.compile(r"[“\"]([^“”\"]+)[”\"]")
 
 
 def spoken(summary: str) -> str:
@@ -193,18 +197,42 @@ def _on_the_draft(steps: Sequence[ActionRecord], drafted_at: int, sent: Sent) ->
     return _DRAFT_AFTER if drafted_at > last else _DRAFT_BEFORE
 
 
+def _text_in_look(quote: str, look: Observation) -> str | None:
+    """A quoted text as the window shows it."""
+    wanted = one_line(quote).rstrip(".").casefold()
+    for element in look.elements:
+        for text in (element.label, element.value):
+            shown = one_line(text or "")
+            at = shown.casefold().find(wanted)
+            if wanted and at >= 0 and not element.secure:
+                return shown[at:at + len(wanted)]
+    return None
+
+
+def _on_a_failed_send(denials: Sequence[str], look: Observation | None) -> str:
+    """A model can't know that a send failed, but the app may say so."""
+    quotes = [quote for denial in denials for quote in _QUOTED.findall(denial)
+              if _DENIES_SENDING.search(quote)]
+    for quote in quotes:
+        if look is not None and (shown := _text_in_look(quote, look)):
+            return f"{one_line(look.app.name)} shows: {shown}"
+    return _MAYBE_FAILED
+
+
 def finished_summary(
     summary: str, actions: Sequence[ActionRecord], *, drafted_at: int | None,
-    addresses_opened: Collection[int] = (),
+    addresses_opened: Collection[int] = (), last_look: Observation | None = None,
 ) -> str:
     """For a run that ended with `done`: what the records show, then those of the model's own
-    words that they back. What they can't tell is said to be so."""
+    words that they back. What they can't tell is said to be so. `last_look` is where a text
+    that the model quotes from the app must be."""
     steps = sent_steps(actions)
     sent = _was_sent(steps, drafted_at, addresses_opened)
     parts = _sentences(summary)
-    dropped = [part for part in parts if any(
-        not _is_backed(claim, steps, sent, or_unknown=False) for claim in _claims(part))
-        or (sent != "no" and _DENIES_SENDING.search(part))]
+    denials = [part for part in parts if sent != "no" and _DENIES_SENDING.search(part)]
+    dropped = [part for part in parts if part in denials or any(
+        not _is_backed(claim, steps, sent, or_unknown=False)
+        or (denials and _SENDS.fullmatch(claim)) for claim in _claims(part))]
     kept = [part for part in parts if part not in dropped]
     if not steps:
         return spoken(" ".join(
@@ -215,7 +243,11 @@ def finished_summary(
     elif sent != "yes" and any(
             _SENDS.fullmatch(claim) for part in dropped for claim in _claims(part)):
         hedge = _NOT_SENT if sent == "no" else _NOT_KNOWN
-    return spoken(" ".join(part for part in (_approved_sentence(steps), hedge, *kept) if part))
+    failed = _on_a_failed_send(denials, last_look) if denials else ""
+    if hedge and failed == _MAYBE_FAILED:  # said already
+        failed = ""
+    return spoken(" ".join(
+        part for part in (_approved_sentence(steps), hedge, *kept, failed) if part))
 
 
 def ended_summary(sentence: str, actions: Sequence[ActionRecord]) -> str:

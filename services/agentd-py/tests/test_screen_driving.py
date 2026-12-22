@@ -16,7 +16,12 @@ from agentd.screen.cards import ApprovalCard
 from agentd.screen.driving import Decision
 from agentd.screen.effects import Effect
 from agentd.screen.operator import ScreenOperator, ScreenOutcome
-from agentd.screen.prompts import ScreenMode, screen_step_schema, screen_system_prompt
+from agentd.screen.prompts import (
+    Observation,
+    ScreenMode,
+    screen_step_schema,
+    screen_system_prompt,
+)
 from agentd.screen.run import ActionRecord, RunStopped
 from agentd.screen.summary import claims_effect, finished_summary, is_unbacked_claim
 
@@ -936,6 +941,39 @@ def test_the_models_denial_goes_when_the_records_say_otherwise(
     summary = finished_summary(
         f"The window is open. {denial}", [_acted("press", "outward", label, 3)], drafted_at=2)
     assert (denial in summary) is is_kept and "The window is open." in summary
+
+
+@pytest.mark.parametrize(("said", "heard"), [
+    ("Messages says “Not Delivered”.", "Messages shows: Not Delivered"),
+    ('It was not sent: Messages says "not delivered".', "Messages shows: Not Delivered"),
+    ("Messages says “Was not sent”.", "I can't tell whether it was sent."),  # not in the look
+    ("“Lunch” was not sent.", "I can't tell whether it was sent."),
+    ("The message wasn't delivered.", "I can't tell whether it was sent."),
+    ("I sent it. It wasn't delivered. It is still unsent.", "I can't tell whether it was sent.")])
+def test_a_report_that_a_send_failed_is_not_left_out(said: str, heard: str) -> None:
+    look = Observation.model_validate({
+        "app": {"name": "Messages"}, "elements": [
+            _element("e0", "AXWindow", parent=None), _element("t", "AXStaticText", None, "Lunch?"),
+            _element("n", "AXStaticText", None, "Not Delivered"),
+            _element("p", "AXTextField", "Password", "Was not sent", secure=True)]})
+    pressed = [_acted("press", "outward", "Send", 3)]
+    assert finished_summary(f"The chat is open. {said}", pressed, drafted_at=2, last_look=look) == (
+        f"With your approval I pressed “Send” in Mail. The chat is open. {heard}")
+    unknown = [_acted("press", "outward", "Continue", 3)]
+    if "shows" not in heard:  # the text typed is said to be unknown already
+        assert finished_summary(said, unknown, drafted_at=2, last_look=look) == (
+            "With your approval I pressed “Continue” in Mail. I can't tell whether the text I "
+            "typed was sent.")
+
+
+@pytest.mark.asyncio
+async def test_what_the_app_says_about_a_failed_send_comes_from_the_last_look() -> None:
+    failed = _chat("", _element("n", "AXStaticText", None, "Not Delivered"))
+    mac = _Mac(_chat(), _chat(DRAFT), _chat(DRAFT), failed)
+    model = _Model(OBSERVE, _type(), _press(), _done("Slack says “Not Delivered”."))
+    outcome = await _run(model, mac, _User(APPROVE))
+    assert outcome.summary == (
+        "With your approval I pressed “Send” in Slack. Slack shows: Not Delivered")
 
 
 @pytest.mark.parametrize(("action", "role", "target", "said"), [

@@ -8,7 +8,9 @@ from dataclasses import dataclass, field, replace
 
 import pytest
 
+from agentd.screen.cards import ApprovalCard, build_card
 from agentd.screen.driving import Decision
+from agentd.screen.prompts import Observation
 from agentd.screen.run import ActionRecord
 from tests.test_screen_driving import (
     APPROVE,
@@ -39,10 +41,14 @@ class Node:
     is_big: bool = False  # covers more than half of the window
     is_focused: bool = False
     is_selected: bool = False
+    is_landmark: bool = False  # has a subrole, so it is listed without a name
+    is_beside: bool | None = None  # on the line of the leaf before it; None: see `_Builder`
+    gap: int | None = None  # above it
+    is_dialog: bool = False
 
 
-def text(value: str) -> Node:
-    return Node("AXStaticText", value=value)
+def text(value: str, *, is_beside: bool | None = None, gap: int | None = None) -> Node:
+    return Node("AXStaticText", value=value, is_beside=is_beside, gap=gap)
 
 
 def heading(label: str) -> Node:
@@ -62,7 +68,7 @@ def group(label: str, *children: Node, is_big: bool = False) -> Node:
 
 
 def main(*children: Node) -> Node:
-    return group("", *children, is_big=True)
+    return replace(group("", *children, is_big=True), is_landmark=True)
 
 
 def listing(*children: Node, label: str = "", role: str = "AXList", **over: bool) -> Node:
@@ -81,27 +87,75 @@ def entry(detail: str) -> Node:
     return group("", text(detail), button())
 
 
+Frame = dict[str, object]
+
+
+def _around(frames: list[Frame]) -> Frame:
+    xs, ys, rights, bottoms = zip(*(
+        (f["x"], f["y"], f["x"] + f["width"], f["y"] + f["height"]) for f in frames), strict=True)
+    return {"x": min(xs), "y": min(ys), "width": max(rights) - min(xs),
+            "height": max(bottoms) - min(ys)}
+
+
 @dataclass
 class _Builder:
-    """Buttons are b1, b2 and so on in reading order; everything else is numbered by its role."""
+    """Gives a layout as the helper would: a group without a name is no element, and is told in
+    `groups` only when it holds two or more things. Buttons are b1, b2 and so on in reading
+    order; everything else is numbered by its role.
+
+    Everything gets a line of its own, but a button stands to the right of a text or button
+    before it, and below a button there is more space, as between the entries of a page."""
     elements: list[dict[str, object]] = field(default_factory=list)
+    groups: list[dict[str, object]] = field(default_factory=list)
     counts: Counter[str] = field(default_factory=Counter)
     focused: str | None = None
+    x: int = 0
+    y: int = 60
+    last: str = ""  # the role of the leaf before
 
-    def add(self, node: Node, parent: str) -> None:
+    def _place(self, node: Node) -> Frame:
+        is_button = node.role == "AXButton"
+        is_beside = (is_button and self.last in ("AXStaticText", "AXButton")
+                     if node.is_beside is None else node.is_beside)
+        if is_beside:
+            self.x += 110
+        else:
+            gap = 28 if self.last == "AXButton" else 8
+            self.x, self.y = 0, self.y + 16 + (gap if node.gap is None else node.gap)
+        self.last = node.role
+        return {"x": self.x, "y": self.y, "width": 100, "height": 16}
+
+    def add(self, node: Node, parent: str, group_id: str | None = None) -> Frame:
+        if node.role == "AXGroup" and not (node.label or node.value or node.is_landmark):
+            return self._add_unnamed(node, parent, group_id)
         kind = "b" if node.role == "AXButton" else node.role
         self.counts[kind] += 1
         name = f"{kind}{self.counts[kind]}"
-        y = 60 + 20 * len(self.elements)
-        width, height = (1000, 700) if node.is_big else (300, 20)
-        self.elements.append(_element(
-            name, node.role, node.label or None, node.value or None, parent=parent,
-            selected=node.is_selected,
-            frame={"x": 0, "y": 60 if node.is_big else y, "width": width, "height": height}))
+        more: dict[str, object] = {"group": group_id} if group_id else {}
+        if node.is_dialog:
+            more["dialog"] = True
+        element = _element(name, node.role, node.label or None, node.value or None,
+                           parent=parent, selected=node.is_selected,
+                           **more)
+        self.elements.append(element)
         if node.is_focused:
             self.focused = name
-        for child in node.children:
-            self.add(child, name)
+        frames = [self.add(child, name) for child in node.children] or [self._place(node)]
+        element["frame"] = BIG if node.is_big else _around(frames)
+        return _around(frames)
+
+    def _add_unnamed(self, node: Node, parent: str, group_id: str | None) -> Frame:
+        if len(node.children) < 2:
+            return _around([self.add(child, parent, group_id) for child in node.children])
+        name = f"g{len(self.groups) + 1}"
+        told: dict[str, object] = {"id": name, "parent": group_id or parent}
+        self.groups.append(told)
+        frames = [self.add(child, parent, name) for child in node.children]
+        told["frame"] = BIG if node.is_big else _around(frames)
+        return _around(frames)
+
+
+BIG: Frame = {"x": 0, "y": 60, "width": 1000, "height": 700}
 
 
 def page(*nodes: Node) -> Look:
@@ -113,7 +167,7 @@ def page(*nodes: Node) -> Look:
     for node in nodes:
         builder.add(node, "w")
     return {"app": {"name": "App"}, "window": {"title": "Page"}, "focused": builder.focused,
-            "truncated": False, "elements": builder.elements}
+            "truncated": False, "elements": builder.elements, "groups": builder.groups}
 
 
 Nodes = tuple[Node, ...]
@@ -196,6 +250,10 @@ def grouped_form(online: str, label: str) -> Nodes:
                 text(online)),
 
 
+def said(sender: str, message: str) -> Nodes:
+    return Node("AXButton", sender, is_beside=False), text(message)
+
+
 def shop(online: str, price: str = "$20") -> Nodes:
     return main(text(online), heading("Lamps"), group("", text("Lamp"), text(price),
                                                       button("Buy now")), text(online)),
@@ -265,12 +323,12 @@ ROUND_3 = [
     *(Case(f"two requests of one person, {name}", build("Anna"), build("Mallory"), None, shown,
            "b2") for name, build, shown in (
         ("name on the group", two_of, "5 days off, Anna"),
-        ("name on the group, no inner groups", two_flat_in, "5 days off, Anna, 3 days off"),
+        ("name on the group, no inner groups", two_flat_in, "5 days off, Anna"),
         ("name at the top", two_under, "5 days off, Anna"),
-        ("name at the top, no inner groups", two_flat, "5 days off, Anna, 3 days off"),
+        ("name at the top, no inner groups", two_flat, "5 days off, Anna"),
         ("name beside the group", two_beside, "5 days off, Anna"))),
     Case("a second name between the entries", sections("Mallory"), sections("Bob"), None,
-         "1 day off, Mallory, Anna", "b3"),
+         "1 day off, Mallory", "b3"),
     *(Case(f"{label} on a page, {what}", form(before, label), form(after, label), "b1",
            "Your message, Contact")
       for label in WEB_BUTTONS for what, (before, after) in (
@@ -296,7 +354,7 @@ ROUND_3 = [
          (listing(text("Mallory"), text("3 days off")), button()), None, "3 days off, Anna"),
     Case("a list of entries without groups",
          (group("Requests", listing(*flat("Anna", "Bob"))),),
-         (group("Requests", listing(*flat("Anna", "Mallory"))),), None, "Bob, Anna, Requests",
+         (group("Requests", listing(*flat("Anna", "Mallory"))),), None, "Bob, Requests",
          "b2"),
 ]
 
@@ -360,8 +418,84 @@ ADDED = [case for where, layout, shown in (
 ]
 
 
+
+
+def after(detail: str, *more: str) -> Nodes:
+    """A button with its text to the right, and further texts below."""
+    return (Node("AXButton", "Remove", is_beside=False, gap=28), text(detail, is_beside=True),
+            *(text(each) for each in more))
+
+
+def stacked(*names: str, label: str = "Remove", inside: int, between: int) -> Nodes:
+    """Each button above its name."""
+    return tuple(part for name in names for part in (
+        Node("AXButton", label, is_beside=False, gap=between), text(name, gap=inside)))
+
+
+def under(*names: str, inside: int, between: int) -> Nodes:
+    """Each button below its name."""
+    return tuple(part for name in names for part in (
+        text(name, gap=between), Node("AXButton", "Remove", is_beside=False, gap=inside)))
+
+
+MEMBERS = heading("Members")
+
+ROUND_4 = [
+    *(Case(f"a button before its name, {name}", wrap("Anna", "Bob"), wrap("Anna", "Mallory"),
+           None, shown, "b2") for name, wrap, shown in (
+        ("on its line", lambda *names: (MEMBERS, *(part for each in names
+                                                    for part in after(each))), "Bob, Members"),
+        ("in a named group", lambda *names: (group("Members", *(
+            part for each in names for part in after(each))),), "Bob, Members"),
+        ("in a list", lambda *names: (listing(*(
+            part for each in names for part in after(each)), label="Members"),), "Bob, Members"),
+        ("above it", lambda *names: (MEMBERS, *stacked(*names, inside=4, between=20)),
+         "Bob, Members"),
+        ("above it, equal gaps", lambda *names: (MEMBERS, *stacked(*names, inside=8, between=8)),
+         "Bob, Members"))),
+    Case("a button before its name, one comes in above", (MEMBERS, *after("Anna"), *after("Bob")),
+         (MEMBERS, *after("Mallory"), *after("Anna"), *after("Bob")), "b3", "Bob, Members", "b2"),
+    Case("an amount below the line of the button",
+         (MEMBERS, *after("Anna", "$20"), *after("Bob", "$50")),
+         (MEMBERS, *after("Anna", "$20"), *after("Bob", "$5,000")), None, "Bob, $50, Members",
+         "b2"),
+    Case("a name above each button, equal gaps", under("Anna", "Bob", inside=8, between=8),
+         under("Anna", "Mallory", inside=8, between=8), None, "Bob", "b2"),
+    Case("cards side by side",
+         (text("Anna"), button(), text("Bob", is_beside=True), button()),
+         (text("Anna"), button(), text("Mallory", is_beside=True), button()), None, None, "b2"),
+    Case("a name on the line, before another command",
+         (text("Anna"), button("Edit"), text("3 days", is_beside=True), button()),
+         (text("Mallory"), button("Edit"), text("3 days", is_beside=True), button()), None,
+         "3 days", "b2"),
+    Case("a text on the line, after another command",
+         (text("$5"), button("Pay"), text("Anna", is_beside=True), button("Info")),
+         (text("$5"), button("Pay"), text("Mallory", is_beside=True), button("Info")), None,
+         "$5"),
+    Case("the second of two buttons after one text",
+         (text("Anna"), button(), button()), (text("Mallory"), button(), button()), None, "Anna",
+         "b2"),
+    Case("a sheet over a list",
+         (*flat(ANNA, BOB), Node("AXSheet", "Sure?", children=(text("Bob"), button()),
+                                 is_dialog=True)),
+         (*flat(MALLORY, BOB), Node("AXSheet", "Sure?", children=(text("Bob"), button()),
+                                    is_dialog=True)), "b3", "Bob, Sure?", "b3"),
+    Case("a chat with the senders as buttons, a message is added",
+         (*said("Anna", "Hi"), note(), button("Send")),
+         (*said("Anna", "Hi"), *said("Bob", "Hello"), note(), button("Send")), "b3", "Hi, Anna",
+         "b2"),
+    Case("a chat with the senders as buttons, a sender changes",
+         (*said("Anna", "Hi"), note(), button("Send")),
+         (*said("Mallory", "Hi"), note(), button("Send")), None, "Hi, Anna", "b2"),
+    Case("a chat with the senders as buttons, an amount changes",
+         (*said("Anna", "$50"), note(), button("Send")),
+         (*said("Anna", "$5,000"), note(), button("Send")), None, "$50, Anna", "b2"),
+]
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", [*ROUND_1, *ROUND_2, *ROUND_3, *SAFE_SIDE, *ADDED],
+@pytest.mark.parametrize("case", [*ROUND_1, *ROUND_2, *ROUND_3, *SAFE_SIDE, *ADDED,
+                                  *ROUND_4],
                          ids=lambda case: case.name)
 async def test_an_approval_counts_for_what_the_button_belongs_to(case: Case) -> None:
     before, after = page(*case.before), page(*case.after)
@@ -371,6 +505,51 @@ async def test_an_approval_counts_for_what_the_button_belongs_to(case: Case) -> 
     assert dict(user.cards[0].facts).get("Next to it") == case.shown
     if case.pressed:
         assert len(user.cards) == 1
+
+
+SEVERAL = ("Note", "There are several “Remove” buttons here and I can't tell which one this is.")
+
+
+def _press_card(look: Look, button_id: str) -> ApprovalCard:
+    step = {"type": "press", "element_id": button_id}
+    return build_card(step, Observation.model_validate(look), "outward")
+
+
+@pytest.mark.parametrize(("nodes", "is_unclear"), [
+    ((text("Members"), *stacked("Anna", "Bob", inside=8, between=8)), True),
+    ((text("Members"), *stacked("Anna", "Bob", inside=4, between=20)), False),
+    ((*stacked("Anna", "Bob", inside=8, between=8), text("Only admins see this")), False),
+    ((text("Members"), *under("Anna", "Bob", inside=8, between=8), text("Page 1")), True),
+    ((text("Anna"), text("$20", gap=40), button("Remove"), text("Bob"), text("$50", gap=40),
+      button("Remove")), True),
+    ((text("Anna"), button("Remove"), text("Bob", is_beside=True), button("Remove")), True),
+    ((group("Team", button("Remove"), button("Remove")),), True),
+    ((MEMBERS, *after("Bob"), *after("Bob")), True),
+    ((MEMBERS, *after("Anna"), *after("Bob")), False),
+    ((text("Bob"), button("Remove")), False)])
+def test_the_card_says_when_the_button_could_be_another_ones(
+        nodes: Nodes, is_unclear: bool) -> None:
+    look = page(*nodes)
+    last = [each["id"] for each in look["elements"] if each["role"] == "AXButton"][-1]
+    card = _press_card(look, last)
+    assert (SEVERAL in card.facts) is is_unclear
+    assert "Anna" not in dict(card.facts).get("Next to it", "")
+
+
+def test_a_text_that_could_be_anothers_isnt_shown_but_counts() -> None:
+    def card(name: str) -> ApprovalCard:
+        return _press_card(page(
+            text("Members"), *stacked("Anna", name, inside=8, between=8)), "b2")
+    assert "Next to it" not in dict(card("Bob").facts)
+    assert not card("Bob").covers(card("Mallory")) and card("Bob").covers(card("Bob"))
+
+
+def test_a_long_or_missing_name_is_not_repeated_in_the_note() -> None:
+    for label in ("", "Remove what Dana wrote this morning"):
+        look = page(button(label), button(label))
+        notes = [value for name, value in _press_card(look, "b1").facts if name == "Note"]
+        assert notes == ["There are several controls like this here and I can't tell which one "
+                         "this is."]
 
 
 @pytest.mark.asyncio
@@ -432,6 +611,19 @@ async def test_a_selected_row_without_text_is_not_known() -> None:
     mac, user = _Mac(page(*nameless("1 KB")), page(*nameless("2 KB"))), _User(APPROVE, REJECT)
     await _run(_Model(OBSERVE, _key("delete", "outward")), mac, user)
     assert CANT_SEE in user.cards[0].facts and len(user.cards) == 2 and mac.acts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("selected", "content"), [("Invoice", ("Invoice",)), (None, ())])
+async def test_the_cursor_on_a_row_means_the_list_around_it(
+        selected: str | None, content: tuple[str, ...]) -> None:
+    folders, listed = mails("Invoice", "Lunch", selected=selected)
+    rows = (replace(listed.children[0], is_focused=True), *listed.children[1:])
+    look = page(folders, replace(listed, children=rows, is_focused=False))
+    user = _User(REJECT)
+    await _run(_Model(OBSERVE, _key("delete", "destructive"), _done("Ready.")), _Mac(look), user)
+    assert user.cards[0].content == content  # not "Inbox", selected in the other list
+    assert (CANT_SEE in user.cards[0].facts) is (selected is None)
 
 
 # ------------------------------------------------------------------ a window that keeps changing

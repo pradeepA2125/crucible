@@ -151,7 +151,7 @@ class ScreenOperator:
         else:
             return ScreenOutcome("done", finished_summary(
                 summary, run.actions, drafted_at=run.drafted_at,
-                addresses_opened=run.addresses_opened), run.steps)
+                addresses_opened=run.addresses_opened, last_look=run.look), run.steps)
         finally:
             await self._driver.switch_off()
         return ScreenOutcome(state, ended_summary(sentence, run.actions), run.steps)

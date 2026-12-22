@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from uuid import uuid4
 
+from agentd.screen.belonging import Belonging, belongings_of
 from agentd.screen.effects import (
     CardKind as CardKind,
 )
@@ -23,14 +24,13 @@ from agentd.screen.effects import (
     parse_chord,
     press_target,
 )
+from agentd.screen.names import repeatable_name
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     LIST_ROLES,
     SEARCH_FIELD_ROLE,
-    Belonging,
     FieldText,
     Item,
-    belongings_of,
     element_by_id,
     elements_inside,
     equal_controls,
@@ -39,6 +39,7 @@ from agentd.screen.reading import (
     has_same_text,
     is_editable,
     item_of,
+    list_with_cursor,
     place_of,
     read_field,
     row_of,
@@ -186,6 +187,8 @@ def _press_subject(
         facts.append((_NEXT_TO, _shown(
             next_to[:MAX_NEXT_TO_CHARS],
             was_cut=belonging.was_cut or len(next_to) > MAX_NEXT_TO_CHARS)))
+    if belonging.is_unclear:
+        facts.append(_one_of_several(target.name, target.element.role))
     message = message_to_send(observation, element, last_typed, typed)
     # The card quotes it without its name.
     unlisted = () if message is None else (field_key(message),)
@@ -194,6 +197,12 @@ def _press_subject(
         title=f"Press “{label}”?" if label else "Press a button with no name?",
         label=label, facts=tuple(facts), element=target.element,
         can_send_message=target.kind == "send", unlisted=unlisted, belonging=belonging)
+
+
+def _one_of_several(name: str | None, role: str) -> Fact:
+    known = repeatable_name(name or "", role)
+    which = f"“{_name(known)}” buttons" if known and role == "AXButton" else "controls like this"
+    return "Note", f"There are several {which} here and I can't tell which one this is."
 
 
 def _chord_name(chord: Chord | None) -> str:
@@ -221,19 +230,26 @@ def _key_subject(
     keys: object, observation: Observation, last_typed: str | None, typed: Mapping[str, str],
 ) -> _Subject:
     subject = _key_alone(keys, observation, last_typed, typed)
-    focused = focused_element(observation)
-    if focused is None or focused.role not in LIST_ROLES:
+    listing = list_with_cursor(observation)
+    if listing is None or _presses_a_row(keys, observation):
         return subject
-    selected = [item.text for item in selected_items(observation, focused)]
+    selected = [item.text for item in selected_items(observation, listing)]
     if selected and all(selected):
         shown = () if subject.kind == "delete" else (("Selected", _shown(", ".join(selected))),)
         return replace(subject, facts=(*subject.facts, *shown),
                        unlisted=(*subject.unlisted, *selected))
     # Then any row may be the one, so a change in any of them asks again.
     rows = [one_line(part.value or part.label or "")
-            for part in elements_inside(observation, focused) if not part.secure]
+            for part in elements_inside(observation, listing) if not part.secure]
     return replace(subject, facts=(*subject.facts, _UNKNOWN_SELECTION),
                    unlisted=(*subject.unlisted, *rows))
+
+
+def _presses_a_row(keys: object, observation: Observation) -> bool:
+    """Then the card names the row itself."""
+    focused, chord = focused_element(observation), parse_chord(keys)
+    return (focused is not None and focused.role not in LIST_ROLES
+            and chord is not None and chord.key in ("return", "space"))
 
 
 def _key_alone(
@@ -447,8 +463,7 @@ def build_card(
     lost = subject.lost_field
     is_about_items = effect == "destructive" and subject.kind != "send" and lost is None
     # A key acts on the list with the cursor, not on what is selected in another one.
-    within = (subject.element if step.get("type") == "key" and subject.element is not None
-              and subject.element.role in LIST_ROLES else None)
+    within = list_with_cursor(observation) if step.get("type") == "key" else None
     items = (selected_items(observation, within) if is_about_items and subject.can_act_on_items
              else [])
     candidates = [lost] if lost else []
