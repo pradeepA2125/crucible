@@ -1,0 +1,523 @@
+"""Carrying out the steps that act in the user's apps, one at a time: judge what the step does,
+ask the user where that is needed, act, and look at what came of it.
+
+Nothing `outward` or `destructive` happens without a decision from the gate, and only for the
+very thing the card showed."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, replace
+from typing import Literal, Protocol, TypeVar
+
+from pydantic import BaseModel
+
+from agentd.driver.requests import HostRequestError, HostRequests
+from agentd.screen.cards import ApprovalCard, build_card
+from agentd.screen.effects import Effect, classify
+from agentd.screen.prompts import (
+    UNKNOWN_ELEMENT,
+    Element,
+    Observation,
+    one_line,
+    render_observation,
+)
+from agentd.screen.reading import (
+    PRESSABLE_ROLES,
+    Rect,
+    element_by_id,
+    field_key,
+    focused_element,
+    is_editable,
+    place_of,
+    read_field,
+    texts_inside,
+)
+from agentd.screen.run import (
+    ActionRecord,
+    RunFailed,
+    RunStopped,
+    ScreenRun,
+    UnusableReply,
+    ask,
+    is_changed,
+    look_at,
+    raise_if_stopped,
+    untrusted,
+)
+from agentd.screen.summary import NEEDS_APPROVAL
+
+logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+
+DRIVE_OFF_TIMEOUT_SEC = 2.0
+# When to look for the effect of an action, each after the one before: many apps need a moment.
+SETTLE_SEC = (0.0, 0.4, 1.0)
+_MAX_UNCHANGED = 2
+_MAX_REFUSALS = 2
+_MAX_TARGET_CHARS = 60
+_MAX_LABEL_WORDS = 3
+
+SECURE_FIELD = "I can't type into password fields."
+NO_EFFECT = "That didn't work, so I stopped."
+NOT_SENT = "I didn't send it. The draft is still there."
+LEFT_ALONE = "I left it as it was."
+_MESSAGE_CHANGED = "The message changed after you approved, so nothing was sent."
+_CHANGED = "This changed after you approved, so nothing was done."
+_MAY_BE_DONE = "An earlier try was cut off, so this may already have happened. Check the app."
+
+_LOOK_FIRST = "Observe the app first: an action needs a listing to refer to."
+_NOT_A_FIELD = ("Only a text field can be typed into: AXTextField, AXTextArea, AXComboBox or "
+                "AXSearchField.")
+_NO_LINE_BREAK = "A line break can only be typed into an AXTextArea. Leave it out."
+_LISTING = "The window now:"
+_NO_LISTING = "The app couldn't be looked at after that. Observe it before the next step."
+_WAS_DONE = "The step was carried out."
+_NO_CHANGE = ("The step was carried out, but nothing in the window changed. Don't repeat it "
+              "unless there is a reason to expect something else.")
+_NO_ANSWER = ("No answer came, so it isn't known whether the step happened. Don't repeat it. "
+              "Check the listing first.")
+_PAUSED = ("Not carried out: the user took over for a while, or a password was being entered. "
+           "The window may be another one now. Decide again what to do.")
+_NOT_DONE = "Not carried out. The app says:"
+_MAYBE_TYPED = "Part of the text may have been typed. Check the field."
+_NOT_FOUND = ("Not carried out: after the user approved, that control was no longer there or "
+              "could not be told from another one. Decide again what to do.")
+_ASKED_TO_CHANGE = ("Not carried out: the user saw this step and wants something changed first. "
+                    "Their words are the last entry of user_changes.")
+
+_PAUSES = frozenset({"paused", "secure_input"})
+# The window isn't the one the step was chosen from.
+_STALE = frozenset({"window_changed", "gone"})
+
+
+@dataclass(frozen=True)
+class Decision:
+    kind: Literal["approve", "reject", "change"]
+    text: str = ""
+
+
+class ApprovalGate(Protocol):
+    """The user's side of a run. Either method may raise RunFailed or RunStopped, with the
+    sentence the user hears, to end it. A HostRequestError ends it too."""
+
+    async def ask(self, card: ApprovalCard) -> Decision:
+        """Show the card and wait for the user's decision. Everything about the card is the
+        gate's: resting the helper before it, closing it, and driving on after the decision."""
+
+    async def while_paused(self) -> None:
+        """Return once the user has given the control back."""
+
+
+class _Acted(BaseModel):
+    ok: bool
+    reason: str = ""
+    sentence: str = ""
+
+
+@dataclass
+class _Attempt:
+    """One acting step under way. Its result is kept up to date, so that the record is true
+    whenever the run ends."""
+    step: dict[str, object]
+    look: Observation | None
+    effect: Effect
+    app: str
+    target: str
+    result: str = "not_done"
+
+    @property
+    def kind(self) -> str:
+        return str(self.step["type"])
+
+
+@dataclass(frozen=True)
+class _Result:
+    words: str
+    look: Observation | None = None
+    has_looked: bool = True
+
+
+# ---------------------------------------------------------------- comparing looks
+
+
+def _is_same_place(one: Rect | None, other: Rect | None) -> bool:
+    if one is None or other is None:
+        return False
+    return all(abs(a - b) <= 1 for a, b in (
+        (one.x, other.x), (one.y, other.y), (one.width, other.width),
+        (one.height, other.height)))
+
+
+def find_again(element: Element, look: Observation) -> Element | None:
+    """The same control in a later look, where its id can be another one's. None when it is gone
+    or can't be told apart."""
+    same = [other for other in look.elements
+            if (other.role, other.label, other.value) == (
+                element.role, element.label, element.value)]
+    is_named = bool((element.label or "").strip() or (element.value or "").strip())
+    if len(same) == 1 and is_named:
+        return same[0]
+    there = [other for other in same if _is_same_place(place_of(other), place_of(element))]
+    return there[0] if len(there) == 1 else None
+
+
+def _moved_to(
+    step: dict[str, object], before: Observation, after: Observation,
+) -> dict[str, object] | None:
+    """The step for a later look; None when what it acts on isn't there any more."""
+    if step["type"] == "key":
+        # The text around the cursor may differ: that is for the card to show.
+        old, new = focused_element(before), focused_element(after)
+        if old is None or new is None:
+            return step if old is new else None
+        return step if field_key(old) == field_key(new) else None
+    element = element_by_id(before, step["element_id"])
+    found = find_again(element, after) if element else None
+    return {**step, "element_id": found.id} if found else None
+
+
+# ---------------------------------------------------------------- what is recorded
+
+
+def _holds_one_of(text: str, typed: Iterable[str]) -> bool:
+    name = one_line(text).casefold()
+    is_sentence = len(name.split()) > _MAX_LABEL_WORDS  # may show a part of a longer text
+    return any(re.search(rf"(?<!\w){re.escape(part)}(?!\w)", name) is not None
+               or (is_sentence and name in part)
+               for typed_text in typed if (part := one_line(typed_text).casefold()))
+
+
+def _target_name(look: Observation, element: Element, typed: Iterable[str]) -> str:
+    """The control's label, or a button's caption. Empty when it has none, or when it repeats
+    something that was typed."""
+    name = element.label or ""
+    if not name.strip() and element.role in PRESSABLE_ROLES:
+        name = " ".join(texts_inside(look, element))
+    return "" if _holds_one_of(name, typed) else one_line(name, _MAX_TARGET_CHARS)
+
+
+def _doing(attempt: _Attempt) -> str:
+    """What the user sees while the step is carried out."""
+    target = attempt.target
+    return {
+        "press": f"Pressing {target or 'a button'}",
+        "type": f"Typing into {target or 'a text field'}",
+        "key": f"Pressing {target}",
+        "scroll": "Scrolling",
+    }.get(attempt.kind, f"Opening {attempt.app}")
+
+
+class Driver:
+    def __init__(self, requests: HostRequests, gate: ApprovalGate,
+                 on_action: Callable[[ActionRecord], None] | None = None) -> None:
+        self._requests = requests
+        self._gate = gate
+        self._on_action = on_action
+
+    async def switch_on(self) -> None:
+        await _or_end(self._requests.call("screen.drive", {"state": "on"}))
+
+    async def switch_off(self) -> None:
+        """Must follow every run, since a stop holds until then. It has a task of its own, so a
+        cancelled run still sends it, and it is bounded, so nobody waits long for it."""
+        sending = asyncio.create_task(self._send_off())
+        while not sending.done():
+            try:
+                await asyncio.shield(sending)
+            except asyncio.CancelledError:
+                continue  # the run is over either way
+
+    async def _send_off(self) -> None:
+        try:
+            await asyncio.wait_for(
+                self._requests.call("screen.drive", {"state": "off"}), DRIVE_OFF_TIMEOUT_SEC)
+        except (TimeoutError, HostRequestError) as exc:
+            logger.warning("[screen] could not switch driving off: %s", type(exc).__name__)
+
+    async def carry_out(self, run: ScreenRun, step: dict[str, object]) -> None:
+        """Do one acting step and record its result in the history."""
+        attempt = self._attempt_for(run, step)
+        try:
+            result = await self._attempt(run, attempt)
+        finally:
+            self._note(run, attempt)
+        words, listing = result.words, ""
+        if result.look is not None:
+            words = f"{words} {_LISTING}"
+            listing = untrusted(
+                "observe", {}, render_observation(result.look, for_acting=True))
+        elif result.has_looked:
+            words = f"{words}\n{_NO_LISTING}"
+        run.record(step, attempt.kind, words, listing)
+
+    def _note(self, run: ScreenRun, attempt: _Attempt) -> None:
+        record = ActionRecord(run.steps, attempt.kind, attempt.effect, attempt.app,
+                              attempt.target, attempt.result)
+        run.actions.append(record)
+        if self._on_action is None:
+            return
+        try:
+            self._on_action(record)
+        except Exception as exc:  # noqa: BLE001 — a lost record must not hide how the run ended
+            logger.error("[screen] could not note an action: %s", type(exc).__name__)
+
+    # ------------------------------------------------------------ before acting
+
+    def _attempt_for(self, run: ScreenRun, step: dict[str, object]) -> _Attempt:
+        """Checks that the step can be meant; a correction for the model otherwise."""
+        kind, look = str(step["type"]), run.look
+        if kind == "open_app":
+            app = one_line(str(step["app"]))
+            return _Attempt({**step, "app": app}, look, "read", app, "")
+        if look is None or look.observation is None:
+            raise UnusableReply(_LOOK_FIRST, step)
+        app = one_line(look.app.name)
+        if kind == "key":
+            return _Attempt(step, look, classify(step, look, run.typed), app, str(step["keys"]))
+        element = element_by_id(look, str(step["element_id"]).strip())
+        if element is None:
+            raise UnusableReply(UNKNOWN_ELEMENT, step)
+        step = {**step, "element_id": element.id}
+        typed = list(run.typed_texts)
+        if kind == "type":
+            _check_text(step, element)
+            typed.append(str(step["text"]))
+        effect: Effect = "read" if kind == "scroll" else classify(step, look, run.typed)
+        return _Attempt(step, look, effect, app, _target_name(look, element, typed))
+
+    async def _attempt(self, run: ScreenRun, attempt: _Attempt) -> _Result:
+        if _is_in_secure_field(attempt):
+            attempt.result = "secure_field"
+            return self._refused(run, SECURE_FIELD, SECURE_FIELD)
+        if attempt.effect in NEEDS_APPROVAL:
+            try:
+                held_back = await self._ask_first(run, attempt)
+            except HostRequestError as exc:
+                sentence = run.host_failed(exc)
+                return _Result(f"{_NOT_DONE}\n{untrusted(attempt.kind, {}, sentence)}")
+            if held_back is not None:
+                return held_back
+        return await self._act(run, attempt)
+
+    async def _ask_first(self, run: ScreenRun, attempt: _Attempt) -> _Result | None:
+        """None once the user approved exactly what is there now."""
+        look = attempt.look
+        assert look is not None  # only opening an app goes without, and that never asks
+        card = self._card(run, attempt, look)
+        while True:
+            decision = await _or_end(self._gate.ask(card))
+            if decision.kind == "change":
+                attempt.result = "change_requested"
+                run.user_changes.append(decision.text.strip())
+                return _Result(_ASKED_TO_CHANGE, has_looked=False)
+            if decision.kind != "approve":
+                attempt.result = "rejected"
+                raise RunStopped(NOT_SENT if card.kind == "send" else LEFT_ALONE)
+            fresh = await look_at(self._requests, look.app.bundle_id or look.app.name)
+            step = _moved_to(attempt.step, look, fresh)
+            run.look = fresh
+            if step is None or fresh.observation is None:
+                return _Result(_NOT_FOUND, fresh)
+            attempt.step, attempt.look, look = step, fresh, fresh
+            judged = classify(step, fresh, run.typed)
+            if judged in NEEDS_APPROVAL:
+                attempt.effect = judged
+            approved, card = card, self._card(run, attempt, look)
+            if card.fingerprint() == approved.fingerprint():
+                return None
+            card = _with_note(
+                card, _MESSAGE_CHANGED if approved.kind == "send" else _CHANGED)
+
+    @staticmethod
+    def _card(run: ScreenRun, attempt: _Attempt, look: Observation) -> ApprovalCard:
+        card = build_card(attempt.step, look, attempt.effect,
+                          last_typed=run.last_typed, typed=run.typed)
+        tries = [action.result for action in run.actions
+                 if (action.action, action.app, action.target) == (
+                     attempt.kind, attempt.app, attempt.target)]
+        return _with_note(card, _MAY_BE_DONE) if tries[-1:] == ["uncertain"] else card
+
+    # ------------------------------------------------------------ acting
+
+    async def _act(self, run: ScreenRun, attempt: _Attempt) -> _Result:
+        run.announce(_doing(attempt))
+        before = attempt.look
+        if attempt.kind == "type":
+            _note_typing(run, attempt)
+        attempt.result = "uncertain"  # from here on it may happen, whatever comes back
+        try:
+            acted = await ask(self._requests, _Acted, "screen.act", _act_args(attempt))
+        except HostRequestError as exc:
+            sentence = run.host_failed(exc)
+            return _Result(f"{_NO_ANSWER}\n{untrusted(attempt.kind, {}, sentence)}",
+                           await self._look_once(run))
+        run.host_errors = 0
+        if not acted.ok:
+            return await self._not_done(run, attempt, acted)
+        run.refusals = 0
+        attempt.result = "done"
+        if attempt.kind == "type":
+            _note_typed(run, attempt)
+        after = await self._look_after(run, attempt)
+        if after is None:
+            return _Result(_WAS_DONE)
+        run.look = after
+        if before is None or is_changed(
+                before, after, with_places=attempt.kind == "scroll"):
+            run.unchanged = 0
+            return _Result(_WAS_DONE, after)
+        attempt.result = "no_change"
+        self._count_unchanged(run)
+        return _Result(_NO_CHANGE, after)
+
+    async def _not_done(self, run: ScreenRun, attempt: _Attempt, acted: _Acted) -> _Result:
+        reason, sentence = acted.reason, one_line(acted.sentence)
+        is_partly_typed = attempt.kind == "type" and reason in _PAUSES | _STALE
+        attempt.result = "uncertain" if is_partly_typed else reason or "not_done"
+        said = f"{_NOT_DONE}\n{untrusted(attempt.kind, {}, sentence)}"
+        if reason == "refused":
+            return self._refused(run, sentence, said)
+        run.refusals = 0
+        if reason in _PAUSES:
+            await _or_end(self._gate.while_paused())
+            said = _PAUSED
+        if is_partly_typed:
+            said = f"{said}\n{_MAYBE_TYPED}"
+        if reason in _PAUSES:
+            return _Result(said, await self._look_once(run))
+        if reason not in _STALE:
+            self._count_unchanged(run)
+            return _Result(said, has_looked=False)
+        before = run.look
+        after = await self._look_once(run)
+        if before is not None and after is not None and not is_changed(before, after):
+            self._count_unchanged(run)
+        else:
+            run.unchanged = 0
+        return _Result(said, after)
+
+    @staticmethod
+    def _refused(run: ScreenRun, sentence: str, said: str) -> _Result:
+        run.refusals += 1
+        if run.refusals >= _MAX_REFUSALS:
+            raise RunFailed(sentence)
+        return _Result(said, has_looked=False)
+
+    @staticmethod
+    def _count_unchanged(run: ScreenRun) -> None:
+        run.unchanged += 1
+        if run.unchanged >= _MAX_UNCHANGED:
+            raise RunFailed(NO_EFFECT)
+
+    # ------------------------------------------------------------ looking
+
+    async def _look_once(self, run: ScreenRun) -> Observation | None:
+        """At whatever is in front now. None when that can't be looked at; ids from before
+        must then not be used."""
+        run.look = None
+        try:
+            run.look = await look_at(self._requests)
+        except HostRequestError as exc:
+            raise_if_stopped(exc)
+        return run.look
+
+    async def _look_after(self, run: ScreenRun, attempt: _Attempt) -> Observation | None:
+        """The window once the step shows an effect, or as it still is after a while. The last
+        look is at the app in front, since a link can open another one."""
+        before = attempt.look
+        app = attempt.app
+        if attempt.kind != "open_app" and before is not None:
+            app = before.app.bundle_id or before.app.name
+        latest: Observation | None = None
+        run.look = None
+        for at, delay in enumerate(SETTLE_SEC, start=1):
+            await asyncio.sleep(delay)
+            try:
+                latest = await look_at(self._requests, "" if at == len(SETTLE_SEC) else app)
+            except HostRequestError as exc:
+                raise_if_stopped(exc)
+                continue
+            if before is None or is_changed(
+                    before, latest, with_places=attempt.kind == "scroll"):
+                break
+        return latest
+
+
+async def _or_end(asked: Awaitable[_T]) -> _T:
+    """For what a run can't go on without: a failure ends it."""
+    try:
+        return await asked
+    except HostRequestError as exc:
+        raise_if_stopped(exc)
+        raise RunFailed(one_line(str(exc))) from exc
+
+
+def _is_in_secure_field(attempt: _Attempt) -> bool:
+    if attempt.look is None or attempt.kind not in ("type", "key"):
+        return False
+    element = (focused_element(attempt.look) if attempt.kind == "key"
+               else element_by_id(attempt.look, attempt.step["element_id"]))
+    return element is not None and element.secure
+
+
+def _check_text(step: dict[str, object], element: Element) -> None:
+    """What the helper would refuse in any case, found before the user is asked."""
+    if element.secure:
+        return  # refused with its own sentence
+    if not is_editable(element):
+        raise UnusableReply(_NOT_A_FIELD, step)
+    if "\n" in str(step["text"]) and element.role != "AXTextArea":
+        raise UnusableReply(_NO_LINE_BREAK, step)
+
+
+def _with_note(card: ApprovalCard, note: str) -> ApprovalCard:
+    return replace(card, note=" ".join(part for part in (note, card.note) if part))
+
+
+def _act_args(attempt: _Attempt) -> dict[str, object]:
+    """The step as the desktop app takes it (apps/desktop/src/screen/ops.ts)."""
+    step, look = attempt.step, attempt.look
+    if attempt.kind == "open_app":
+        return {"action": "open", "app": step["app"]}
+    assert look is not None and look.observation is not None  # checked before the attempt
+    args: dict[str, object] = {"action": attempt.kind, "observation": look.observation}
+    if attempt.kind == "key":
+        return {**args, "key": step["keys"]}
+    args["element"] = step["element_id"]
+    if attempt.kind == "type":
+        args |= {"text": step["text"], "replace": bool(step.get("replace"))}
+    elif attempt.kind == "scroll":
+        args["direction"] = step["direction"]
+    return args
+
+
+def _typed_field(attempt: _Attempt) -> tuple[Observation, Element]:
+    assert attempt.look is not None  # checked before the attempt
+    field = element_by_id(attempt.look, attempt.step["element_id"])
+    assert field is not None
+    return attempt.look, field
+
+
+def _note_typing(run: ScreenRun, attempt: _Attempt) -> None:
+    """Before the text goes out: from now on the field may hold some of it."""
+    _, field = _typed_field(attempt)
+    run.last_typed = field_key(field)
+    run.typed.setdefault(run.last_typed, "")
+    run.typed_texts.append(str(attempt.step["text"]))
+
+
+def _note_typed(run: ScreenRun, attempt: _Attempt) -> None:
+    """Keeps all of what the operator put in the field. Where the user's text stands too, what
+    is noted differs from what the field holds, so replacing it asks."""
+    look, field = _typed_field(attempt)
+    key, text = field_key(field), str(attempt.step["text"])
+    present = read_field(look, field)
+    is_empty = present.is_complete and not present.text.strip()
+    is_own = present.text.strip() == run.typed[key].strip()
+    if not attempt.step.get("replace") and not is_empty:
+        text = run.typed[key] + text if is_own else ""
+    run.typed[key] = text

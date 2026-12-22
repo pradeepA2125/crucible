@@ -224,6 +224,8 @@ def _every_schema_we_send() -> list[tuple[str, dict[str, object]]]:
         ("screen_step_read_anyof", screen_step_schema("read", anyof=True)),
         ("screen_step_guide_flat", screen_step_schema("guide")),
         ("screen_step_read_flat", screen_step_schema("read")),
+        ("screen_step_drive_anyof", screen_step_schema("drive", anyof=True)),
+        ("screen_step_drive_flat", screen_step_schema("drive")),
     ]
     for phase in ("ACTIVE", "PLAN", "AGENT", "DRIVER"):
         out.append((f"controller_{phase}_v2_anyof",

@@ -18,7 +18,7 @@ from typing import cast, get_args
 from agentd.chat.driven import READING_MAX_CHARS
 from agentd.chat_history.tool_source import CHAT_RESULT_MAX_CHARS, fit_rows
 from agentd.driver.requests import HostRequestError, HostRequests, HostTimeout
-from agentd.screen.prompts import ScreenMode
+from agentd.screen.prompts import LookMode
 from agentd.screen.tasks import ScreenBusy, ScreenClosed, ScreenTasks
 from agentd.tools.registry import ToolDefinition, ToolOutput
 
@@ -118,7 +118,7 @@ _SCREEN_DEFINITIONS = [
                 {"goal": {"type": "string", "description":
                           "What to find out or point at, complete enough to act on alone. The "
                           "user's own words are sent with it automatically."},
-                 "mode": {"type": "string", "enum": list(get_args(ScreenMode))}},
+                 "mode": {"type": "string", "enum": list(get_args(LookMode))}},
                 ["goal", "mode"]),
     _definition("stop_screen", "Stop looking at the screen.", {}, []),
     _definition("screen_result", "What the last finished look at the screen found.", {}, []),
@@ -404,11 +404,11 @@ class DriverToolSource:
         goal, mode = args.get("goal"), args.get("mode")
         if not isinstance(goal, str) or not goal.strip() or len(goal) > READING_MAX_CHARS:
             raise _Refused(_BAD_GOAL)
-        if mode not in get_args(ScreenMode):
+        if mode not in get_args(LookMode):
             raise _Refused("mode must be read or guide.")
         try:
             self._screen_tasks().start(
-                self._thread_id, goal.strip(), utterance, cast(ScreenMode, mode))
+                self._thread_id, goal.strip(), utterance, cast(LookMode, mode))
         except ScreenBusy as busy:
             return self._working_on(busy)
         except ScreenClosed:
