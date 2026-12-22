@@ -108,6 +108,8 @@ _TEXT_ROLES = _ROW_ROLES | {"AXStaticText"}
 # A press on a text in one of these presses what holds it.
 _HOLDER_ROLES = _ROW_ROLES | (_CONTROL_ROLES - PRESSABLE_ROLES) | {"AXGroup"}
 _HARMLESS_WITHOUT_NAME = _TEXT_ROLES | {"AXDisclosureTriangle"}
+# Some editors have the cursor in one of these instead of in a text field.
+_MAY_BE_EDITORS = frozenset({"AXWebArea", "AXGroup", "AXScrollArea"})
 # Return on one of these opens or renames an item, or runs a search.
 _RETURN_IS_LOCAL = frozenset({
     SEARCH_FIELD_ROLE, "AXRow", "AXOutlineRow", "AXCell", "AXTable", "AXOutline", "AXList"})
@@ -211,9 +213,8 @@ def _content_rule(text: str) -> LabelRule | None:
 
 
 def _link_rule(text: str) -> LabelRule | None:
-    """A link that says no more than "OK" or "Continue" is a button."""
-    rule = _PHRASES.get(tuple(_words(text)))
-    return rule if rule and rule.effect == "outward" else _content_rule(text)
+    """A link that says no more than "OK" or "Order" is a button."""
+    return _PHRASES.get(tuple(_words(text))) or _content_rule(text)
 
 
 def _is_file_name(text: str) -> bool:
@@ -238,6 +239,7 @@ class PressTarget:
     effect: Effect
     name: str | None  # the text it was judged by
     rule: LabelRule | None = None
+    is_command: bool = False  # `name` says what a button does, not what it shows
 
     @property
     def strength(self) -> tuple[int, int]:
@@ -246,7 +248,7 @@ class PressTarget:
 
     @property
     def kind(self) -> CardKind:
-        is_clear = (self.element.role in _COMMAND_ROLES and self.name is not None
+        is_clear = (self.is_command and self.name is not None
                     and len(_words(self.name)) <= _CLEAR_COMMAND_WORDS)
         return self.rule.kind if self.rule and is_clear else "other"
 
@@ -254,7 +256,7 @@ class PressTarget:
 def _judged(
     element: Element, texts: list[str], rule_of: Callable[[str], LabelRule | None],
 ) -> list[PressTarget]:
-    return [PressTarget(element, rule.effect, text, rule)
+    return [PressTarget(element, rule.effect, text, rule, rule_of is _command_rule)
             for text in texts if (rule := rule_of(text))]
 
 
@@ -413,6 +415,18 @@ def is_reload(chord: Chord | None) -> bool:
     return chord is not None and chord.key == "r" and "cmd" in chord.modifiers
 
 
+def drafts_lost_by_reload(
+    observation: Observation, typed: Mapping[str, str],
+) -> list[Element]:
+    """The larger text fields, and whatever has the cursor, with text that isn't the
+    operator's. An address bar without the cursor keeps its text."""
+    return [element for element in observation.elements
+            if (element.role == "AXTextArea" or (
+                element.id == observation.focused
+                and (is_editable(element) or element.role in _MAY_BE_EDITORS)))
+            and _overwrite_effect(element, observation, typed) == "destructive"]
+
+
 def _key_effect(
     chord: Chord | None, observation: Observation, typed: Mapping[str, str],
 ) -> Effect:
@@ -438,8 +452,9 @@ def _key_effect(
         if not is_pressed_by_space(focused):
             return "destructive"
         return press_target(observation, focused).effect
-    if is_reload(chord) and focused is not None and is_editable(focused):
-        return _overwrite_effect(focused, observation, typed)
+    if is_reload(chord):
+        is_losing = focused is None or drafts_lost_by_reload(observation, typed)
+        return "destructive" if is_losing else "write"
     is_harmless = (chord.key in _NAVIGATION_KEYS if not chord.modifiers
                    else "cmd" in chord.modifiers and chord.key in _COMMAND_KEYS)
     # ⇧⌘D sends in Mail; every other chord left here is one the helper doesn't know.

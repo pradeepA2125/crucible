@@ -17,6 +17,7 @@ from agentd.screen.effects import (
     Chord,
     Effect,
     control_names,
+    drafts_lost_by_reload,
     is_pressed_by_space,
     is_reload,
     parse_chord,
@@ -140,12 +141,16 @@ class _Subject:
     facts: tuple[Fact, ...]
     element: Element | None
     lost_field: Element | None = None  # the field whose text can be lost
+    can_send_message: bool = False
+    can_act_on_items: bool = True  # on the selected rows
 
 
 def _press_subject(observation: Observation, element: Element) -> _Subject:
     target = press_target(observation, element)
     label = _name(target.name) if target.name else ""
-    names = control_names(target.element) or ([target.name] if target.name else [])
+    names = control_names(target.element)
+    if target.name and target.name not in names:
+        names.append(target.name)
     facts: list[Fact] = [("Button", _shown(", ".join(names)) if names else "No name")]
     own_names = control_names(element)
     if target.element.id != element.id and own_names:
@@ -157,7 +162,8 @@ def _press_subject(observation: Observation, element: Element) -> _Subject:
     return _Subject(
         kind=target.kind,
         title=f"Press “{label}”?" if label else "Press a button with no name?",
-        label=label, facts=tuple(facts), element=target.element)
+        label=label, facts=tuple(facts), element=target.element,
+        can_send_message=target.kind == "send")
 
 
 def _chord_name(chord: Chord | None) -> str:
@@ -182,7 +188,7 @@ def _key_kind(chord: Chord | None, focused: Element | None, has_typed: bool) -> 
 
 
 def _key_subject(
-    keys: object, observation: Observation, last_typed: str | None,
+    keys: object, observation: Observation, last_typed: str | None, typed: Mapping[str, str],
 ) -> _Subject:
     focused = focused_element(observation)
     chord = parse_chord(keys)
@@ -196,21 +202,36 @@ def _key_subject(
     if is_space and focused is not None and not is_in_field and not is_pressed_by_space(focused):
         names = control_names(focused)
         cursor = (("Cursor in", _shown(", ".join(names))),) if names else ()
-        return _Subject("other", title, "", (fact, *cursor, _TYPES_SPACE), focused)
+        return _Subject("other", title, "", (fact, *cursor, _TYPES_SPACE), focused,
+                        can_act_on_items=False)
+    if is_reload(chord):
+        return _reload_subject(title, fact, observation, typed)
     if focused is not None and not is_in_field and (is_space or is_return):
         pressed = _press_subject(observation, focused)
         facts = (fact, *pressed.facts)
         if is_space:
             return replace(pressed, facts=facts)
         # Return may press the window's default button instead, so the card names the key.
-        return _Subject("other", title, "", facts, focused)
+        return _Subject("other", title, "", facts, focused, can_send_message=True)
     if is_delete and focused is None:
         return _Subject("other", title, "", (fact, _UNKNOWN_CURSOR), None)
-    can_lose_text = is_in_field and (is_space or is_delete or is_reload(chord))
+    can_lose_text = is_in_field and (is_space or is_delete)
     return _Subject(
         kind=_key_kind(chord, focused, last_typed is not None), title=title,
-        label="Delete", facts=(fact, _RELOADS) if is_reload(chord) else (fact,),
-        element=focused, lost_field=focused if can_lose_text else None)
+        label="Delete", facts=(fact,), element=focused,
+        lost_field=focused if can_lose_text else None, can_send_message=True)
+
+
+def _reload_subject(
+    title: str, fact: Fact, observation: Observation, typed: Mapping[str, str],
+) -> _Subject:
+    focused = focused_element(observation)
+    drafts = drafts_lost_by_reload(observation, typed)
+    # The one with the cursor is quoted, any other is listed with the fields.
+    lost = focused if focused in drafts else next(iter(drafts), None)
+    cursor = () if focused else (_UNKNOWN_CURSOR,)
+    return _Subject("other", title, "", (fact, _RELOADS, *cursor), lost or focused,
+                    lost_field=lost, can_act_on_items=False)
 
 
 def _type_subject(step: Mapping[str, object], field: Element) -> _Subject:
@@ -226,10 +247,11 @@ def _type_subject(step: Mapping[str, object], field: Element) -> _Subject:
 
 def _subject(
     step: Mapping[str, object], observation: Observation, last_typed: str | None,
+    typed: Mapping[str, str],
 ) -> _Subject:
     kind = step.get("type")
     if kind == "key":
-        return _key_subject(step.get("keys"), observation, last_typed)
+        return _key_subject(step.get("keys"), observation, last_typed, typed)
     element = element_by_id(observation, step.get("element_id"))
     if kind == "press" and element is not None:
         return _press_subject(observation, element)
@@ -335,13 +357,14 @@ def build_card(
 ) -> ApprovalCard:
     """`last_typed` is the `field_key` of the field the operator typed into last. `typed`, as
     for `classify`, tells apart two fields with that key."""
-    subject = _subject(step, observation, last_typed)
+    subject = _subject(step, observation, last_typed, typed or {})
     fields = _filled_fields(observation)
     lost = subject.lost_field
     is_about_items = effect == "destructive" and subject.kind != "send" and lost is None
-    items = selected_items(observation) if is_about_items else []
+    items = (selected_items(observation) if is_about_items and subject.can_act_on_items
+             else [])
     candidates = [lost] if lost else []
-    if lost is None and not is_about_items:
+    if lost is None and not is_about_items and subject.can_send_message:
         candidates = _message_candidates(observation, fields, last_typed, typed or {})
     quoted = candidates[0] if len(candidates) == 1 else None
     quoted_text = read_field(observation, quoted) if quoted else FieldText("", True)

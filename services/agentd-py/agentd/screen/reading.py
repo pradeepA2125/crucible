@@ -22,6 +22,7 @@ _TEXT_PARTS = frozenset({"AXStaticText", "AXLink", "AXImage"})
 _LIST_ROW_ROLES = frozenset({"AXRow", "AXOutlineRow"})
 _CLIPPING_ROLES = frozenset({"AXScrollArea", "AXWindow"})
 _ATTACHMENT = "\ufffc"  # stands in a value for something that isn't text
+_TAKEN = "\0"
 _EDGE = 1.0  # points neighbours may overlap, or an element stick out of the one it is in
 
 Point = tuple[float, float]
@@ -179,10 +180,10 @@ def read_field(observation: Observation, field: Element) -> FieldText:
     is_readable = not any(_is_unread(part, parts) for part in parts)
     shown = _shown_parts(observation, field, parts)
     if field.value:
-        extra = [text for part, text in shown if not _is_in_value(part, text, field.value)]
+        extra, is_matched = _beside_value(field.value, shown)
         return FieldText(
             "\n".join([field.value, *extra]),
-            is_readable and not field.clipped and _ATTACHMENT not in field.value
+            is_readable and is_matched and not field.clipped and _ATTACHMENT not in field.value
             and not may_miss_children(observation, field))
     is_readable = (
         is_readable and not observation.truncated and place_of(field) is not None
@@ -209,11 +210,11 @@ def _is_unread(part: Element, parts: list[Element]) -> bool:
 
 
 def _part_text(part: Element) -> str:
-    """Everything a part of a field says. An attachment or a pop-up can have a label and a
-    value."""
-    if part.role in _TEXT_PARTS or part.secure:
+    """Everything a part of a field says: a link or a pop-up can have a label and a value."""
+    if part.role == "AXStaticText" or part.secure:
         return _text_of(part)
-    return ": ".join(text.strip() for text in (part.label, part.value) if text and text.strip())
+    texts = [text.strip() for text in (part.label, part.value) if text and text.strip()]
+    return ": ".join(dict.fromkeys(texts))
 
 
 def _shown_parts(
@@ -233,10 +234,21 @@ def _is_repeated(observation: Observation, part: Element, texts: dict[str, str])
                for holder in elements_around(observation, part) if holder.id in texts)
 
 
-def _is_in_value(part: Element, text: str, value: str) -> bool:
-    # An image or a file can be called like a word in the text, so only text can be in it.
-    return (part.role in ("AXStaticText", "AXLink")
-            and _without_spaces(text) in _without_spaces(value))
+def _beside_value(value: str, shown: list[tuple[Element, str]]) -> tuple[list[str], bool]:
+    """The texts of a field that its value leaves out, and whether that could be told. Each text
+    takes its own place in the value, since a file can be called like a word in it."""
+    rest = _without_spaces(value)
+    extra: list[str] = []
+    has_matched_text = False
+    for part, text in shown:
+        wanted = _without_spaces(text)
+        if part.role in ("AXStaticText", "AXLink") and wanted in rest:
+            rest = rest.replace(wanted, _TAKEN, 1)
+            has_matched_text = has_matched_text or part.role == "AXStaticText"
+        else:
+            extra.append(text)
+    # Texts that cover only a part of the value may be the name of a file instead.
+    return extra, not (has_matched_text and rest.strip(_TAKEN))
 
 
 def click_point(observation: Observation, element: Element) -> Point | None:

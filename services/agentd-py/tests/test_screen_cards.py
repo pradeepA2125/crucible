@@ -350,7 +350,7 @@ def test_a_field_with_something_unreadable_says_so() -> None:
 
 def test_the_title_uses_the_name_that_matched() -> None:
     card = _press(_look(_element("b", "AXButton", "Keep", "Delete")))
-    assert (card.title, card.approve, card.reject) == ("Delete this?", "Delete", "Keep")
+    assert (card.title, card.approve, card.reject) == ("Press “Delete”?", "Press it", "Don't")
     assert ("Button", "Keep, Delete") in card.facts
 
 
@@ -502,3 +502,61 @@ def test_a_space_where_it_may_be_typed_says_so() -> None:
     assert card.title == "Press “Space”?"
     assert ("Cursor in", "message body") in card.facts
     assert ("Note", "A space typed here can replace the selected text") in card.facts
+
+
+# ---------------------------------------------------------------- round 4
+
+
+def test_opening_a_chat_does_not_claim_to_send_the_draft() -> None:
+    draft = _element("m", "AXTextArea", "Message", "I quit", y=800)
+    look = _look(_element("b", "AXButton", "Ann", "Send pics"), draft, focused="m")
+    spaced = _card({"type": "key", "keys": "space"},
+                   look.model_copy(update={"focused": "b"}), field_key(draft))
+    for card in (_press(look), spaced):
+        assert (card.kind, card.title, card.approve) == (
+            "other", "Press “Send pics”?", "Press it")
+        assert card.content == ()
+        assert ("Button", "Ann, Send pics") in card.facts
+        assert ("Field “Message”", "I quit") in card.facts
+
+
+def test_a_named_button_is_asked_about_by_the_text_in_it() -> None:
+    look = _look(_element("w", "AXWindow"), _element("b", "AXButton", "Next", parent="w"),
+                 _element("s", "AXStaticText", None, "Pay $20", parent="b"))
+    card = _press(look)
+    assert (card.kind, card.title) == ("other", "Press “Pay $20”?")
+    assert ("Button", "Next, Pay $20") in card.facts
+
+
+def test_the_caption_of_an_unnamed_button_is_its_name() -> None:
+    look = _look(_element("w", "AXWindow"), _element("b", "AXButton", parent="w"),
+                 _element("s", "AXStaticText", None, "Send", parent="b"),
+                 BODY.model_copy(update={"parent": "w"}), focused="m")
+    card = _press(look)
+    assert (card.title, card.content) == ("Send this message?", ("Lunch\nat noon?",))
+
+
+@pytest.mark.parametrize("label", ["Accept", "Share"])
+def test_only_a_send_card_quotes_a_message(label: str) -> None:
+    card = _press(_look(BODY, _element("b", "AXButton", label), focused="m"))
+    assert card.content == () and ("Field “Message”", "Lunch\nat noon?") in card.facts
+
+
+def test_a_link_shows_where_it_goes() -> None:
+    link = _part("l", 801, "https://a.example", "the plan", "AXLink")
+    assert _message(link, _part("x", 801, "the plan", parent="l")) == (
+        "the plan: https://a.example")
+    same = _part("l", 801, "the plan", "the plan", "AXLink")
+    assert _message(same) == "the plan"
+
+
+def test_reloading_shows_a_draft_without_the_cursor() -> None:
+    step = {"type": "key", "keys": "cmd+r"}
+    rows = _rows(2)
+    card = _card(step, _look(*rows, BODY, focused="r1"))
+    assert card.title == "Press “⌘R”?" and card.content == ("Lunch\nat noon?",)
+    unknown = _card(step, _look(*rows))
+    assert unknown.content == ()
+    assert ("Cursor", "It isn't known where the cursor is") in unknown.facts
+    area = _element("a", "AXWebArea", "message body", "Dear Ann", y=500)
+    assert _card(step, _look(area, focused="a")).content == ("Dear Ann",)

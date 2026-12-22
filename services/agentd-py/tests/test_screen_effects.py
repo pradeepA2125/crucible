@@ -130,7 +130,8 @@ ASKING_LABELS: list[tuple[str, str, tuple[str, ...]]] = [
     (LINK, "outward", (
         "Send", "Share", "Send the report", "Post a reply to this thread", "Make public",
         "Read how to make public what you wrote", "OK", "Okay", "Yes", "Continue", "Agree",
-        "Allow", "Approve", "Join")),
+        "Allow", "Approve", "Join", "Reserve")),
+    (LINK, "destructive", ("Order", "Upgrade", "Sell", "Trade", "Rent")),
     (LINK, "destructive", (
         "Unsubscribe", "Delete account", "Leave", "Clear all", "Buy now",
         "Yes, please cancel subscription and tell me why")),
@@ -533,7 +534,7 @@ def test_reloading_can_lose_the_users_draft(keys: str) -> None:
     assert classify(step, look, {}) == "destructive"
     assert classify(step, look, {field_key(draft): "Dear Ann"}) == "write"
     assert _key(keys, _element("AXTextArea")) == "write"
-    assert _key(keys, _element("AXRow")) == _key(keys, focused=None) == "write"
+    assert _key(keys, _element("AXRow")) == "write"
 
 
 def _draft(value: str | None, *parts: Element) -> Observation:
@@ -564,7 +565,7 @@ def test_the_operators_own_text_is_known_despite_its_spacing() -> None:
     for value in (None, "Hi Ann,\nsee the plan"):
         assert classify(REPLACING, _draft(value, *parts), own) == "write"
         changed = _draft(value, *parts, _paragraph("the", 140))
-        assert classify(REPLACING, changed, own) == ("write" if value else "destructive")
+        assert classify(REPLACING, changed, own) == "destructive"
 
 
 def test_the_buttons_of_a_search_field_are_not_its_text() -> None:
@@ -573,3 +574,42 @@ def test_the_buttons_of_a_search_field_are_not_its_text() -> None:
                    _at("c", "AXButton", 180, 2, 9, 9, parent="t"))
     assert classify(REPLACING, look, {field_key(field): "plan"}) == "write"
     assert classify(REPLACING, look, {}) == "destructive"
+
+
+# ---------------------------------------------------------------- round 4
+
+
+@pytest.mark.parametrize("keys", ["cmd+r", "cmd+shift+r"])
+def test_reloading_looks_at_every_draft(keys: str) -> None:
+    row = _at("r", "AXRow", 0, 0, 100, 20, "Ann")
+    draft = _at("d", "AXTextArea", 0, 30, 100, 20, "Message", "Dear Ann")
+    address = _at("a", "AXTextField", 0, 60, 100, 20, "Address", "example.com")
+    step = {"type": "key", "keys": keys}
+    look = _window(row, draft, address)
+    assert _keyed(look, keys, "r") == "destructive"
+    own = look.model_copy(update={"focused": "r"})
+    assert classify(step, own, {field_key(draft): "Dear Ann"}) == "write"
+    assert _keyed(_window(row, address), keys, "r") == "write"
+    assert _keyed(_window(row, address), keys, "a") == "destructive"
+    assert classify(step, _window(row), {}) == "destructive"  # the cursor may be anywhere
+
+
+@pytest.mark.parametrize("role", ["AXWebArea", "AXGroup", "AXScrollArea"])
+def test_reloading_can_lose_what_an_unusual_editor_holds(role: str) -> None:
+    area = _at("t", role, 0, 0, 100, 40, "message body")
+    text = _at("s", "AXStaticText", 0, 0, 50, 10, value="Dear Ann", parent="t")
+    row = _at("r", "AXRow", 0, 50, 100, 20, "Ann")
+    assert _keyed(_window(area, text), "cmd+r") == "destructive"
+    assert _keyed(_window(area), "cmd+r") == "write"
+    assert _keyed(_window(area, text, row), "cmd+r", "r") == "write"
+
+
+@pytest.mark.parametrize("paragraphs", [(), ("see contract.pdf",)])
+def test_an_attachment_named_in_the_text_still_counts(paragraphs: tuple[str, ...]) -> None:
+    group = FILE.model_copy(update={"label": None})
+    name = BLANK.model_copy(update={"value": "contract.pdf"})
+    look = _draft("see contract.pdf", *map(_paragraph, paragraphs), group, name)
+    own = {field_key(FIELD): "see contract.pdf"}
+    assert classify(REPLACING, look, own) == "destructive"
+    assert classify(REPLACING, _draft("see contract.pdf", _paragraph("see contract.pdf")),
+                    own) == "write"
