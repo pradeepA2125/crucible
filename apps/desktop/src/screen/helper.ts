@@ -15,6 +15,8 @@ export type ScreenHelperEvent = z.infer<typeof helperEvent> | "stopped";
 
 /** A failed screen request; the message is one sentence. */
 export class ScreenHelperError extends Error {}
+/** No answer in time: what was asked may still be going on. */
+export class ScreenHelperTimeout extends ScreenHelperError {}
 
 export function screenHelperPath(resourcesDir: string): string {
   return join(resourcesDir, "screen-native", "crucible-screen");
@@ -59,7 +61,7 @@ export class ScreenHelper {
       // The limit covers the wait for `ready` too; a forgotten request is never sent or answered.
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new ScreenHelperError(timeoutSentence));
+        reject(new ScreenHelperTimeout(timeoutSentence));
       }, timeoutMs);
       this.pending.set(id, { line, timer, resolve, reject });
       if (!this.connection) this.start();

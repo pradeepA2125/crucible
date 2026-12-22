@@ -4,14 +4,14 @@ import { DriverPoller, RETRY_DELAYS_MS, SCREEN_PATHS, TAKE_WAIT_SEC, type Poller
 
 type Take = BackendReply | Error | "hang";
 function harness(takes: Take[], handle = vi.fn(async (): Promise<Answer> => ({ ok: true, result: {} })),
-  options: { handleTimeoutMs?: number; resultStatus?: number; logThrows?: boolean; paths?: PollerPaths } = {}) {
+  options: { handleTimeoutMs?: number; resultStatus?: number; logThrows?: boolean; paths?: PollerPaths; overtakes?: (op: string) => boolean } = {}) {
   const calls: Array<{ path: string; body: unknown }> = [], delays: number[] = [];
   const log = vi.fn((_text: string) => { if (options.logThrows) throw new Error("disk full"); });
   let n = 0;
   const idle = { status: 200, body: { requests: [] } };
-  const unreachable = vi.fn();
+  const unreachable = vi.fn(), polled = vi.fn();
   const poller = new DriverPoller({
-    unreachable,
+    unreachable, polled, ...(options.overtakes ? { overtakes: options.overtakes } : {}),
     request: async (_method, path, body, signal) => {
       calls.push({ path, body });
       if (!path.endsWith("/take")) return { status: options.resultStatus ?? 200, body: {} };
@@ -24,7 +24,7 @@ function harness(takes: Take[], handle = vi.fn(async (): Promise<Answer> => ({ o
     handle, log,
     delay: async ms => { delays.push(ms); },
   }, options.handleTimeoutMs, options.paths);
-  return { poller, calls, delays, log, handle, idle, unreachable };
+  return { poller, calls, delays, log, handle, idle, unreachable, polled };
 }
 const take = (...requests: Array<{ id: string; op: string; args?: object }>): BackendReply =>
   ({ status: 200, body: { requests: requests.map(r => ({ args: {}, ...r })) } });
@@ -50,6 +50,61 @@ describe("god mode poller", () => {
     poller.start(); await settle(); await poller.stop();
     expect(calls.slice(0, 2).map(c => c.path)).toEqual([
       "/v1/driver/screen/requests/take", "/v1/driver/screen/requests/a1/result"]);
+  });
+
+  it("an overtaking request interrupts the one under way; the others wait, and what waited before it is given up", async () => {
+    const order: string[] = [];
+    let finish!: () => void;
+    const handle = vi.fn(async (op: string): Promise<Answer> => {
+      order.push(op);
+      if (op === "act") await new Promise<void>(resolve => { finish = resolve; });
+      if (op === "off") finish();
+      order.push(`${op} done`);
+      return { ok: true, result: { op } };
+    });
+    const { poller, calls } = harness([take({ id: "a1", op: "act" }), take({ id: "a2", op: "on" }),
+      take({ id: "a3", op: "off" }), take({ id: "a4", op: "look" })], handle, { overtakes: op => op === "off" });
+    poller.start(); await settle(); await poller.stop();
+    expect(order).toEqual(["act", "off", "off done", "act done", "look", "look done"]);
+    const answers = Object.fromEntries(calls.filter(c => c.path.endsWith("/result")).map(c => [c.path.split("/").at(-2), c.body]));
+    expect(answers.a2).toEqual({ ok: false, error: "The task was stopped." });
+    expect(answers.a1).toMatchObject({ ok: true }); expect(answers.a4).toMatchObject({ ok: true });
+  });
+
+  it("requests taken while one is under way wait their turn", async () => {
+    let running = 0, most = 0;
+    const handle = vi.fn(async (): Promise<Answer> => { most = Math.max(most, ++running); await settle(); running--; return { ok: true, result: {} }; });
+    const { poller, calls } = harness([take({ id: "a1", op: "x" }), take({ id: "a2", op: "y" })], handle, { overtakes: () => false });
+    poller.start(); await settle();
+    expect(calls.filter(c => c.path.endsWith("/take")).length).toBe(3); // still taking
+    await settle(); await settle(); await settle(); await poller.stop();
+    expect(handle).toHaveBeenCalledTimes(2); expect(most).toBe(1);
+  });
+
+  it("without overtaking, nothing is taken while a request is under way", async () => {
+    let finish!: (answer: Answer) => void;
+    const { poller, calls } = harness([take({ id: "a1", op: "x" })], vi.fn(() => new Promise<Answer>(resolve => { finish = resolve; })));
+    poller.start(); await settle();
+    expect(calls).toHaveLength(1);
+    finish({ ok: true, result: {} }); await settle(); await poller.stop();
+    expect(calls).toHaveLength(3);
+  });
+
+  it("stopping waits for the request under way, answers it to nobody and starts none that waited", async () => {
+    let finish!: (answer: Answer) => void;
+    const handle = vi.fn(() => new Promise<Answer>(resolve => { finish = resolve; }));
+    const { poller, calls } = harness([take({ id: "a1", op: "x" }), take({ id: "a2", op: "y" })], handle, { overtakes: () => false });
+    poller.start(); await settle();
+    const ended = vi.fn(); const stopping = poller.stop().then(ended);
+    await settle(); expect(ended).not.toHaveBeenCalled();
+    finish({ ok: true, result: {} }); await stopping;
+    expect(handle).toHaveBeenCalledOnce(); expect(calls.some(c => c.path.endsWith("/result"))).toBe(false);
+  });
+
+  it("tells of each poll that worked", async () => {
+    const { poller, polled } = harness([new Error("down"), take(), take()]);
+    poller.start(); await settle(); await poller.stop();
+    expect(polled).toHaveBeenCalledTimes(2);
   });
 
   it("tells once per run of failures that the backend is gone, not when it is stopped", async () => {

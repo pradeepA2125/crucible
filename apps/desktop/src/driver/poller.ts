@@ -11,6 +11,11 @@ export interface PollerPorts {
   log(text: string): void;
   /** Told once when the driver backend stops answering, until it answers again. */
   unreachable?(): void;
+  /** Told of each poll that worked. */
+  polled?(): void;
+  /** With this, requests are also taken while one is being handled. One that overtakes is handled
+   *  at once, and those still waiting then are given up; the others wait their turn. */
+  overtakes?(op: string, args: Record<string, unknown>): boolean;
   delay(ms: number, signal: AbortSignal): Promise<void>;
 }
 
@@ -28,6 +33,7 @@ export const DRIVER_PATHS: PollerPaths = {
 export const SCREEN_PATHS: PollerPaths = {
   take: "/v1/driver/screen/requests/take", result: id => `/v1/driver/screen/requests/${id}/result` };
 const FAILED: Answer = { ok: false, error: "Something went wrong in the app while doing that." };
+const GIVEN_UP: Answer = { ok: false, error: "The task was stopped." };
 const TOO_LONG: Answer = { ok: false, error: "That took too long in the app. It may still have been done: check before trying again." };
 /** Request ids are the backend's own uuid hex; nothing else is put into a URL. */
 const REQUEST_ID = /^[0-9a-f]{1,64}$/;
@@ -87,7 +93,34 @@ export class DriverPoller {
     await loop;
   }
 
+  /** Handles one request and posts its answer. Never rejects. */
+  private async serve(request: Taken, signal: AbortSignal, isGivenUp = false): Promise<void> {
+    if (signal.aborted) return;
+    const answer = isGivenUp ? GIVEN_UP : await this.answerFor(request);
+    if (signal.aborted) return;
+    // Not retried: the driver times the request out and tells the user so.
+    try {
+      const posted = await this.ports.request("POST", this.paths.result(request.id), answer, signal);
+      if (posted.status !== 200) this.note(`the driver backend refused the answer to request ${request.id} (${posted.status})`);
+    } catch (error) { if (!signal.aborted) this.note(`could not answer request ${request.id}: ${String(error)}`); }
+  }
+
   private async run(signal: AbortSignal): Promise<void> {
+    let turn: Promise<void> = Promise.resolve(), overtakings = 0;
+    const accept = async (request: Taken): Promise<void> => {
+      if (this.ports.overtakes?.(request.op, request.args)) {
+        overtakings++;
+        await this.serve(request, signal);
+        return;
+      }
+      const before = overtakings;
+      turn = turn.then(() => this.serve(request, signal, before !== overtakings));
+      if (!this.ports.overtakes) await turn;
+    };
+    try { await this.take(signal, accept); } finally { await turn; }
+  }
+
+  private async take(signal: AbortSignal, accept: (request: Taken) => Promise<void>): Promise<void> {
     let failures = 0;
     while (!signal.aborted) {
       let taken: Taken[];
@@ -97,6 +130,7 @@ export class DriverPoller {
         const body = reply.body as { requests?: unknown } | null;
         taken = Array.isArray(body?.requests) ? body.requests.filter(wellFormed) : [];
         failures = 0;
+        this.ports.polled?.();
       } catch (error) {
         if (signal.aborted) return;
         // One line per run of failures: a driver backend that is restarting fails every poll.
@@ -109,15 +143,7 @@ export class DriverPoller {
         try { await this.ports.delay(wait, signal); } catch { return; }
         continue;
       }
-      for (const request of taken) {
-        const answer = await this.answerFor(request);
-        if (signal.aborted) return;
-        // Not retried: the driver times the request out and tells the user so.
-        try {
-          const posted = await this.ports.request("POST", this.paths.result(request.id), answer, signal);
-          if (posted.status !== 200) this.note(`the driver backend refused the answer to request ${request.id} (${posted.status})`);
-        } catch (error) { if (!signal.aborted) this.note(`could not answer request ${request.id}: ${String(error)}`); }
-      }
+      for (const request of taken) await accept(request);
     }
   }
 }

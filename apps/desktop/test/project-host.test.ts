@@ -195,11 +195,57 @@ it("god mode's screen control: the helper's events reach the backend, and every 
   await vi.waitFor(()=>expect(stops).toEqual(['/v1/driver/screen/pause {"reason":"user_input"}']));
   await h.stopScreen(); // leaving god mode
   expect(stops.at(-1)).toBe("/v1/driver/screen/stop {}");
-  expect(sent).toEqual(["drive on","halt","drive off"]);
+  expect(sent).toEqual(["drive on","halt","clear","drive off"]);
   expect(surface.status).toHaveBeenLastCalledWith(expect.objectContaining({state:"idle"}));
   await h.screenControl.handle("screen.drive",{state:"on"}); // and the project closes while driving
  }finally{await h.dispose();forgetOwner(port,owner);}
- expect(sent.slice(3)).toEqual(["drive on","halt","drive off","closed"]);expect(stops).toHaveLength(2);
+ expect(sent.slice(4)).toEqual(["drive on","halt","clear","drive off","closed"]);expect(stops).toHaveLength(2);
+});
+
+it("a stop from the backend interrupts a text being typed",async()=>{
+ const dir=mkdtempSync(join(tmpdir(),"gm-overtake-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
+ const port=55705,base=`http://127.0.0.1:${port}`;const owner=newOwner("first",root);owner.pid=65;registerOwner(port,owner);
+ const takes=[[{id:"a1",op:"screen.drive",args:{state:"on"}},{id:"a2",op:"screen.act",args:{observation:1,action:"type",element:"e1",text:"long"}}],[{id:"a3",op:"screen.drive",args:{state:"off"}}]];
+ const sent:string[]=[],results:Record<string,unknown>={};let typed!:(answer:object)=>void;
+ vi.stubGlobal("fetch",vi.fn(async(url:string,init?:RequestInit)=>{
+  if(url.includes("/health?")){const nonce=new URL(url).searchParams.get("nonce")!;return new Response(JSON.stringify({pid:owner.pid,proof:healthProof("token",nonce),bound:healthBound("token",nonce,owner.pid,root)}));}
+  const path=new URL(url).pathname;
+  if(path==="/v1/project/session")return new Response(JSON.stringify({protocol:1,workspace:root,process_id:"p",pid:owner.pid,client_id:owner.clientId,client_name:owner.name,role:"owner",trusted:true}));
+  if(path.endsWith("/screen/requests/take")&&takes.length===1)await vi.waitFor(()=>expect(sent).toContain("act")); // the stop comes while it types
+  if(path.endsWith("/screen/requests/take")&&takes.length)return new Response(JSON.stringify({requests:takes.shift()}));
+  if(path.endsWith("/requests/take"))return new Promise<Response>((_resolve,reject)=>init!.signal!.addEventListener("abort",()=>reject(new DOMException("aborted","AbortError")),{once:true}));
+  if(path.endsWith("/result")){results[path.split("/").at(-2)!]=JSON.parse(String(init?.body));return new Response("{}");}
+  return new Response("{}",{status:503});}));
+ // Like the real one: typing goes on until it is halted.
+ const helper={running:true,request:vi.fn((type:string,args:{state?:string})=>{sent.push(args.state?`${type} ${args.state}`:type);
+  if(type==="act")return new Promise<object>(resolve=>{typed=resolve;});
+  if(type==="halt")typed({type:"acted",ok:false,reason:"paused"});
+  return Promise.resolve({type});}),close:vi.fn(async()=>{})};
+ const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenHelper:()=>helper});
+ vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);
+ try{
+  (h.runtime as any).readyListeners[0](root);
+  await vi.waitFor(()=>expect(results).toMatchObject({a1:{ok:true},a2:{ok:false,error:"The task was stopped."},a3:{ok:true}}));
+  expect(sent).toEqual(["drive on","act","halt","clear","drive off"]);
+ }finally{await h.dispose();forgetOwner(port,owner);}
+});
+
+it("leaving god mode with no backend switches the helper off and asks nobody",async()=>{
+ const fetch=vi.fn();vi.stubGlobal("fetch",fetch);
+ const sent:string[]=[],helper={running:true,request:vi.fn(async(type:string,args:{state?:string})=>{sent.push(args.state?`${type} ${args.state}`:type);return{type};}),close:vi.fn(async()=>{})};
+ const h=fixture({driver:{handle:async()=>({ok:true as const,result:{}})},screenHelper:()=>helper});
+ try{
+  await h.screenControl.handle("screen.drive",{state:"on"});
+  await h.stopScreen();
+  expect(sent).toEqual(["drive on","halt","clear","drive off"]);expect(fetch).not.toHaveBeenCalled();
+ }finally{await h.dispose();}
+});
+
+it("an approval card is refused while the app has nothing to show it with",async()=>{
+ const h=fixture({driver:{handle:async()=>({ok:true as const,result:{}})}});
+ const card={id:"c1",kind:"send",title:"Send this message?",approve:"Send",reject:"Don't send",app:"Slack",facts:[],content:[],rect:null,note:""};
+ try{expect(await h.screenControl.handle("screen.card",{card})).toEqual({ok:false,error:"The approval card could not be shown."});}
+ finally{await h.dispose();}
 });
 
 it("a disposed host starts no screen helper",async()=>{

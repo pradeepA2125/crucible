@@ -1,9 +1,10 @@
 /** Carries out the driver's screen operations with the native helper, without Electron. */
 import { z } from "zod";
 import type { Answer } from "../driver/bridge.js";
-import { ScreenHelperError, type ScreenHelper, type ScreenRequestType } from "./helper.js";
+import { ScreenHelperError, ScreenHelperTimeout, type ScreenHelper, type ScreenRequestType } from "./helper.js";
 
 const MAX_ELEMENTS = 400;
+const MAX_TYPED = 4_000;
 /** Typing a long text takes many seconds. Under the poller's limit, so the backend hears why. */
 const ACT_TIMEOUT_MS = 60_000;
 const NOT_INSTALLED = "Screen control isn't installed in this build.";
@@ -15,9 +16,11 @@ export const driveArgs = z.object({ state: z.enum(["on", "resting", "off"]) }).s
 const side = z.number().finite().positive();
 const observation = z.number().int().nonnegative();
 const name = z.string().min(1);
+// Counted as the backend counts, so that an emoji is one character.
+const typed = z.string().refine(text => [...text].length <= MAX_TYPED);
 const actArgs = z.discriminatedUnion("action", [
   z.object({ action: z.literal("press"), observation, element: name }).strict(),
-  z.object({ action: z.literal("type"), observation, element: name, text: z.string(), replace: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal("type"), observation, element: name, text: typed, replace: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("key"), observation, key: name }).strict(),
   z.object({ action: z.literal("scroll"), observation, element: name, direction: z.enum(["up", "down", "left", "right"]) }).strict(),
   // The helper wants a number, also before any look; opening an app doesn't use it.
@@ -47,12 +50,12 @@ const operations = new Map<string, Operation>([
   }).strict().transform(({ rect: { x, y, width, height }, ...rest }) => ({ ...rest, rect: { x, y, w: width, h: height } })) }],
   ["screen.act", { type: "act", args: actArgs, timeoutMs: ACT_TIMEOUT_MS, result: answer => acted.parse(answer) }],
   ["screen.drive", { type: "drive", args: driveArgs }],
-  ["screen.resume", { type: "resume", args: noArgs }],
 ]);
 
 export type ScreenHandler = (op: string, args: Record<string, unknown>) => Promise<Answer>;
 
-export function screenOps(helper: () => ScreenHelper | null): ScreenHandler {
+/** `actTimedOut` is told before the answer: the helper may still be carrying the action out. */
+export function screenOps(helper: () => ScreenHelper | null, actTimedOut?: () => void): ScreenHandler {
   return async (op, args) => {
     const operation = operations.get(op);
     if (!operation) return { ok: false, error: UNKNOWN };
@@ -65,6 +68,7 @@ export function screenOps(helper: () => ScreenHelper | null): ScreenHandler {
         : await screen.request(operation.type, parsed.data, operation.timeoutMs);
       return { ok: true, result: operation.result?.(answer) ?? answer };
     } catch (error) {
+      if (operation.type === "act" && error instanceof ScreenHelperTimeout) actTimedOut?.();
       // Anything else is a bug; the poller logs it and answers.
       if (error instanceof ScreenHelperError) return { ok: false, error: error.message };
       throw error;

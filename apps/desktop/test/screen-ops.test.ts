@@ -63,6 +63,15 @@ describe("screen operations", () => {
     }
   });
 
+  it("types at most 4,000 characters, however they are encoded", async () => {
+    const { handle, request } = harness({ type: "acted", ok: true });
+    const type = { observation: 1, action: "type", element: "e1" };
+    for (const text of ["a".repeat(4000), "😀".repeat(4000)])
+      expect(await handle("screen.act", { ...type, text })).toMatchObject({ ok: true });
+    expect(await handle("screen.act", { ...type, text: "a".repeat(4001) })).toMatchObject({ ok: false });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("an app can be opened before any look", async () => {
     const { handle, request } = harness({ type: "acted", id: "s1", ok: true });
     await handle("screen.act", { action: "open", app: "Slack" });
@@ -79,14 +88,13 @@ describe("screen operations", () => {
     expect(helper).not.toHaveBeenCalled();
   });
 
-  it("drive takes a state and resume nothing", async () => {
+  it("drive takes a state, and there is no resume", async () => {
     const { handle, request } = harness();
     for (const state of ["on", "resting", "off"]) {
       await handle("screen.drive", { state });
       expect(request).toHaveBeenLastCalledWith("drive", { state });
     }
-    await handle("screen.resume", {});
-    expect(request).toHaveBeenLastCalledWith("resume", {});
+    expect(await handle("screen.resume", {})).toEqual({ ok: false, error: "Unknown screen operation." });
     expect(await handle("screen.drive", { on: true })).toMatchObject({ ok: false });
   });
 

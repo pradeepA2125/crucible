@@ -36,7 +36,7 @@ import type { ThemeSettings } from "../../vscode-extension/src/theme-settings.js
 import type { Answer, BackendReply, DriverProject, ProjectFacts, RequestOptions } from "./driver/bridge.js";
 import { DriverPoller, SCREEN_PATHS, type PollerPorts } from "./driver/poller.js";
 import type { ScreenHelper, ScreenHelperEvent } from "./screen/helper.js";
-import { ScreenControl, type ScreenSurface } from "./screen/control.js";
+import { ScreenControl, overtakes, type ScreenSurface } from "./screen/control.js";
 import { readScreenAccess } from "./screen/access.js";
 import { driverHandlerFor } from "./driver/wiring.js";
 export interface HostPorts {
@@ -60,8 +60,8 @@ export interface HostPorts {
   /** The strip and the approval card shown while god mode acts in other apps. */
   screenSurface?: ScreenSurface;
 }
-/** Nothing is shown until the app gives a surface. */
-const NO_SURFACE: ScreenSurface = { status: () => {}, card: () => {} };
+/** Until the app gives a surface nothing is shown, and a task must not wait for a card nobody sees. */
+const NO_SURFACE: ScreenSurface = { status: () => {}, card: view => { if(view)throw new Error("There is nothing to show the card with."); } };
 /** `fields` are the provider's own settings beyond the key (OpenAI-compatible's Base URL,
  *  watsonx's Space ID and URL): without them its backend cannot start. */
 export interface ProviderSetup { backend: string; model: string; apiKey?: string; fields: Record<string, string>; registration: Record<string, string> }
@@ -149,7 +149,8 @@ export function createProjectHost(ports: HostPorts) {
   const screenControl = new ScreenControl({ helper: openScreen, log: ports.log, surface: ports.screenSurface ?? NO_SURFACE,
     post: (path, body) => driverPort().request("POST", path, { body }) });
   const screenPoller = driver ? new DriverPoller({ ...pollerPorts((op, args) => screenControl.handle(op, args)),
-    unreachable: () => screenControl.backendLost() }, undefined, SCREEN_PATHS) : undefined;
+    overtakes,
+    unreachable: () => screenControl.backendLost(), polled: () => screenControl.polled() }, undefined, SCREEN_PATHS) : undefined;
   const startPolling = () => { poller?.start(); screenPoller?.start(); };
   const stopPolling = async () => { await Promise.all([poller?.stop(), screenPoller?.stop()]); };
   const driverPort = (): Omit<DriverProject,"id"|"name"|"open"> => ({

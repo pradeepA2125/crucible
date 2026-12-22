@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ScreenHelper, ScreenHelperError, screenHelperPath, type ScreenHelperEvent } from "../src/screen/helper.js";
+import { ScreenHelper, ScreenHelperError, ScreenHelperTimeout, screenHelperPath, type ScreenHelperEvent } from "../src/screen/helper.js";
 import type { OpenChannel } from "../src/voice/workers.js";
 
 interface FakeChannel {
@@ -104,7 +104,7 @@ describe("screen helper client", () => {
     vi.useFakeTimers();
     const { helper, channels } = fakeHelper();
     const answer = expect(helper.request("observe", {}))
-      .rejects.toThrow(new ScreenHelperError("The screen helper did not answer in time."));
+      .rejects.toBeInstanceOf(ScreenHelperTimeout);
     await vi.advanceTimersByTimeAsync(10_000);
     await answer;
     channels[0]!.line(ready);

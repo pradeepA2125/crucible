@@ -54,10 +54,24 @@ const PAUSED: Record<PauseReason, string> = {
   secure_input: "A password field is active. I’ll wait until you’re done",
 };
 const STOPPED: Answer = { ok: false, error: "The task was stopped." };
-const CARD_WAITS: Answer = { ok: false, error: "An approval card is waiting." };
 const NO_CARD: Answer = { ok: false, error: "The approval card could not be shown." };
 const REFUSED: Answer = { ok: false, error: BAD_ARGUMENTS };
+/** How long to wait before a stop the backend didn't hear is sent again; then each poll does. */
+const STOP_RETRY_MS = [1_000, 2_000, 5_000];
 const DONE: Answer = { ok: true, result: {} };
+
+/** Whether a request must not wait for the one under way: the backend's stop interrupts it. */
+export function overtakes(op: string, args: Record<string, unknown>): boolean {
+  return op === "screen.drive" && args.state === "off";
+}
+
+/** The card again, after an answer that may have arrived all the same. */
+function withDoubt(view: CardView): CardView {
+  const doubt = `Your first answer may already have counted. Check ${view.app} before you answer again.`;
+  return view.note.includes(doubt) ? view : { ...view, note: view.note ? `${view.note} ${doubt}` : doubt };
+}
+
+type Heard = "yes" | "refused" | "unknown";
 
 export class ScreenControl {
   private readonly carryOut: ScreenHandler;
@@ -67,9 +81,14 @@ export class ScreenControl {
   private active = false;
   /** Stopped here, and the backend may not know: what it still asks for is refused. */
   private stopped = false;
+  /** Which stop is being told, so that an older one's retries end. */
+  private stopCount = 0;
+  private isTellingStop = false;
   private status: Status = IDLE;
   private card: { view: CardView; isDecided: boolean } | undefined;
   private hasRing = false;
+  /** The helper rests for a card. */
+  private isResting = false;
   private isUserPaused = false;
   private isSecureInput = false;
   private isResuming = false;
@@ -78,15 +97,14 @@ export class ScreenControl {
   private told: PauseReason | null | "unknown" = null;
 
   constructor(private readonly ports: ScreenControlPorts) {
-    this.carryOut = screenOps(ports.helper);
+    this.carryOut = screenOps(ports.helper, () => { void this.stop(); });
   }
 
   /** One request of the backend's screen lane. */
   handle(op: string, args: Record<string, unknown>): Promise<Answer> {
     switch (op) {
       case "screen.drive": return this.drive(args);
-      case "screen.act": return this.stopped ? Promise.resolve(STOPPED) : this.carryOut(op, args);
-      case "screen.resume": return this.resumeForBackend(args);
+      case "screen.act": return this.act(args);
       case "screen.status": return Promise.resolve(this.showStatus(args));
       case "screen.card": return Promise.resolve(this.showCard(args));
       case "screen.card_clear": return Promise.resolve(this.closeCard(args));
@@ -101,8 +119,7 @@ export class ScreenControl {
         void this.stop();
         return;
       case "user_input":
-        // The user is at the card then, and the helper doesn't watch for it.
-        if (this.cardWaits) return;
+        // Also while a card waits: the helper has paused, and only a Continue ends that.
         this.isUserPaused = true;
         break;
       case "secure_input": this.isSecureInput = true; break;
@@ -117,24 +134,30 @@ export class ScreenControl {
     // Written before anything else, so an action the helper hasn't begun never happens.
     this.tellHelper("halt");
     this.reset();
+    const stop = ++this.stopCount;
     const task = this.epoch;
-    const isTold = await this.post("/v1/driver/screen/stop", {}, "the screen task could not be stopped");
-    // The backend's own goodbye came first; a new task may be driving by now.
-    if (this.epoch !== task || !this.stopped) return;
+    await this.tellStop(stop, 0);
+    // Not after the backend's own goodbye: a new task may be driving by now.
+    if (this.stopCount !== stop || this.epoch !== task) return;
     // Only now: the helper's stop holds until the task is over.
     this.tellHelper("drive", { state: "off" });
-    this.stopped = !isTold;
+  }
+
+  /** A poll reached the backend, so a stop it didn't hear can. */
+  polled(): void {
+    if (this.stopped && !this.isTellingStop) void this.tellStop(this.stopCount, STOP_RETRY_MS.length);
   }
 
   /** The user's Continue. */
   async resume(): Promise<void> {
-    if (!this.isUserPaused || this.cardWaits || this.isResuming) return;
+    if (!this.isUserPaused || this.isHeldBack || this.isResuming) return;
     const task = this.epoch;
     this.isResuming = true;
     // The helper first: the other way round, the backend's next action would be refused.
-    const answer = await this.carryOut("screen.resume", {}).catch((): Answer => STOPPED).finally(() => { this.isResuming = false; });
+    const isResumed = await this.resumeHelper();
+    this.isResuming = false;
     if (this.epoch !== task) return;
-    if (!answer.ok) {
+    if (!isResumed) {
       this.note("the task could not continue");
       await this.stop();
       return;
@@ -151,15 +174,16 @@ export class ScreenControl {
     card.isDecided = true;
     this.render();
     this.clearRing();
-    const isHeard = await this.post("/v1/driver/screen/decision",
+    const heard = await this.post("/v1/driver/screen/decision",
       { card_id: cardId, decision, ...(text === undefined ? {} : { text }) }, "a decision did not reach the task", [200, 404]);
     if (this.card !== card) return;
-    if (isHeard) {
+    if (heard === "yes") {
       this.card = undefined;
       this.pauseChanged();
       return;
     }
     card.isDecided = false; // it still waits, so the user can answer again
+    if (heard === "unknown") card.view = withDoubt(card.view);
     this.render();
     this.drawRing(card.view);
   }
@@ -186,6 +210,10 @@ export class ScreenControl {
 
   private get cardWaits(): boolean { return this.card !== undefined && !this.card.isDecided; }
 
+  /** A pause is shown and told only when acting would go on: at a card the user is expected, and a
+   *  Continue there would end the helper's rest. */
+  private get isHeldBack(): boolean { return this.cardWaits || this.isResting; }
+
   private get pause(): PauseReason | null {
     if (this.isUserPaused) return "user_input";
     return this.isSecureInput ? "secure_input" : null;
@@ -195,28 +223,55 @@ export class ScreenControl {
     const parsed = driveArgs.safeParse(args);
     if (!parsed.success) return REFUSED;
     if (parsed.data.state === "off") {
+      this.tellHelper("halt"); // an action may be under way
       this.reset();
       this.stopped = false;
       return this.ports.helper()?.running ? this.carryOut("screen.drive", args) : DONE;
     }
     if (this.stopped) return STOPPED;
     this.active = true; // before asking: Esc can come before the answer
-    return this.carryOut("screen.drive", args);
-  }
-
-  private async resumeForBackend(args: Record<string, unknown>): Promise<Answer> {
-    if (!noArgs.safeParse(args).success) return REFUSED;
-    if (this.stopped) return STOPPED;
-    // It would turn the helper's rest into acting.
-    if (this.cardWaits) return CARD_WAITS;
+    if (parsed.data.state === "resting") {
+      this.isResting = true;
+      return this.carryOut("screen.drive", args);
+    }
     const task = this.epoch;
-    const answer = await this.carryOut("screen.resume", args);
+    const answer = await this.carryOut("screen.drive", args);
     if (answer.ok && this.epoch === task) {
-      this.isUserPaused = false;
-      this.told = null; // it asked for this itself
+      this.isResting = false;
       this.pauseChanged();
     }
     return answer;
+  }
+
+  private async act(args: Record<string, unknown>): Promise<Answer> {
+    if (this.stopped) return STOPPED;
+    const task = this.epoch;
+    const answer = await this.carryOut("screen.act", args);
+    return this.epoch === task ? answer : STOPPED;
+  }
+
+  private async resumeHelper(): Promise<boolean> {
+    const helper = this.ports.helper();
+    if (!helper?.running) return false;
+    try {
+      await helper.request("resume", {});
+      return true;
+    } catch { return false; }
+  }
+
+  /** Tells the backend of a stop until it hears it or the task is over. */
+  private async tellStop(stop: number, tries: number): Promise<void> {
+    this.isTellingStop = true;
+    const heard = await this.post("/v1/driver/screen/stop", {}, tries === 0 ? "the screen task could not be stopped" : null);
+    this.isTellingStop = false;
+    if (this.stopCount !== stop || !this.stopped) return;
+    if (heard === "yes") {
+      this.stopped = false;
+      return;
+    }
+    const wait = STOP_RETRY_MS[tries];
+    if (wait === undefined) return;
+    setTimeout(() => { if (this.stopCount === stop && this.stopped) void this.tellStop(stop, tries + 1); }, wait).unref();
   }
 
   private showStatus(args: Record<string, unknown>): Answer {
@@ -261,8 +316,10 @@ export class ScreenControl {
 
   /** The task is over: nothing is shown and nothing it left behind counts for the next one. */
   private reset(): void {
+    if (this.active) this.hasRing = true; // the task may have drawn one itself
     this.epoch++;
     this.active = false;
+    this.isResting = false;
     this.status = IDLE;
     this.card = undefined;
     this.isUserPaused = this.isSecureInput = false;
@@ -281,13 +338,13 @@ export class ScreenControl {
     if (this.isTelling) return;
     this.isTelling = true;
     try {
-      while (this.active && !this.cardWaits && this.told !== this.pause) {
+      while (this.active && !this.isHeldBack && this.told !== this.pause) {
         const task = this.epoch, reason = this.pause;
-        const isTold = reason ? await this.post("/v1/driver/screen/pause", { reason }, "a pause did not reach the task")
+        const heard = reason ? await this.post("/v1/driver/screen/pause", { reason }, "a pause did not reach the task")
           : await this.post("/v1/driver/screen/resume", {}, "a Continue did not reach the task");
         if (this.epoch !== task) continue;
-        this.told = isTold ? reason : "unknown";
-        if (isTold) continue;
+        this.told = heard === "yes" ? reason : "unknown";
+        if (heard === "yes" || this.pause !== reason) continue;
         if (!reason) {
           // The backend still waits; a Continue to click is the way out.
           this.isUserPaused = true;
@@ -299,7 +356,7 @@ export class ScreenControl {
   }
 
   private strip(): StripView {
-    const reason = this.active && !this.cardWaits ? this.pause : null;
+    const reason = this.active && !this.isHeldBack ? this.pause : null;
     return reason ? { state: "paused", title: "Paused", detail: PAUSED[reason], reason } : { ...this.status, reason: null };
   }
 
@@ -335,15 +392,17 @@ export class ScreenControl {
     helper.request(type, args).catch(() => { this.note(`the screen helper did not carry out "${type}"`); });
   }
 
-  private async post(path: ScreenBackendPath, body: Record<string, unknown>, failure: string, accepted = [200]): Promise<boolean> {
+  /** `failure` is what to log, if anything. */
+  private async post(path: ScreenBackendPath, body: Record<string, unknown>, failure: string | null, accepted = [200]): Promise<Heard> {
     try {
       const { status } = await this.ports.post(path, body);
-      if (accepted.includes(status)) return true;
-      this.note(`${failure}: the backend answered ${status}`);
+      if (accepted.includes(status)) return "yes";
+      if (failure) this.note(`${failure}: the backend answered ${status}`);
+      return status < 500 ? "refused" : "unknown";
     } catch (error) {
-      this.note(`${failure}: ${error instanceof Error ? error.message : "unknown"}`);
+      if (failure) this.note(`${failure}: ${error instanceof Error ? error.message : "unknown"}`);
+      return "unknown";
     }
-    return false;
   }
 
   private note(text: string): void {
