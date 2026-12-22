@@ -56,20 +56,24 @@ switch alone when the app says it is on, or, for Electron, when web content can 
 (Electron answers false for a mode a screen reader turned on). Apps that embed Chromium another way
 (CEF) are read like any other app.
 
-Both families act on the switch two seconds after it is set. `observe` also reads the application's
-role, which makes them start on the tree for web content at once and keep it until they quit. While
-no web area has content, `observe` looks again every 200 ms for at most 2 seconds, within its 5. If
-there is still none, the listing says `truncated: true`; a later `observe` can find it.
+Both families act on the switch two seconds after it is set, and then build the tree. While no web
+area has content, `observe` looks again every 200 ms, for at most 3.5 seconds from setting the switch
+(from the first look when it was already on) and within its 5. It doesn't when the listing is already
+at its element cap. If there is still no content, the listing says `truncated: true`; a later
+`observe` can find it.
 
-When stdin closes or on SIGTERM (the desktop app sends both), the helper sets the switches it turned
-on back to false, and only in the same process it turned them on in. Killed any other way, it can't.
+When stdin closes, or on SIGTERM, SIGINT or SIGHUP, the helper sets the switches it turned on back to
+false, all at once within 0.6 seconds, and only in the same process it turned them on in. That also
+works when Crucible crashed and nobody reads the answers. Killed by SIGKILL or a crash of its own, it can't.
 
 ## Refusals
 
 The helper will not observe: Crucible (`io.crucible.desktop`, `io.crucible.desktop.preview`, their
 `.helper*` ids, and every process in the desktop app's tree, whose pid is sent in `hello`),
-Keychain Access, 1Password, Bitwarden, Passwords, SecurityAgent, coreautha, CoreServicesUIAgent
-and UserNotificationCenter. The system prompts among them are also recognised by their window's owner
+Keychain Access, Passwords, SecurityAgent, coreautha, CoreServicesUIAgent, UserNotificationCenter and
+these password managers: 1Password, Bitwarden, Dashlane, LastPass, NordPass, Keeper, Proton Pass,
+Enpass, RoboForm, KeePassXC, KeePassium, Strongbox, MacPass, KeeWeb, Buttercup, Padloc, AuthPass,
+Secrets and Elpass (by bundle id, in any capitals; the list is in `Refusals.swift`). The system prompts among them are also recognised by their window's owner
 name, for when the system gives no bundle id. It will not point at them either: `point` looks at the
 windows under the rect's centre, front to back, down to the first ordinary app window, and is refused
 if any belongs to one of these. Crucible over the spot counts as any other covering window. The windows

@@ -6,7 +6,8 @@ import ScreenCore
 /// differ in what they report; what can be read afterwards tells.
 func setAccessibilitySwitch(pid: Int32, family: AppFamily, isOn: Bool) {
     let app = AXUIElementCreateApplication(pid)
-    // Setting back happens while exiting, when the desktop app waits 1.2 seconds before it kills the helper.
-    if !isOn { AXUIElementSetMessagingTimeout(app, 0.25) }
+    // Exiting waits for a request in progress and then sets every switch back, all within the 1.2
+    // seconds the desktop app gives the helper. A request that times out still reaches the app.
+    AXUIElementSetMessagingTimeout(app, 0.25)
     AXUIElementSetAttributeValue(app, family.switchAttribute as CFString, isOn ? kCFBooleanTrue : kCFBooleanFalse)
 }

@@ -43,15 +43,15 @@ final class AppFamilyTests: XCTestCase {
 final class ContentWaitTests: XCTestCase {
     private var now = Date(timeIntervalSince1970: 0)
 
-    func testLooksAgainEvery200MillisecondsForTwoSecondsAtMost() {
+    func testLooksAgainEvery200MillisecondsForThreeAndAHalfSecondsAtMost() {
         let budget = ReadBudget(seconds: 5, now: { self.now })
         let wait = ContentWait(now: { self.now })
         var pauses: [TimeInterval] = []
-        while let pause = wait.pause(hasWebContent: false, budget: budget), pauses.count < 100 {
+        while let pause = wait.pause(hasWebContent: false, isListFull: false, budget: budget), pauses.count < 100 {
             pauses.append(pause)
             now += pause
         }
-        XCTAssertEqual(pauses.reduce(0, +), 2, accuracy: 0.001)
+        XCTAssertEqual(pauses.reduce(0, +), 3.5, accuracy: 0.001)
         XCTAssertEqual(pauses.first ?? 0, 0.2, accuracy: 0.001)
         XCTAssertLessThanOrEqual(pauses.max() ?? 1, 0.2)
     }
@@ -59,26 +59,38 @@ final class ContentWaitTests: XCTestCase {
     func testTheTimeSpentLookingCountsToo() {
         let wait = ContentWait(now: { self.now })
         let budget = ReadBudget(seconds: 5, now: { self.now })
-        now += 1.95
-        XCTAssertEqual(wait.pause(hasWebContent: false, budget: budget) ?? 0, 0.05, accuracy: 0.001)
+        now += 3.45
+        XCTAssertEqual(wait.pause(hasWebContent: false, isListFull: false, budget: budget) ?? 0, 0.05, accuracy: 0.001)
         now += 0.1
-        XCTAssertNil(wait.pause(hasWebContent: false, budget: budget))
+        XCTAssertNil(wait.pause(hasWebContent: false, isListFull: false, budget: budget))
     }
 
-    func testStopsWithContentOrASpentBudget() {
+    func testStaysInsideTheObserveBudget() {
+        let budget = ReadBudget(seconds: 5, now: { self.now })
+        now += 3 // a slow first look
+        let wait = ContentWait(now: { self.now })
+        while let pause = wait.pause(hasWebContent: false, isListFull: false, budget: budget), now.timeIntervalSince1970 < 20 { now += pause }
+        XCTAssertEqual(now.timeIntervalSince1970, 5, accuracy: 0.201)
+    }
+
+    func testStopsWithContentAFullListOrASpentBudget() {
         let wait = ContentWait(now: { self.now })
         let budget = ReadBudget(seconds: 5, now: { self.now })
-        XCTAssertNotNil(wait.pause(hasWebContent: false, budget: budget))
-        XCTAssertNil(wait.pause(hasWebContent: true, budget: budget))
+        XCTAssertNotNil(wait.pause(hasWebContent: false, isListFull: false, budget: budget))
+        XCTAssertNil(wait.pause(hasWebContent: true, isListFull: false, budget: budget))
+        // Another look would list the same elements up to the cap.
+        XCTAssertNil(wait.pause(hasWebContent: false, isListFull: true, budget: budget))
         budget.appStoppedAnswering()
-        XCTAssertNil(wait.pause(hasWebContent: false, budget: budget))
+        XCTAssertNil(wait.pause(hasWebContent: false, isListFull: false, budget: budget))
     }
 }
 
 final class SwitchedAppsTests: XCTestCase {
     private var starts: [Int32: ProcessStart] = [7: ProcessStart(seconds: 1, microseconds: 0), 8: ProcessStart(seconds: 2, microseconds: 0)]
+    private let logLock = NSLock() // apps are set back concurrently
     private var log: [String] = []
-    private lazy var apps = SwitchedApps(startOf: { self.starts[$0] }, set: { self.log.append("\($0) \($1) \($2)") })
+    private func note(_ entry: String) { logLock.withLock { log.append(entry) } }
+    private lazy var apps = SwitchedApps(startOf: { self.starts[$0] }, set: { self.note("\($0) \($1) \($2)") })
 
     func testSwitchesOnceAndSetsBack() {
         // Setting it again would restart the app's own countdown to the switch.
@@ -114,5 +126,21 @@ final class SwitchedAppsTests: XCTestCase {
         apps.turnOn(pid: 7, family: .electron)
         apps.restoreAll()
         XCTAssertEqual(log, [])
+    }
+
+    func testAnAppThatHangsDoesNotKeepTheOthersFromBeingSetBack() {
+        let release = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<20 { release.signal() } }
+        for pid in Int32(100)..<120 { starts[pid] = ProcessStart(seconds: 1, microseconds: 0) }
+        let apps = SwitchedApps(restoreLimit: 0.3, startOf: { self.starts[$0] }, set: { pid, _, isOn in
+            if !isOn && pid >= 100 { release.wait() }
+            self.note("\(pid) \(isOn)")
+        })
+        for pid in starts.keys { apps.turnOn(pid: pid, family: .electron) }
+        logLock.withLock { log = [] }
+        let started = Date()
+        apps.restoreAll()
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
+        XCTAssertEqual(logLock.withLock { log.sorted() }, ["7 false", "8 false"])
     }
 }

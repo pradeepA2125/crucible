@@ -31,9 +31,10 @@ public func isAlreadyOn(_ family: AppFamily, attribute: Bool?, hasWebContent: Bo
     attribute == true || (family == .electron && hasWebContent)
 }
 
-/// When to look again for web content that is still being built, counted from its creation.
+/// When to look again for web content that is still being built, counted from its creation: right
+/// after the switch was set. Both families act on it two seconds later and then build the tree.
 public struct ContentWait {
-    static let limitSeconds: TimeInterval = 2
+    static let limitSeconds: TimeInterval = 3.5
     static let intervalSeconds: TimeInterval = 0.2
 
     private let deadline: Date
@@ -45,9 +46,10 @@ public struct ContentWait {
     }
 
     /// How long to wait before looking again, or nil when there is nothing to wait for.
-    public func pause(hasWebContent: Bool, budget: ReadBudget) -> TimeInterval? {
+    /// A list that is full would come out the same again.
+    public func pause(hasWebContent: Bool, isListFull: Bool, budget: ReadBudget) -> TimeInterval? {
         let remaining = deadline.timeIntervalSince(now())
-        if hasWebContent || budget.isSpent || remaining <= 0 { return nil }
+        if hasWebContent || isListFull || budget.isSpent || remaining <= 0 { return nil }
         return min(ContentWait.intervalSeconds, remaining)
     }
 }
@@ -61,13 +63,18 @@ public struct ProcessStart: Equatable {
 /// The apps the helper switched on, to set back when it exits. Exiting can come from another thread
 /// than looking, so every use is locked, and nothing is switched on once they were set back.
 public final class SwitchedApps {
+    private let restoreLimit: TimeInterval
     private let startOf: (Int32) -> ProcessStart?
     private let set: (Int32, AppFamily, Bool) -> Void
     private let lock = NSLock()
     private var switched: [Int32: (start: ProcessStart, family: AppFamily)] = [:]
     private var isFinished = false
 
-    public init(startOf: @escaping (Int32) -> ProcessStart?, set: @escaping (Int32, AppFamily, Bool) -> Void) {
+    /// `restoreLimit` is how long setting all of them back may take, in seconds. `set` is called for
+    /// several apps at once then.
+    public init(restoreLimit: TimeInterval = 0.6, startOf: @escaping (Int32) -> ProcessStart?,
+                set: @escaping (Int32, AppFamily, Bool) -> Void) {
+        self.restoreLimit = restoreLimit
         self.startOf = startOf
         self.set = set
     }
@@ -82,11 +89,17 @@ public final class SwitchedApps {
         set(pid, family, true)
     }
 
+    /// All at the same time, so an app that hangs can't use up the others' time.
     public func restoreAll() {
         lock.lock()
         defer { lock.unlock() }
         isFinished = true
-        for (pid, app) in switched where startOf(pid) == app.start { set(pid, app.family, false) }
+        let restoring = DispatchGroup()
+        for (pid, app) in switched where startOf(pid) == app.start {
+            DispatchQueue.global(qos: .userInitiated).async(group: restoring) { [set] in set(pid, app.family, false) }
+        }
         switched = [:]
+        // An app still not answering by then has the request queued; there is nothing more to do for it.
+        _ = restoring.wait(timeout: .now() + restoreLimit)
     }
 }

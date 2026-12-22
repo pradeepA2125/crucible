@@ -20,6 +20,20 @@ final class RefusalsTests: XCTestCase {
         }
     }
 
+    func testRefusesOtherPasswordManagers() {
+        let list = RefusalList(ownPid: 100, ancestry: { [$0, 1] })
+        for id in ["com.dashlane.dashlanephonefinal", "com.lastpass.LastPass", "com.lastpass.lastpassmacdesktop",
+                   "com.nordsec.nordpass", "com.keepersecurity.passwordmanager", "com.callpod.keepermac.lite",
+                   "me.proton.pass.electron", "in.sinew.Enpass-Desktop", "com.SiberSystems.RoboForm", "com.sibersystems.RoboForm",
+                   "com.sibersystems.RoboFormMac", "org.keepassxc.keepassxc", "com.markmcguill.strongbox",
+                   "com.markmcguill.strongbox.pro", "com.markmcguill.strongbox.mac", "com.markmcguill.strongbox.mac.pro",
+                   "com.markmcguill.strongbox.graphene", "com.keepassium.ios", "com.keepassium.ios.pro",
+                   "com.hicknhacksoftware.MacPass", "net.antelle.keeweb", "pw.buttercup.desktop", "app.padloc",
+                   "design.codeux.authpass", "com.outercorner.Secrets", "app.elpass.macos"] {
+            XCTAssertNotNil(list.reason(bundleId: id, pid: 9), id)
+        }
+    }
+
     func testSystemPromptsWithoutABundleIdAreRecognisedByTheirWindowOwnerName() {
         let list = RefusalList(ownPid: 100, ancestry: { [$0, 1] })
         for name in ["SecurityAgent", "coreautha", "CoreServicesUIAgent", "UserNotificationCenter", "securityagent"] {

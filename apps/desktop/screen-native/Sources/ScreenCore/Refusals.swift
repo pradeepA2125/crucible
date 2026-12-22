@@ -10,12 +10,40 @@ public struct RefusalList {
         self.ancestry = ancestry
     }
 
-    private static let exact: [String: String] = [
+    /// By lowercased bundle id: the same app can be published with different capitals.
+    private static let exact: [String: String] = Dictionary(uniqueKeysWithValues: named.map { ($0.lowercased(), $1) })
+
+    private static let named: [String: String] = [
         "com.apple.keychainaccess": "Keychain Access",
         "com.1password.1password": "1Password",
         "com.agilebits.onepassword7": "1Password",
         "com.bitwarden.desktop": "Bitwarden",
         "com.apple.Passwords": "Passwords",
+        "com.dashlane.dashlanephonefinal": "Dashlane",
+        "com.lastpass.LastPass": "LastPass",
+        "com.lastpass.lastpassmacdesktop": "LastPass",
+        "com.nordsec.nordpass": "NordPass",
+        "com.keepersecurity.passwordmanager": "Keeper",
+        "com.callpod.keepermac.lite": "Keeper",
+        "me.proton.pass.electron": "Proton Pass",
+        "in.sinew.Enpass-Desktop": "Enpass",
+        "com.SiberSystems.RoboForm": "RoboForm",
+        "com.sibersystems.RoboFormMac": "RoboForm",
+        "org.keepassxc.keepassxc": "KeePassXC",
+        "com.markmcguill.strongbox": "Strongbox",
+        "com.markmcguill.strongbox.pro": "Strongbox",
+        "com.markmcguill.strongbox.mac": "Strongbox",
+        "com.markmcguill.strongbox.mac.pro": "Strongbox",
+        "com.markmcguill.strongbox.graphene": "Strongbox",
+        "com.keepassium.ios": "KeePassium",
+        "com.keepassium.ios.pro": "KeePassium",
+        "com.hicknhacksoftware.MacPass": "MacPass",
+        "net.antelle.keeweb": "KeeWeb",
+        "pw.buttercup.desktop": "Buttercup",
+        "app.padloc": "Padloc",
+        "design.codeux.authpass": "AuthPass",
+        "com.outercorner.Secrets": "Secrets",
+        "app.elpass.macos": "Elpass",
         "com.apple.SecurityAgent": "the system security prompt",
         "com.apple.LocalAuthentication.UIAgent": "the system authentication prompt",
         // Not the installed bundle on macOS 26 (that is the line above); kept as well.
@@ -37,7 +65,7 @@ public struct RefusalList {
     /// refused for that alone: the Window Server's windows, which lie over every app, have no bundle id.
     public func reason(bundleId: String?, pid: Int32, ownerName: String? = nil) -> String? {
         if isCrucible(bundleId: bundleId, pid: pid) { return "Crucible can't look at or control itself." }
-        let name = bundleId.flatMap { RefusalList.exact[$0] }
+        let name = bundleId.flatMap { RefusalList.exact[$0.lowercased()] }
             ?? ownerName.flatMap { RefusalList.systemProcesses[$0.lowercased()] }
         return name.map { "Crucible never looks at or controls \($0)." }
     }

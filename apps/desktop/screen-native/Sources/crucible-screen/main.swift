@@ -5,6 +5,9 @@ import ScreenCore
 
 // stdin is read on a background thread; every request is handled on the main thread, which
 // owns AppKit and the overlay windows.
+
+// The desktop app can go away while an answer is written; the helper must live on to set its switches back.
+signal(SIGPIPE, SIG_IGN)
 setvbuf(stdout, nil, _IOLBF, 0)
 
 /// Unknown until `hello` says which process tree is Crucible's; nothing is looked at before that.
@@ -62,23 +65,25 @@ application.setActivationPolicy(.accessory)
 
 // The desktop app closes stdin and sends SIGTERM right after. Not handled on the main thread, which
 // can be busy with an observation for longer than the desktop app waits before it kills the helper.
-signal(SIGTERM, SIG_IGN)
-let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
-termination.setEventHandler {
-    switched.restoreAll()
-    _exit(0)
+let terminations = [SIGTERM, SIGINT, SIGHUP].map { number in
+    signal(number, SIG_IGN)
+    let termination = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .userInitiated))
+    termination.setEventHandler {
+        switched.restoreAll()
+        _exit(0)
+    }
+    termination.resume()
+    return termination
 }
-termination.resume()
 
 Thread.detachNewThread {
     while let line = readLine(strippingNewline: true) {
         if line.isEmpty { continue }
         DispatchQueue.main.async { handle(decodeRequest(line)) }
     }
-    DispatchQueue.main.async {
-        switched.restoreAll()
-        exit(0)
-    }
+    // Here and not on the main thread, where an observation can be running. Exiting waits for that one.
+    switched.restoreAll()
+    DispatchQueue.main.async { exit(0) }
 }
 
 application.run()

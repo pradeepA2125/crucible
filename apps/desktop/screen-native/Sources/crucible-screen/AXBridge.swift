@@ -165,16 +165,13 @@ enum Observer {
         }
         var seen = look()
         if let family = family(target.pid) {
-            let wait = ContentWait()
             let isOn = isAlreadyOn(family, attribute: application.isSwitchOn(family), hasWebContent: seen.hasWebContent)
             // An app that stopped answering didn't say whether it was on, so it is left alone.
             if !isOn && !budget.isSpent {
                 switched.turnOn(pid: target.pid, family: family)
             }
-            // The switch takes effect after two seconds. Being asked for its role makes Chromium
-            // start building the tree for web content at once (`accessibilityRole` in its application class).
-            _ = application.role
-            while let pause = wait.pause(hasWebContent: seen.hasWebContent, budget: budget) {
+            let wait = ContentWait()
+            while let pause = wait.pause(hasWebContent: seen.hasWebContent, isListFull: seen.records.count >= maxElements, budget: budget) {
                 Thread.sleep(forTimeInterval: pause)
                 let next = look()
                 // A look the time limit cut short can hold less than the one before it.
