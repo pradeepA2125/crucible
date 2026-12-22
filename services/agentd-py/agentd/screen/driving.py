@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.screen.cards import ApprovalCard, build_card, message_to_send, what_is_around
 from agentd.screen.effects import Effect, classify, parse_chord
+from agentd.screen.names import name_or_kind
 from agentd.screen.prompts import (
     UNKNOWN_ELEMENT,
     Element,
@@ -140,6 +141,7 @@ class _Attempt:
     effect: Effect
     app: str
     target: str
+    role: str = ""  # the control's
     result: str = "not_done"
 
     @property
@@ -256,12 +258,13 @@ def _target_name(look: Observation, element: Element, typed: Iterable[str]) -> s
 
 
 def _doing(attempt: _Attempt) -> str:
-    """What the user sees while the step is carried out."""
-    target = attempt.target
+    """What the user sees while the step is carried out. It is shown outside the approval
+    card, so a name that may be a message's text is replaced by the kind of control."""
+    control = name_or_kind(attempt.target, attempt.role)
     return {
-        "press": f"Pressing {target or 'a button'}",
-        "type": f"Typing into {target or 'a text field'}",
-        "key": f"Pressing {target}",
+        "press": f"Pressing {control}",
+        "type": f"Typing into {control}",
+        "key": f"Pressing {attempt.target}",
         "scroll": "Scrolling",
     }.get(attempt.kind, f"Opening {attempt.app}")
 
@@ -311,7 +314,7 @@ class Driver:
 
     def _note(self, run: ScreenRun, attempt: _Attempt) -> None:
         record = ActionRecord(run.steps, attempt.kind, attempt.effect, attempt.app,
-                              attempt.target, attempt.result)
+                              attempt.target, attempt.result, attempt.role)
         run.actions.append(record)
         if self._on_action is None:
             return
@@ -342,7 +345,8 @@ class Driver:
             _check_text(step, element)
             typed.append(str(step["text"]))
         effect: Effect = "read" if kind == "scroll" else classify(step, look, run.typed)
-        return _Attempt(step, look, effect, app, _target_name(look, element, typed))
+        return _Attempt(
+            step, look, effect, app, _target_name(look, element, typed), element.role)
 
     async def _attempt(self, run: ScreenRun, attempt: _Attempt) -> _Result:
         if _is_in_secure_field(attempt):

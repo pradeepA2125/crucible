@@ -204,8 +204,8 @@ async def test_a_send_waits_for_the_card_and_then_acts() -> None:
         "done", "With your approval I pressed “Send” in Slack. Anna knows.", 4)
     assert mac.drives == ["on", "off"] and mac.calls[-1][1] == {"state": "off"}
     assert records == [
-        ActionRecord(2, "type", "write", "Slack", "Message", "done"),
-        ActionRecord(3, "press", "outward", "Slack", "Send", "done")]
+        ActionRecord(2, "type", "write", "Slack", "Message", "done", "AXTextArea"),
+        ActionRecord(3, "press", "outward", "Slack", "Send", "done", "AXButton")]
     assert model.private == [True] * 4
 
 
@@ -1079,6 +1079,34 @@ def test_an_unknown_button_without_a_draft_is_not_known_to_have_sent() -> None:
         "With your approval I pressed “Continue” in Mail. I can't tell whether anything was "
         "sent.")
     assert finished_summary("It is open.", steps, drafted_at=None).endswith("It is open.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("role", "label", "said"), [
+    ("AXRow", "Dana: I was fired this morning", "Pressing a list item"),
+    ("AXLink", "Dana", "Pressing a link"),
+    ("AXButton", "Dana: I was fired this morning", "Pressing a button"),
+    ("AXButton", "", "Pressing a button"),
+    ("AXButton", "Refresh", "Pressing Refresh")])
+async def test_a_step_does_not_repeat_what_a_message_says(
+        role: str, label: str, said: str) -> None:
+    steps: list[str] = []
+    mac = _Mac(*[_mail(_element("e2", role, label))] * 2, _mail())
+    await _run(_Model(OBSERVE, _press(), _done("Ready.")), mac, _User(APPROVE), steps=steps)
+    assert len(mac.acts) == 1 and said in steps
+    assert not any("Dana" in step for step in steps)
+
+
+@pytest.mark.asyncio
+async def test_typing_names_only_a_short_field_name() -> None:
+    for name, said in (("Message", "Typing into Message"),
+                       ("Reply to Dana: I was fired this morning", "Typing into a text field")):
+        steps: list[str] = []
+        field = _element("e2", "AXTextArea", name)
+        mac = _Mac(_mail(field), _mail(field))
+        await _run(_Model(OBSERVE, _type(element_id="e2"), _done("Ready.")), mac,
+                   _User(APPROVE), steps=steps)
+        assert said in steps and not any("Dana" in step for step in steps)
 
 
 # ------------------------------------------------------------------ a second try
