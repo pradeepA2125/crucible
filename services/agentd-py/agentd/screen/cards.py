@@ -115,7 +115,7 @@ class _Subject:
     label: str  # for the kind "delete"
     facts: tuple[Fact, ...]
     element: Element | None
-    lost_field: Element | None = None  # the field whose text is replaced
+    lost_field: Element | None = None  # the field whose text can be lost
 
 
 def _press_subject(element: Element) -> _Subject:
@@ -160,9 +160,14 @@ def _key_subject(
     if chord == Chord("space", frozenset()) and focused is not None and not is_editable(focused):
         pressed = _press_subject(focused)
         return replace(pressed, facts=(fact, *pressed.facts))
+    can_wipe = chord is not None and (
+        (chord.key == "delete" and chord.modifiers <= {"cmd"})
+        or chord == Chord("space", frozenset()))
+    is_in_field = focused is not None and is_editable(focused)
     return _Subject(
         kind=_key_kind(chord, focused, last_typed is not None), title=f"Press “{name}”?",
-        label="Delete", facts=(fact,), element=focused)
+        label="Delete", facts=(fact,), element=focused,
+        lost_field=focused if can_wipe and is_in_field else None)
 
 
 def _type_subject(step: Mapping[str, object], field: Element) -> _Subject:
@@ -246,7 +251,9 @@ def _wording(subject: _Subject, item_count: int) -> tuple[str, str, str]:
             what = f"{item_count} item{'s' if item_count > 1 else ''}"
         else:
             what = "this"
-        return f"{subject.label} {what}?", subject.label, "Keep"
+        is_one_word = len(subject.label.split()) == 1
+        title = f"{subject.label} {what}?" if is_one_word else f"“{subject.label}” for {what}?"
+        return title, subject.label, "Keep"
     approve = {"Press": "Press it", "Type": "Type it", "Open": "Open it"}.get(
         subject.title.split()[0], "Go on")
     return subject.title, approve, "Don't"
@@ -266,8 +273,9 @@ def build_card(
     if quoted is None and not is_about_items:
         quoted = _message_field(observation, fields, last_typed)
     content = _listed(items)
-    if quoted is not None:
-        content = (_shown(field_text(observation, quoted), was_cut=quoted.clipped),)
+    quoted_text = field_text(observation, quoted) if quoted else ""
+    if quoted is not None and quoted_text:
+        content = (_shown(quoted_text, was_cut=quoted.clipped),)
 
     others = [(element, text) for element, text in fields if element is not quoted]
     facts: list[Fact] = [("App", _name(observation.app.name))]

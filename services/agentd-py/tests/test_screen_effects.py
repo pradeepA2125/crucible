@@ -33,7 +33,8 @@ def _key(keys: object, *elements: Element, focused: str | None = "e1") -> str:
     ("Send", "outward"), ("Send now", "outward"), ("SEND", "outward"), ("Re-send", "outward"),
     ("Delete…", "destructive"), ("Buy now", "destructive"), ("Accept", "outward"),
     ("Subscribe", "outward"), ("Book", "outward"), ("Empty Trash", "destructive"),
-    ("Place order", "destructive"), ("Don't Save", "destructive"),
+    ("Place order", "destructive"), ("Check out", "destructive"),
+    ("Place bid", "destructive"), ("Check", "write"), ("Don't Save", "destructive"),
     ("Don’t Save…", "destructive"), ("Send and Archive", "destructive"),
     ("S\u200bend", "outward"), ("Ｓｅｎｄ", "outward"),
     ("Bold", "write"), ("Sent", "write"), ("Sender name", "write"), ("Postcode", "write"),
@@ -126,6 +127,24 @@ def test_delete_outside_a_field_is_destructive() -> None:
     ("cmd+d", "outward"), ("cmd+w", "outward"), ("", "outward"), (None, "outward")])
 def test_other_keys(keys: object, effect: str) -> None:
     assert _key(keys, _element("AXTextArea")) == effect
+
+
+@pytest.mark.parametrize("keys", ["delete", "cmd+delete", "space"])
+@pytest.mark.parametrize("role", ["AXTextArea", "AXTextField", "AXSearchField"])
+def test_a_key_that_can_wipe_the_users_draft_is_destructive(keys: str, role: str) -> None:
+    draft = _element(role, "Message", "Dear Ann")
+    look, step = _look(draft, focused="e1"), {"type": "key", "keys": keys}
+    assert classify(step, look, {}) == "destructive"
+    assert classify(step, look, {field_key(draft): "Dear"}) == "destructive"
+    assert classify(step, look, {field_key(draft): "Dear Ann"}) == "write"
+    assert _key(keys, _element(role, "Message")) == "write"
+
+
+@pytest.mark.parametrize("role", ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"])
+def test_pressing_a_field_only_puts_the_cursor_there(role: str) -> None:
+    field = _element(role, "Send a message", "Delete")
+    assert _press(field) == "write"
+    assert _press(field, effect="outward") == "outward"
 
 
 def _type(element: Element, typed: dict[str, str], *more: Element, **over: object) -> str:

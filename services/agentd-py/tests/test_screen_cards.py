@@ -83,9 +83,11 @@ def test_a_send_with_no_readable_text_says_so() -> None:
 
 @pytest.mark.parametrize("label,kind,title,approve,reject", [
     ("Delete…", "delete", "Delete this?", "Delete", "Keep"),
-    ("Don’t Save", "delete", "Don’t Save this?", "Don’t Save", "Keep"),
+    ("Don’t Save", "delete", "“Don’t Save” for this?", "Don’t Save", "Keep"),
     ("Buy now", "buy", "Pay for this?", "Pay", "Don't pay"),
     ("Checkout", "buy", "Pay for this?", "Pay", "Don't pay"),
+    ("Check out now", "buy", "Pay for this?", "Pay", "Don't pay"),
+    ("Place bid", "buy", "Pay for this?", "Pay", "Don't pay"),
     ("Share…", "share", "Share this?", "Share", "Don't share"),
     ("Accept", "other", "Press “Accept”?", "Press it", "Don't"),
     (None, "other", "Press a button with no name?", "Press it", "Don't")])
@@ -254,3 +256,28 @@ def test_a_field_named_window_is_compared_in_full() -> None:
         return _press(_look(_element("w", "AXTextField", "Window", value), SEND, BODY,
                             focused="m"))
     assert card("(3) seats").fingerprint() != card("(4) seats").fingerprint()
+
+
+@pytest.mark.parametrize("count,title", [
+    (0, "“Move to Trash” for this?"), (1, "“Move to Trash” for 1 item?"),
+    (3, "“Move to Trash” for 3 items?")])
+def test_a_longer_delete_label_is_quoted_in_the_title(count: int, title: str) -> None:
+    card = _press(_look(*_rows(count), _element("b", "AXButton", "Move to Trash…", y=900)))
+    assert (card.title, card.approve) == (title, "Move to Trash")
+
+
+@pytest.mark.parametrize("keys,kind,title,approve", [
+    ("delete", "delete", "Delete this text?", "Delete"),
+    ("cmd+delete", "delete", "Delete this text?", "Delete"),
+    ("space", "other", "Press “Space”?", "Press it")])
+def test_a_key_that_can_wipe_a_draft_shows_the_draft_and_not_the_rows(
+        keys: str, kind: str, title: str, approve: str) -> None:
+    card = _card({"type": "key", "keys": keys}, _look(TO, BODY, *_rows(2), focused="m"))
+    assert (card.kind, card.title, card.approve) == (kind, title, approve)
+    assert card.content == ("Lunch\nat noon?",)
+
+
+def test_a_field_named_like_an_action_gets_a_plain_card() -> None:
+    field = _element("b", "AXTextArea", "Send a message")
+    card = _press(_look(field), effect="outward")
+    assert (card.kind, card.title) == ("other", "Press “Send a message”?")

@@ -50,7 +50,8 @@ _RULES_BY_WORDS: dict[LabelRule, tuple[str, ...]] = {
     # names the button instead of calling it a message.
     _OUTWARD: ("reply", "submit", "forward", "confirm", "accept", "decline", "maybe", "rsvp",
                "call", "join", "subscribe", "book"),
-    _BUY: ("buy", "pay", "purchase", "transfer", "order", "checkout", "donate", "withdraw"),
+    _BUY: ("buy", "pay", "purchase", "transfer", "order", "checkout", "donate", "withdraw",
+           "check out", "place bid", "place order"),
     _DELETE: ("delete", "remove", "archive", "erase", "discard", "trash", "empty", "uninstall",
               "reset", "replace", "don't save"),
     _DESTRUCTIVE: ("unsubscribe", "leave"),
@@ -105,8 +106,10 @@ def _rule_for_text(text: str, *, only_if_short: bool) -> LabelRule | None:
 
 def label_rule(element: Element) -> LabelRule | None:
     """The rule a press on this element falls under, or None when its name says nothing."""
-    # A row or a field can hold any sentence; only a short one is the name of an action.
-    only_if_short = element.role in _TEXT_ROLES or is_editable(element)
+    if is_editable(element):  # a press only puts the cursor there
+        return None
+    # A row can hold any sentence; only a short one is the name of an action.
+    only_if_short = element.role in _TEXT_ROLES
     found = {_rule_for_text(name, only_if_short=only_if_short)
              for name in control_names(element)}
     return next((rule for rule in _PRECEDENCE if rule in found), None)
@@ -134,19 +137,35 @@ def parse_chord(keys: object) -> Chord | None:
     return Chord(key, frozenset(modifiers))
 
 
-def _key_effect(chord: Chord | None, focused: Element | None) -> Effect:
+def _overwrite_effect(
+    field: Element, observation: Observation, typed: Mapping[str, str],
+) -> Effect:
+    """For a step that can remove everything in a field."""
+    present = field_text(observation, field).strip()
+    is_own = present == typed.get(field_key(field), "").strip()
+    return "write" if not present or is_own else "destructive"
+
+
+def _key_effect(
+    chord: Chord | None, observation: Observation, typed: Mapping[str, str],
+) -> Effect:
+    focused = focused_element(observation)
     if chord is None or not chord.modifiers <= _COMMAND_SHIFT:
         return "outward"
-    is_in_field = focused is not None and is_editable(focused)
     if chord.key == "return":
         is_local = focused is not None and focused.role in _RETURN_IS_LOCAL
         return "write" if is_local else "outward"
     if chord.key == "delete":
         if chord.modifiers == _COMMAND_SHIFT:  # empties the Trash or the browsing data
             return "destructive"
-        return "write" if is_in_field else "destructive"
+        if focused is None or not is_editable(focused):
+            return "destructive"
+        # With the whole text selected before it (⌘A), one key wipes the field.
+        return _overwrite_effect(focused, observation, typed)
     if chord == Chord("space", frozenset()) and focused is not None:
-        return "write" if is_in_field else _press_effect(focused)
+        if is_editable(focused):
+            return _overwrite_effect(focused, observation, typed)
+        return _press_effect(focused)
     is_harmless = (chord.key in _NAVIGATION_KEYS if not chord.modifiers
                    else "cmd" in chord.modifiers and chord.key in _COMMAND_KEYS)
     # ⇧⌘D sends in Mail; every other chord left here is one the helper doesn't know.
@@ -157,11 +176,7 @@ def _type_effect(
     step: Mapping[str, object], field: Element, observation: Observation,
     typed: Mapping[str, str],
 ) -> Effect:
-    if not step.get("replace"):
-        return "write"
-    present = field_text(observation, field).strip()
-    is_own = present == typed.get(field_key(field), "").strip()
-    return "write" if not present or is_own else "destructive"
+    return _overwrite_effect(field, observation, typed) if step.get("replace") else "write"
 
 
 def _judge(
@@ -171,7 +186,7 @@ def _judge(
     if kind == "open_app":
         return "read"
     if kind == "key":
-        return _key_effect(parse_chord(step.get("keys")), focused_element(observation))
+        return _key_effect(parse_chord(step.get("keys")), observation, typed)
     element = element_by_id(observation, step.get("element_id"))
     if element is None:
         return "outward"
