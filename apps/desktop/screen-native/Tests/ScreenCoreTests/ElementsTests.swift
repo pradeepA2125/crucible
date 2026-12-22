@@ -236,4 +236,31 @@ final class ElementsTests: XCTestCase {
         _ = records([CountingElement(count: { reads += 1 })])
         XCTAssertEqual(reads, 1)
     }
+
+    func testNamesTheElementThatHoldsEachOne() {
+        let root = FakeElement(role: "AXWindow", children: [
+            FakeElement(role: "AXRow", children: [
+                nested(3, FakeElement(role: "AXCell", children: [FakeElement(role: "AXStaticText", value: "a")])),
+                FakeElement(role: "AXButton", label: "b"),
+            ]),
+            FakeElement(role: "AXButton", label: "c"),
+        ])
+        var listed: [String?] = []
+        let (records, _, _) = serialize(root: root, maxElements: 400, maxDepth: 30, onListed: { record, _ in listed.append(record.parent) })
+        XCTAssertEqual(records.map(\.role), ["AXWindow", "AXRow", "AXCell", "AXStaticText", "AXButton", "AXButton"])
+        // The bare groups around the cell aren't listed, so the row holds it.
+        XCTAssertEqual(records.map(\.parent), [nil, "e1", "e2", "e3", "e2", "e1"])
+        XCTAssertEqual(listed, records.map(\.parent))
+    }
+
+    func testAnEditorWhoseTextIsCutOffByAnyLimitMakesTheLookTruncated() {
+        let paragraphs = (0..<5).map { FakeElement(role: "AXStaticText", value: "p\($0)") }
+        let editor = FakeElement(role: "AXTextArea", children: paragraphs)
+        let root = FakeElement(role: "AXWindow", children: [editor])
+        let whole = serialize(root: root, maxElements: 7, maxDepth: 30)
+        XCTAssertEqual(whole.records.filter { $0.parent == "e2" }.count, 5)
+        XCTAssertFalse(whole.truncated)
+        XCTAssertTrue(serialize(root: root, maxElements: 6, maxDepth: 30).truncated)
+        XCTAssertTrue(serialize(root: root, maxElements: 400, maxDepth: 1).truncated)
+    }
 }

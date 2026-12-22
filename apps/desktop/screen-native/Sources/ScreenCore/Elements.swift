@@ -30,6 +30,8 @@ public protocol RawElement {
 
 public struct ElementRecord: Codable, Equatable {
     public var id: String
+    /// The id of the nearest listed element that holds this one; nil for the first.
+    public var parent: String?
     public var role: String
     public var label: String?
     public var value: String?
@@ -39,9 +41,9 @@ public struct ElementRecord: Codable, Equatable {
     /// True when `label` or `value` was cut: at 1,500 characters, or 4,000 for the value of an editable field.
     public var clipped: Bool
     public var selected: Bool
-    public init(id: String, role: String, label: String?, value: String?, enabled: Bool, frame: Rect, secure: Bool, clipped: Bool = false,
+    public init(id: String, parent: String? = nil, role: String, label: String?, value: String?, enabled: Bool, frame: Rect, secure: Bool, clipped: Bool = false,
                 selected: Bool = false) {
-        self.id = id; self.role = role; self.label = label; self.value = value
+        self.id = id; self.parent = parent; self.role = role; self.label = label; self.value = value
         self.enabled = enabled; self.frame = frame; self.secure = secure; self.clipped = clipped; self.selected = selected
     }
 }
@@ -105,8 +107,9 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
     /// Records whose selection the app was already asked for: each read is a call into the app.
     var askedSelection: Set<Int> = []
 
-    /// `parent` is the listed element this one is directly inside, with its place in `records`.
-    func visit(_ element: RawElement, depth: Int, nesting: Int, isInWebArea: Bool, parent: (RawElement, Int)?) {
+    /// `parent` is the listed element this one is directly inside, with its place in `records`;
+    /// `holder` is the id of the nearest listed one, also through bare groups.
+    func visit(_ element: RawElement, depth: Int, nesting: Int, isInWebArea: Bool, parent: (RawElement, Int)?, holder: String?) {
         if records.count >= maxElements || shouldStop() { truncated = true; return }
         let subrole = element.subrole
         let role = listedRole(role: element.role, subrole: subrole)
@@ -116,9 +119,10 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
         let value = clip(isSecure ? nil : element.value, maxLength: valueLength)
         let isBareGroup = nesting > 0 && role == "AXGroup" && subrole == nil && label.text == nil && value.text == nil
         var listed: (RawElement, Int)?
+        var childHolder = holder
         if !isBareGroup {
             let record = ElementRecord(
-                id: "e\(records.count + 1)", role: role, label: label.text,
+                id: "e\(records.count + 1)", parent: holder, role: role, label: label.text,
                 value: value.text, enabled: element.enabled,
                 frame: element.frame, secure: isSecure, clipped: label.clipped || value.clipped,
                 selected: selectableRoles.contains(role) && element.selected)
@@ -126,6 +130,7 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
             if shouldStop() { truncated = true; return }
             records.append(record)
             listed = (element, records.count - 1)
+            childHolder = record.id
             if selectableRoles.contains(role) { askedSelection.insert(records.count - 1) }
             onListed(record, element)
             // A list made of other elements marks the selected item on what holds its text.
@@ -147,9 +152,9 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
         for child in children {
             if records.count >= maxElements || shouldStop() { truncated = true; return }
             visit(child, depth: isBareGroup ? depth : depth + 1, nesting: nesting + 1,
-                  isInWebArea: isInWebArea || role == webAreaRole, parent: listed)
+                  isInWebArea: isInWebArea || role == webAreaRole, parent: listed, holder: childHolder)
         }
     }
-    visit(root, depth: 0, nesting: 0, isInWebArea: false, parent: nil)
+    visit(root, depth: 0, nesting: 0, isInWebArea: false, parent: nil, holder: nil)
     return (records, truncated, hasWebContent)
 }
