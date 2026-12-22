@@ -17,6 +17,8 @@ from agentd.screen.effects import (
     Chord,
     Effect,
     control_names,
+    is_pressed_by_space,
+    is_reload,
     parse_chord,
     press_target,
 )
@@ -28,9 +30,12 @@ from agentd.screen.reading import (
     element_by_id,
     field_key,
     focused_element,
+    has_same_text,
     is_editable,
+    item_of,
     place_of,
     read_field,
+    row_of,
     selected_items,
 )
 from agentd.trust.invisible import render_visible
@@ -44,6 +49,8 @@ _MAYBE_INCOMPLETE = " (may be incomplete: check it in the app)"
 _UNREADABLE = "Couldn't be read: check it in the app"
 _NOT_SURE = "Not sure which text it is: check it in the app"
 _UNKNOWN_CURSOR = ("Cursor", "It isn't known where the cursor is")
+_TYPES_SPACE = ("Note", "A space typed here can replace the selected text")
+_RELOADS = ("Note", "This can reload the page and lose the text")
 _NO_TEXT = "An item without text"
 _MAY_BE_MORE = "The window couldn't be read completely, so there may be more than this."
 
@@ -143,8 +150,12 @@ def _press_subject(observation: Observation, element: Element) -> _Subject:
     own_names = control_names(element)
     if target.element.id != element.id and own_names:
         facts.append(("Pressed on", _shown(", ".join(own_names))))
+    row = row_of(observation, target.element) or row_of(observation, element)
+    item = item_of(observation, row) if row else Item("", was_cut=False)
+    if item.text:
+        facts.append(("Row", _shown(item.text, was_cut=item.was_cut)))
     return _Subject(
-        kind=target.rule.kind if target.rule else "other",
+        kind=target.kind,
         title=f"Press “{label}”?" if label else "Press a button with no name?",
         label=label, facts=tuple(facts), element=target.element)
 
@@ -182,6 +193,10 @@ def _key_subject(
     is_delete = chord is not None and chord.key == "delete" and chord.modifiers <= {"cmd"}
     is_return = chord is not None and chord.key == "return"
     is_in_field = focused is not None and is_editable(focused)
+    if is_space and focused is not None and not is_in_field and not is_pressed_by_space(focused):
+        names = control_names(focused)
+        cursor = (("Cursor in", _shown(", ".join(names))),) if names else ()
+        return _Subject("other", title, "", (fact, *cursor, _TYPES_SPACE), focused)
     if focused is not None and not is_in_field and (is_space or is_return):
         pressed = _press_subject(observation, focused)
         facts = (fact, *pressed.facts)
@@ -191,10 +206,11 @@ def _key_subject(
         return _Subject("other", title, "", facts, focused)
     if is_delete and focused is None:
         return _Subject("other", title, "", (fact, _UNKNOWN_CURSOR), None)
+    can_lose_text = is_in_field and (is_space or is_delete or is_reload(chord))
     return _Subject(
         kind=_key_kind(chord, focused, last_typed is not None), title=title,
-        label="Delete", facts=(fact,), element=focused,
-        lost_field=focused if is_in_field and (is_space or is_delete) else None)
+        label="Delete", facts=(fact, _RELOADS) if is_reload(chord) else (fact,),
+        element=focused, lost_field=focused if can_lose_text else None)
 
 
 def _type_subject(step: Mapping[str, object], field: Element) -> _Subject:
@@ -253,8 +269,9 @@ def _message_candidates(
     same_name = [(element, content) for element, content in messages
                  if field_key(element) == last_typed]
     if len(same_name) > 1 and last_typed is not None:
-        text = typed.get(last_typed, "").strip()
-        same_text = [element for element, content in same_name if content.text.strip() == text]
+        text = typed.get(last_typed, "")
+        same_text = [element for element, content in same_name
+                     if has_same_text(content.text, text)]
         if len(same_text) == 1:
             return same_text
     return [element for element, _ in same_name]

@@ -32,31 +32,235 @@ def _key(keys: object, *elements: Element, focused: str | None = "e1") -> str:
     return classify({"type": "key", "keys": keys}, _look(*elements, focused=focused), {})
 
 
-@pytest.mark.parametrize("label,effect", [
-    ("Send", "outward"), ("Send now", "outward"), ("SEND", "outward"), ("Re-send", "outward"),
-    ("Delete…", "destructive"), ("Buy now", "destructive"), ("Accept", "outward"),
-    ("Subscribe", "outward"), ("Book", "outward"), ("Empty Trash", "destructive"),
-    ("Place order", "destructive"), ("Check out", "destructive"),
-    ("Place bid", "destructive"), ("Check", "write"), ("Don't Save", "destructive"),
-    ("Don’t Save…", "destructive"), ("Send and Archive", "destructive"),
-    ("S\u200bend", "outward"), ("Ｓｅｎｄ", "outward"),
-    ("Bold", "write"), ("Sent", "write"), ("Sender name", "write"), ("Postcode", "write"),
-    ("Save", "write"), ("Don't show again", "write"),
-    (None, "outward"), ("  ", "outward"), ("•••", "outward"), ("➤", "outward")])
-def test_press_is_judged_by_its_label(label: str | None, effect: str) -> None:
-    assert _press(_element("AXButton", label)) == effect
+def _at(id: str, role: str, x: float, y: float, width: float, height: float,
+        label: str | None = None, value: str | None = None, **over: object) -> Element:
+    return _element(role, label, value, id=id,
+                    frame={"x": x, "y": y, "width": width, "height": height}, **over)
 
 
-@pytest.mark.parametrize("role", [
-    "AXButton", "AXMenuItem", "AXLink", "AXCheckBox", "AXPopUpButton", "AXGroup"])
-def test_controls_are_judged_at_any_length(role: str) -> None:
-    assert _press(_element(role, "When you are ready press here to send it")) == "outward"
+def _window(*elements: Element, truncated: bool = False) -> Observation:
+    """A look as the helper sends it: what names no parent is held by the window."""
+    held = [element if element.parent else element.model_copy(update={"parent": "w"})
+            for element in elements]
+    return _look(_at("w", "AXWindow", 0, 0, 1000, 1000), *held, truncated=truncated)
 
 
-@pytest.mark.parametrize("role", ["AXRow", "AXOutlineRow", "AXCell", "AXStaticText"])
-def test_a_long_row_that_mentions_sending_is_a_write(role: str) -> None:
-    assert _press(_element(role, "Could you please send the report")) == "write"
-    assert _press(_element(role, "Please send now")) == "outward"
+def _flat(look: Observation) -> Observation:
+    """The same look without parents, where nesting has to be told from the frames."""
+    return look.model_copy(update={
+        "elements": [element.model_copy(update={"parent": None}) for element in look.elements]})
+
+
+def _press_in(look: Observation, id: str = "t") -> str:
+    return classify({"type": "press", "element_id": id}, look, {})
+
+
+def _keyed(look: Observation, keys: str = "space", id: str = "t") -> str:
+    keyed = look.model_copy(update={"focused": id})
+    return classify({"type": "key", "keys": keys}, keyed, {})
+
+
+def _mail_row(subject: str) -> Observation:
+    return _window(
+        _at("t", "AXRow", 0, 0, 300, 40),
+        _at("c", "AXCell", 0, 0, 300, 40, parent="t"),
+        _at("s1", "AXStaticText", 5, 2, 90, 16, value="Ann Lee", parent="c"),
+        _at("s2", "AXStaticText", 5, 20, 250, 16, value=subject, parent="c"),
+        _at("s3", "AXStaticText", 200, 2, 40, 16, value="10:30", parent="c"),
+        _at("star", "AXButton", 275, 10, 20, 20, parent="c"),
+        _at("n", "AXRow", 0, 40, 300, 40))
+
+
+def _one(role: str, label: str | None = None, value: str | None = None) -> Observation:
+    return _window(_at("t", role, 0, 0, 100, 20, label, value))
+
+
+def _holding(role: str, label: str | None, *parts: Element) -> Observation:
+    """`parts` in a container that takes the press itself."""
+    return _window(_at("t", role, 0, 0, 100, 40, label), *(
+        part.model_copy(update={"parent": "t"}) for part in parts))
+
+
+def _part_of(role: str, label: str | None, pressed: Element, *parts: Element) -> Observation:
+    """A press on one part of a container."""
+    held = [part.model_copy(update={"parent": "o"}) for part in (pressed, *parts)]
+    return _window(_at("o", role, 0, 0, 100, 40, label), *held)
+
+
+def _text(value: str, *, id: str = "s", y: float = 2) -> Element:
+    """At the left, where a press on what holds it doesn't land."""
+    return _at(id, "AXStaticText", 2, y, 20, 10, value=value)
+
+
+def _edge_button(label: str | None = None) -> Element:
+    return _at("b", "AXButton", 80, 2, 16, 16, label)
+
+
+UNDONE = _text("This can't be undone", id="t", y=20)
+SENDING = "Send the report to everyone now"
+BUTTON, MENU, LINK, TAB = "AXButton", "AXMenuItem", "AXLink", "AXRadioButton"
+ROW, CELL, TEXT, GROUP = "AXRow", "AXCell", "AXStaticText", "AXGroup"
+
+# Every label that asks: what is pressed, its effect, its labels.
+ASKING_LABELS: list[tuple[str, str, tuple[str, ...]]] = [
+    (BUTTON, "outward", (
+        "Send", "Send now", "SEND", "Re-send", "Resend", "Post", "Tweet", "Share", "Invite",
+        "Publish", "Repost", "Retweet", "AirDrop", "Make public", "Reply", "Submit", "Forward",
+        "Confirm", "Accept", "Decline", "Maybe", "RSVP", "Call", "Join", "Subscribe", "Book",
+        "Comment", "OK", "Okay", "Yes", "Continue", "Agree", "Allow", "Approve", "Sign",
+        "Sign in", "Authorize", "Authorise app", "Reserve", "Dial", "FaceTime", "Email",
+        "sendMessage", "send_message", "Send2", "SeNd", "S\u200bend", "Ｓｅｎｄ",
+        "Agree and continue now", "Continue to the next step of this form",
+        "When you are ready press to send it",
+        "You can send this to everyone in the team today")),
+    (BUTTON, "destructive", (
+        "Buy now", "Pay", "Payment", "Purchase", "Transfer", "Order", "Checkout", "Check out",
+        "Donate", "Withdraw", "Bid", "Place bid", "Place order", "Reorder", "Upgrade", "Rent",
+        "Delete…", "Remove", "Archive", "Erase", "Discard", "Trash", "Empty Trash",
+        "Uninstall", "Reset", "Replace", "Bin", "Overwrite", "Clear", "Cut", "Revert", "Wipe",
+        "Destroy", "Purge", "Unsend", "Junk", "Don't Save", "Don’t Save…", "Dont save",
+        "Do not save", "Unsubscribe", "Leave", "Deactivate", "Sell", "Trade", "Close account",
+        "Close without saving", "Cancel subscription", "Start free trial", "HTMLDelete",
+        "deleteAll", "Send and Archive", "PayPal",
+        "Go back to the list of all documents without saving the changes")),
+    # By the rule for commands, although these two only sort a list.
+    (MENU, "destructive", ("Sort by order", "Show in reverse order")),
+    (MENU, "outward", ("Send Again",)), ("AXCheckBox", "outward", ("Send a copy to me",)),
+    ("AXPopUpButton", "outward", ("Share with",)),
+    ("AXMenuButton", "destructive", ("Move to Trash",)),
+    (LINK, "outward", (
+        "Send", "Share", "Send the report", "Post a reply to this thread", "Make public",
+        "Read how to make public what you wrote")),
+    (LINK, "destructive", (
+        "Unsubscribe", "Delete account", "Leave", "Clear all", "Buy now",
+        "Yes, please cancel subscription and tell me why")),
+    (TAB, "outward", ("Send",)), ("AXHeading", "destructive", ("Delete account",)),
+    ("AXImage", "outward", ("Send",)), (GROUP, "outward", ("Send message",)),
+    # Rows of a list can be buttons, so these ask. "Share price", "Pay stubs", "Post office"
+    # and the sidebar's "Archive" and "Trash" are accepted.
+    (ROW, "outward", ("Please send", "Share price", "Post office")),
+    (ROW, "destructive", (
+        "Pay stubs", "Archive", "Trash", "Delete the old draft", "Payment received",
+        "Leave team", "Delete this")),
+    (CELL, "destructive", ("Delete account",)), (TEXT, "outward", ("Send",)),
+]
+# Every label that doesn't.
+QUIET_LABELS: list[tuple[str, tuple[str, ...]]] = [
+    (BUTTON, (
+        "Bold", "Sent", "Sender name", "Postcode", "Save", "Check", "Don't show again", "Next",
+        "Read how the talks will continue after the summer break",
+        "Press this button when you want to delete it")),
+    (LINK, (
+        "Please send the report by Friday if you can", "Order history", "Order #1234",
+        "Sign in", "Call history", "Read how the talks will continue after the summer break",
+        "Five signs your order of books may leave you empty", "PayPal", "SharePoint",
+        "Why the talks will continue next week", "OK")),
+    (TAB, ("How to pay your taxes online - Google Search", "How to share a Google Doc")),
+    (GROUP, ("When you are ready press here to send it", "Leave the building at once")),
+    (ROW, (
+        "PayPal", "SharePoint", "order.pdf", "post.md", "delete_me.txt", "Share deck v2.pptx",
+        "Your order has shipped", "Order shipped", "Re: delete it", "Please send now",
+        "Could you please send the report", "Ann: can you delete the old draft?",
+        "PayPal: receipt for your payment to Acme", "Sign in")),
+    (CELL, ("post.md", "Ann: lunch at noon")), (TEXT, ("delete_me.txt", "10:30", "Order 5")),
+    ("AXDisclosureTriangle", ("Details",)),
+]
+
+ASKS: list[tuple[str, Observation, str]] = [
+    *((f"{role} {label}", _one(role, label), effect)
+      for role, effect, labels in ASKING_LABELS for label in labels),
+    ("no label", _one(BUTTON), "outward"), ("blank label", _one(BUTTON, "  "), "outward"),
+    ("dots", _one(BUTTON, "•••"), "outward"), ("arrow", _one(BUTTON, "➤"), "outward"),
+    ("a text that is an icon", _one(TEXT, value="➤"), "outward"),
+    ("an unnamed group", _one(GROUP), "outward"),
+    ("a value", _one(BUTTON, "Action", "Delete"), "destructive"),
+    # What a press hits.
+    ("cell with Send", _holding(CELL, None, _edge_button("Send")), "outward"),
+    ("cell with an unnamed button", _holding(CELL, None, _edge_button()), "outward"),
+    ("row that deletes", _holding(ROW, None, _text("Delete account")), "destructive"),
+    ("row that deletes, described", _holding(
+        ROW, None, _text("Delete account"), _text("This can't be undone", id="u", y=20)),
+     "destructive"),
+    ("group with Send in its middle", _holding(
+        GROUP, "Composer", _at("b", BUTTON, 40, 10, 20, 20, "Send")), "outward"),
+    ("group with the text Delete in its middle", _holding(
+        GROUP, "Toolbar", _at("s", TEXT, 40, 10, 20, 20, value="Delete")), "destructive"),
+    ("row with Delete in its middle", _holding(
+        ROW, "Ann: lunch at noon today", _at("b", BUTTON, 45, 10, 10, 20, "Delete")),
+     "destructive"),
+    ("unnamed button, by its text", _holding(
+        BUTTON, None, _text("Delete the report for everyone now")), "destructive"),
+    ("unnamed button, two texts", _holding(
+        BUTTON, None, _text("Don't"), _text("Save", id="u", y=20)), "destructive"),
+    ("unnamed button, a price below a long text", _holding(
+        BUTTON, None, _text("The total with all taxes and all of the fees"),
+        _text("Pay $20", id="u", y=20)), "destructive"),
+    ("a named button that says Pay", _holding(BUTTON, "Next", _text("Pay $20")),
+     "destructive"),
+    ("a named link that says Delete", _holding(LINK, "Next", _text("Delete")), "destructive"),
+    # A part of something that asks.
+    ("caption of a button", _part_of(BUTTON, SENDING, _text(SENDING, id="t")), "outward"),
+    ("caption of an unnamed button", _part_of(
+        BUTTON, None, _text("Delete the report for everyone now", id="t")), "destructive"),
+    ("image in an unnamed link", _part_of(LINK, None, _at("t", "AXImage", 5, 2, 9, 9, "Logo")),
+     "outward"),
+    ("second text of a row that deletes", _part_of(
+        ROW, None, UNDONE, _text("Delete account")), "destructive"),
+    ("second cell of a row that deletes", _part_of(
+        ROW, None, _at("t", CELL, 50, 2, 40, 20), _text("Delete account")), "destructive"),
+    ("image in a row that deletes", _part_of(
+        ROW, None, _at("t", "AXImage", 50, 2, 9, 9, "Bin icon"), _text("Delete account")),
+     "destructive"),
+    ("text in a row that sends", _part_of(ROW, "Send message", _text("quick", id="t")),
+     "outward"),
+    ("text in a radio button that sends", _part_of(TAB, "Send", _text("quick", id="t")),
+     "outward"),
+    ("text in a group that sends", _part_of(GROUP, "Send", _text("quick", id="t")), "outward"),
+]
+
+DOES_NOT_ASK: list[tuple[str, Observation]] = [
+    *((f"{role} {label}", _one(role, label)) for role, labels in QUIET_LABELS
+      for label in labels),
+    *((f"mail: {subject}", _mail_row(subject)) for subject in (
+        "Please send me the report", "Order shipped", "Re: delete it", "delete_me.txt",
+        "Your receipt from PayPal", "New file in SharePoint")),
+    ("unnamed triangle", _one("AXDisclosureTriangle")),
+    ("unnamed triangle in the Trash row", _part_of(
+        ROW, "Trash", _at("t", "AXDisclosureTriangle", 2, 2, 9, 9))),
+    ("a chat and its last message", _one(
+        BUTTON, "Ann Lee", "can you send me the file when you have it")),
+    ("a chat and the text of its last message", _holding(
+        BUTTON, "Ann Lee", _text("can you send me the file when you have it"))),
+    ("a ticked box", _one("AXCheckBox", "Bold", "1")),
+    ("starred mail row", _holding(ROW, "Ann Lee, Please send me the report", _edge_button())),
+    ("starred mail group", _holding(
+        GROUP, "Ann Lee, Please send me the report", _edge_button())),
+    ("chat row with its text", _holding(
+        ROW, "Ann: can you delete the old draft?",
+        _at("s", TEXT, 5, 2, 90, 36, value="can you delete the old draft?"), _edge_button())),
+    ("text in an unnamed group with an action elsewhere", _part_of(
+        GROUP, None, _text("quick", id="t"), _text("Delete account", id="u", y=20))),
+]
+
+
+@pytest.mark.parametrize(
+    "look,effect", [case[1:] for case in ASKS], ids=[case[0] for case in ASKS])
+def test_asks(look: Observation, effect: str) -> None:
+    assert _press_in(look) == effect
+    assert _press_in(_flat(look)) == effect
+
+
+@pytest.mark.parametrize(
+    "look", [case[1] for case in DOES_NOT_ASK], ids=[case[0] for case in DOES_NOT_ASK])
+def test_does_not_ask(look: Observation) -> None:
+    assert _press_in(look) == "write"
+
+
+def test_space_presses_like_a_click_on_controls_rows_and_cells() -> None:
+    pressable = (BUTTON, LINK, TAB, ROW, CELL, "AXCheckBox", "AXDisclosureTriangle")
+    for name, look, effect in ASKS:
+        if look.elements[1].id == "t" and look.elements[1].role in pressable:
+            assert _keyed(look) == effect, name
 
 
 @pytest.mark.parametrize("role,effect", [
@@ -194,134 +398,7 @@ def test_the_models_listing_keeps_the_shorter_limit_for_a_value() -> None:
     assert line == f'e1 AXTextArea value "{"x" * 1500}" (text cut short)'
 
 
-# ---------------------------------------------------------------- more words (R25)
-
-
-@pytest.mark.parametrize("label,effect", [
-    ("Resend", "outward"), ("Tweet", "outward"), ("Comment", "outward"), ("OK", "outward"),
-    ("Okay", "outward"), ("Yes", "outward"), ("Continue", "outward"), ("Agree", "outward"),
-    ("Allow", "outward"), ("Approve", "outward"), ("Sign", "outward"),
-    ("Authorize", "outward"), ("Authorise app", "outward"),
-    ("Bin", "destructive"), ("Overwrite", "destructive"), ("Clear", "destructive"),
-    ("Cut", "destructive"), ("Revert", "destructive"), ("Bid", "destructive"),
-    ("Reorder", "destructive"), ("Upgrade", "destructive"), ("Close account", "destructive"),
-    ("Do not save", "destructive"), ("Dont save", "destructive"),
-    ("sendMessage", "outward"), ("send_message", "outward"), ("Send2", "outward"),
-    ("HTMLDelete", "destructive"), ("deleteAll", "destructive"), ("SeNd", "outward"),
-    ("Agree and continue now", "outward"),
-    ("Press this button when you want to delete it", "destructive")])
-def test_more_words(label: str, effect: str) -> None:
-    assert _press(_element("AXButton", label)) == effect
-
-
-@pytest.mark.parametrize("role,label", [
-    ("AXLink", "Read how the talks will continue after the summer break"),
-    ("AXLink", "Five signs your order of books may leave you empty"),
-    ("AXRow", "Your order has shipped")])
-def test_ordinary_words_in_a_long_text_do_not_ask(role: str, label: str) -> None:
-    assert _press(_element(role, label)) == "write"
-
-
 # ---------------------------------------------------------------- what a press hits (R26, R33)
-
-
-def _at(id: str, role: str, x: float, y: float, width: float, height: float,
-        label: str | None = None, value: str | None = None, **over: object) -> Element:
-    return _element(role, label, value, id=id,
-                    frame={"x": x, "y": y, "width": width, "height": height}, **over)
-
-
-def _window(*elements: Element, truncated: bool = False) -> Observation:
-    """A look as the helper sends it: what names no parent is held by the window."""
-    held = [element if element.parent else element.model_copy(update={"parent": "w"})
-            for element in elements]
-    return _look(_at("w", "AXWindow", 0, 0, 1000, 1000), *held, truncated=truncated)
-
-
-def _flat(look: Observation) -> Observation:
-    """The same look without parents, where nesting has to be told from the frames."""
-    return look.model_copy(update={
-        "elements": [element.model_copy(update={"parent": None}) for element in look.elements]})
-
-
-def _press_in(look: Observation, id: str = "t") -> str:
-    return classify({"type": "press", "element_id": id}, look, {})
-
-
-def _keyed(look: Observation, keys: str = "space", id: str = "t") -> str:
-    keyed = look.model_copy(update={"focused": id})
-    return classify({"type": "key", "keys": keys}, keyed, {})
-
-
-@pytest.mark.parametrize("elements,effect", [
-    # An unlabelled cell holding a Send button.
-    ([_at("t", "AXCell", 0, 0, 100, 20),
-      _at("b", "AXButton", 40, 2, 20, 16, "Send", parent="t")], "outward"),
-    # An unlabelled row holding the text of an action, alone or with a description.
-    ([_at("t", "AXRow", 0, 0, 100, 20),
-      _at("s", "AXStaticText", 5, 2, 60, 16, value="Delete account", parent="t")],
-     "destructive"),
-    ([_at("t", "AXRow", 0, 0, 100, 40),
-      _at("s", "AXStaticText", 5, 2, 60, 16, value="Delete account", parent="t"),
-      _at("d", "AXStaticText", 5, 20, 90, 16, value="This can't be undone later on",
-          parent="t")], "destructive"),
-    # A named group holding a Send button at its edge.
-    ([_at("t", "AXGroup", 0, 0, 100, 20, "Composer"),
-      _at("b", "AXButton", 80, 2, 20, 16, "Send", parent="t")], "outward"),
-    # A long text that is a button's caption, with the name on the button or only in the text.
-    ([_at("b", "AXButton", 0, 0, 100, 20, "Send the report to everyone now"),
-      _at("t", "AXStaticText", 5, 2, 90, 16, value="Send the report to everyone now",
-          parent="b")], "outward"),
-    ([_at("b", "AXButton", 0, 0, 100, 20),
-      _at("t", "AXStaticText", 5, 2, 90, 16, value="Delete the report for everyone now",
-          parent="b")], "destructive"),
-    # A text that is only an icon.
-    ([_at("t", "AXStaticText", 0, 0, 20, 20, value="➤")], "outward"),
-    # Unnamed controls inside or around it.
-    ([_at("t", "AXCell", 0, 0, 100, 20), _at("b", "AXButton", 80, 2, 16, 16, parent="t")],
-     "outward"),
-    ([_at("l", "AXLink", 0, 0, 100, 20), _at("t", "AXImage", 5, 2, 9, 9, "Logo", parent="l")],
-     "outward"),
-    # A named row with a control where the click lands.
-    ([_at("t", "AXRow", 0, 0, 100, 20, "Ann: lunch at noon today"),
-      _at("b", "AXButton", 45, 2, 10, 16, "Delete", parent="t")], "destructive"),
-])
-def test_a_press_is_judged_by_what_it_hits(elements: list[Element], effect: str) -> None:
-    look = _window(*elements)
-    assert _press_in(look) == _keyed(look) == effect
-    assert _press_in(_flat(look)) == effect
-
-
-def _mail_row(subject: str) -> Observation:
-    return _window(
-        _at("t", "AXRow", 0, 0, 300, 40),
-        _at("c", "AXCell", 0, 0, 300, 40, parent="t"),
-        _at("s1", "AXStaticText", 5, 2, 90, 16, value="Ann Lee", parent="c"),
-        _at("s2", "AXStaticText", 5, 20, 250, 16, value=subject, parent="c"),
-        _at("s3", "AXStaticText", 200, 2, 40, 16, value="10:30", parent="c"),
-        _at("star", "AXButton", 275, 10, 20, 20, parent="c"),
-        _at("n", "AXRow", 0, 40, 300, 40))
-
-
-@pytest.mark.parametrize("subject", [
-    "Please send me the report", "Order shipped", "Re: delete it", "Please send"])
-def test_a_mail_row_without_a_label_opens_without_asking(subject: str) -> None:
-    assert _press_in(_mail_row(subject)) == "write"
-
-
-def test_ordinary_navigation_stays_a_write() -> None:
-    starred = _window(
-        _at("t", "AXRow", 0, 0, 300, 40, "Ann Lee, Please send me the report"),
-        _at("b", "AXButton", 275, 10, 20, 20, parent="t"))
-    slack = _window(
-        _at("t", "AXRow", 0, 0, 300, 40, "Ann: can you delete the old draft?"),
-        _at("s", "AXStaticText", 5, 2, 200, 30, value="can you delete the old draft?",
-            parent="t"),
-        _at("b", "AXButton", 275, 2, 20, 20, parent="t"))
-    link = _window(_at("t", "AXLink", 0, 0, 300, 20, "Why the talks will continue next week"))
-    clock = _window(_at("t", "AXStaticText", 0, 0, 30, 20, value="10:30"))
-    for look in (starred, slack, link, clock):
-        assert _press_in(look) == _press_in(_flat(look)) == "write"
 
 
 def test_an_icon_does_not_name_a_row() -> None:
@@ -343,7 +420,7 @@ def test_the_caption_of_a_button_at_the_edge_does_not_name_the_row() -> None:
 
 
 def test_a_control_whose_frame_lies_elsewhere_still_counts_when_it_is_held() -> None:
-    look = _window(_at("t", "AXGroup", 0, 0, 100, 20, "Composer"),
+    look = _window(_at("t", "AXList", 0, 0, 100, 20, "Composer"),
                    _at("b", "AXButton", 300, 2, 20, 16, "Send", parent="t"))
     assert _press_in(look) == "outward"
     beside = _window(_at("t", "AXGroup", 0, 0, 100, 20, "Composer"),
@@ -431,3 +508,63 @@ def test_an_empty_field_with_neighbours_is_empty() -> None:
 def test_return_on_a_control_is_at_least_as_strong_as_pressing_it() -> None:
     assert _key("return", _element("AXButton", "Delete")) == "destructive"
     assert _key("return", _element("AXButton", "Bold")) == "outward"
+
+
+# ---------------------------------------------------------------- round 3
+
+
+@pytest.mark.parametrize("role,label", [
+    ("AXWebArea", "message body"), ("AXGroup", None), ("AXScrollArea", None),
+    ("AXTable", "Mails")])
+def test_a_space_that_may_be_typed_over_a_draft_is_destructive(
+        role: str, label: str | None) -> None:
+    assert _keyed(_one(role, label)) == "destructive"
+
+
+@pytest.mark.parametrize("keys", ["cmd+r", "cmd+shift+r"])
+def test_reloading_can_lose_the_users_draft(keys: str) -> None:
+    draft = _element("AXTextArea", "Message", "Dear Ann")
+    look, step = _look(draft, focused="e1"), {"type": "key", "keys": keys}
+    assert classify(step, look, {}) == "destructive"
+    assert classify(step, look, {field_key(draft): "Dear Ann"}) == "write"
+    assert _key(keys, _element("AXTextArea")) == "write"
+    assert _key(keys, _element("AXRow")) == _key(keys, focused=None) == "write"
+
+
+def _draft(value: str | None, *parts: Element) -> Observation:
+    return _window(FIELD.model_copy(update={"value": value}), *parts)
+
+
+IMAGE = _at("i", "AXImage", 5, 105, 20, 20, parent="t")
+FILE = _at("g", "AXGroup", 5, 105, 50, 20, "contract.pdf", parent="t")
+BLANK = _at("n", "AXStaticText", 5, 105, 9, 9, value=" ", parent="g")
+
+
+@pytest.mark.parametrize("look", [
+    _draft("\n", IMAGE), _draft("\n", FILE), _draft("Hi Ann", IMAGE), _draft("Hi Ann", FILE),
+    _draft("Hi Ann", IMAGE.model_copy(update={"label": "Ann"})),
+    _draft(None, FILE, BLANK), _draft("\n", FILE, BLANK), _draft("Hi Ann", FILE, BLANK),
+    _draft("Hi Ann", _paragraph("and the user's own words"))])
+def test_an_image_or_attachment_is_part_of_the_draft(look: Observation) -> None:
+    own = {field_key(FIELD): "Hi Ann"}
+    assert classify(REPLACING, look, own) == "destructive"
+    assert _keyed(look, "delete") == _keyed(look) == "destructive"
+
+
+def test_the_operators_own_text_is_known_despite_its_spacing() -> None:
+    own = {field_key(FIELD): "Hi Ann,\n\nsee the plan\n"}
+    plan = _at("l", "AXLink", 0, 130, 50, 20, "the plan", parent="t")
+    parts = (_paragraph("Hi Ann,"), _paragraph("see", 120), plan,
+             _at("x", "AXStaticText", 0, 130, 50, 20, value="the plan", parent="l"))
+    for value in (None, "Hi Ann,\nsee the plan"):
+        assert classify(REPLACING, _draft(value, *parts), own) == "write"
+        changed = _draft(value, *parts, _paragraph("the", 140))
+        assert classify(REPLACING, changed, own) == ("write" if value else "destructive")
+
+
+def test_the_buttons_of_a_search_field_are_not_its_text() -> None:
+    field = _at("t", "AXSearchField", 0, 0, 200, 20, "Search", "plan")
+    look = _window(field, _at("m", "AXButton", 2, 2, 9, 9, "search", parent="t"),
+                   _at("c", "AXButton", 180, 2, 9, 9, parent="t"))
+    assert classify(REPLACING, look, {field_key(field): "plan"}) == "write"
+    assert classify(REPLACING, look, {}) == "destructive"

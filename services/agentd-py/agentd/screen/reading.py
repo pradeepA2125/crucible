@@ -19,6 +19,7 @@ _CONTROL_ROLES = frozenset({
     "AXTab", "AXTabGroup", "AXImage"})
 # Text shown by one of these inside a field is part of what the field holds.
 _TEXT_PARTS = frozenset({"AXStaticText", "AXLink", "AXImage"})
+_LIST_ROW_ROLES = frozenset({"AXRow", "AXOutlineRow"})
 _CLIPPING_ROLES = frozenset({"AXScrollArea", "AXWindow"})
 _ATTACHMENT = "\ufffc"  # stands in a value for something that isn't text
 _EDGE = 1.0  # points neighbours may overlap, or an element stick out of the one it is in
@@ -160,41 +161,82 @@ class FieldText:
     is_complete: bool
 
 
+def has_same_text(one: str, other: str) -> bool:
+    """Spaces and blank lines aside: a web editor lists its paragraphs without them."""
+    return _without_spaces(one) == _without_spaces(other)
+
+
+def _without_spaces(text: str) -> str:
+    return "".join(text.split())
+
+
 def read_field(observation: Observation, field: Element) -> FieldText:
     """What a field holds, on screen or not. Some web editors give no value, only elements
-    inside the field."""
+    inside the field; and a value leaves out images and attachments."""
     if field.secure:
         return FieldText("", is_complete=False)
+    parts = _field_parts(observation, field)
+    is_readable = not any(_is_unread(part, parts) for part in parts)
+    shown = _shown_parts(observation, field, parts)
     if field.value:
-        return FieldText(field.value, not field.clipped and _ATTACHMENT not in field.value)
-    inside = elements_inside(observation, field)
+        extra = [text for part, text in shown if not _is_in_value(part, text, field.value)]
+        return FieldText(
+            "\n".join([field.value, *extra]),
+            is_readable and not field.clipped and _ATTACHMENT not in field.value
+            and not may_miss_children(observation, field))
     is_readable = (
-        not observation.truncated and place_of(field) is not None
-        and (_knows_parents(observation) or not any(map(_text_of, inside)))
-        and not any(_is_unread(part, inside) for part in inside))
-    return FieldText(_joined_text(inside), is_readable)
+        is_readable and not observation.truncated and place_of(field) is not None
+        and (_knows_parents(observation) or not shown))
+    return FieldText("\n".join(text for _, text in shown), is_readable)
 
 
-def _is_unread(part: Element, inside: list[Element]) -> bool:
+def _field_parts(observation: Observation, field: Element) -> list[Element]:
+    inside = elements_inside(observation, field)
+    if field.role != SEARCH_FIELD_ROLE:
+        return inside
+    # Its magnifying glass and its clear button.
+    return [part for part in inside if part.role not in PRESSABLE_ROLES]
+
+
+def _is_unread(part: Element, parts: list[Element]) -> bool:
     """Whether a part of a field holds more than its text says: it was cut, or it is something
     like an attachment."""
-    if part.clipped:
+    if part.clipped or part.secure:
         return True
     if part.role == "AXStaticText" or (part.role in _TEXT_PARTS and _text_of(part)):
         return False
-    return not any(other.parent == part.id for other in inside)
+    return not any(other.parent == part.id for other in parts)
 
 
-def _joined_text(inside: list[Element]) -> str:
-    texts: list[str] = []
-    link = ""
-    for part in inside:
-        text = _text_of(part) if part.role in _TEXT_PARTS else ""
-        # A link's text is listed again inside it.
-        if text and not (part.role == "AXStaticText" and text in link):
-            texts.append(text)
-            link = text if part.role == "AXLink" else ""
-    return "\n".join(texts)
+def _part_text(part: Element) -> str:
+    """Everything a part of a field says. An attachment or a pop-up can have a label and a
+    value."""
+    if part.role in _TEXT_PARTS or part.secure:
+        return _text_of(part)
+    return ": ".join(text.strip() for text in (part.label, part.value) if text and text.strip())
+
+
+def _shown_parts(
+    observation: Observation, field: Element, parts: list[Element],
+) -> list[tuple[Element, str]]:
+    texts = {part.id: _part_text(part) for part in parts}
+    return [(part, texts[part.id]) for part in parts
+            if texts[part.id] and not _is_repeated(observation, part, texts)]
+
+
+def _is_repeated(observation: Observation, part: Element, texts: dict[str, str]) -> bool:
+    """Whether a text is listed again inside the link or other part that already says it."""
+    if part.role != "AXStaticText":
+        return False
+    return any(texts[part.id] == texts[holder.id]
+               or (holder.role == "AXLink" and texts[part.id] in texts[holder.id])
+               for holder in elements_around(observation, part) if holder.id in texts)
+
+
+def _is_in_value(part: Element, text: str, value: str) -> bool:
+    # An image or a file can be called like a word in the text, so only text can be in it.
+    return (part.role in ("AXStaticText", "AXLink")
+            and _without_spaces(text) in _without_spaces(value))
 
 
 def click_point(observation: Observation, element: Element) -> Point | None:
@@ -227,7 +269,7 @@ class Item:
     was_cut: bool
 
 
-def _item_of(observation: Observation, element: Element) -> Item:
+def item_of(observation: Observation, element: Element) -> Item:
     parts: list[str] = []
     was_cut = False
     for part in (element, *_own_content(observation, element)):
@@ -240,6 +282,14 @@ def _item_of(observation: Observation, element: Element) -> Item:
     return Item(", ".join(parts), was_cut)
 
 
+def row_of(observation: Observation, element: Element) -> Element | None:
+    """The row it is or lies in, or its cell in a table that lists no rows."""
+    chain = [element, *reversed(elements_around(observation, element))]
+    rows = [other for other in chain if other.role in _LIST_ROW_ROLES]
+    cells = [other for other in chain if other.role == "AXCell"]
+    return next(iter(rows + cells), None)
+
+
 def selected_items(observation: Observation) -> list[Item]:
     """A selected row's own cells are part of it; a selected row inside it is a further item."""
     items: list[Item] = []
@@ -250,5 +300,5 @@ def selected_items(observation: Observation) -> list[Item]:
             continue
         counted.update(inner.id for inner in elements_inside(observation, element)
                        if inner.role != element.role)
-        items.append(_item_of(observation, element))
+        items.append(item_of(observation, element))
     return items

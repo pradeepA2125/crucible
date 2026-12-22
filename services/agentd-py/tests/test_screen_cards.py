@@ -360,17 +360,19 @@ def test_the_card_names_the_control_that_a_press_hits() -> None:
     card = _press(_look(BODY, cell, inner, focused="m"))
     assert card.title == "Send this message?" and ("Button", "Send") in card.facts
     group = _element("b", "AXGroup", "Account", y=900)
-    text = _element("i", "AXButton", "Close account", y=900, x=70, width=20)
+    text = _element("i", "AXButton", "Close account", y=900, x=40, width=20)
     card = _press(_look(group, text))
     assert card.title == "Press “Close account”?"
     assert ("Pressed on", "Account") in card.facts
 
 
-def test_a_cut_label_is_never_the_approve_text() -> None:
-    label = "Keep " + "all of the older messages in this mailbox " * 2 + "or delete them"
-    card = _press(_look(_element("b", "AXButton", label)))
-    assert (card.kind, card.approve, card.reject) == ("delete", "Press it", "Keep")
-    assert "…”" in card.title and ("Button", label) in card.facts
+@pytest.mark.parametrize("role,label", [
+    ("AXButton", "Keep a copy or delete it"), ("AXMenuItem", "Send this to the whole team"),
+    ("AXButton", "Pay for all of them"), ("AXLink", "Send"), ("AXStaticText", "Buy now"),
+    ("AXRow", "Share price"), ("AXRadioButton", "Delete")])
+def test_only_a_short_command_is_called_what_it_does(role: str, label: str) -> None:
+    card = _press(_look(_element("b", role, label)))
+    assert (card.kind, card.title, card.approve) == ("other", f"Press “{label}”?", "Press it")
 
 
 def test_fields_with_one_name_are_told_apart_by_what_was_typed() -> None:
@@ -431,4 +433,72 @@ def test_a_row_is_called_by_its_own_texts() -> None:
         _element("s1", "AXStaticText", None, "Delete account", parent="b"),
         _element("s2", "AXStaticText", None, "This can't be undone", parent="b"))
     card = _press(look)
-    assert (card.title, card.approve) == ("“Delete account” for this?", "Delete account")
+    assert (card.title, card.approve) == ("Press “Delete account”?", "Press it")
+    assert ("Row", "Delete account, This can't be undone") in card.facts
+
+
+# ---------------------------------------------------------------- round 3
+
+
+def _mail(*parts: Element) -> Observation:
+    return _look(_element("w", "AXWindow"), _element("r", "AXRow", y=0, parent="w"),
+                 *(part.model_copy(update={"parent": "r"}) for part in parts))
+
+
+def test_a_card_about_a_row_shows_which_row() -> None:
+    texts = (_element("b", "AXStaticText", None, "Ann Lee"),
+             _element("s", "AXStaticText", None, "Delete this"))
+    row = ("Row", "Ann Lee, Delete this")
+    look = _mail(*texts)
+    assert row in _press(look).facts  # a text in it
+    pressed = _card({"type": "press", "element_id": "r"}, look)
+    assert pressed.title == "Press “Delete this”?" and row in pressed.facts
+    delete = _element("d", "AXButton", "Delete", x=80, width=10)
+    card = _card({"type": "press", "element_id": "d"}, _mail(*texts, delete))
+    assert card.title == "Delete this?" and row in card.facts
+
+
+def _message(*parts: Element) -> str:
+    (text,) = _press(_editor(*parts)).content
+    return text
+
+
+def test_a_paragraph_that_repeats_a_part_of_a_link_is_shown() -> None:
+    link = _part("l", 801, label="Do not pay", role="AXLink")
+    inner = _part("x", 801, "pay", parent="l")
+    assert _message(link, inner, _part("p", 802, "pay"), _part("q", 803, "ok")) == (
+        "Do not pay\npay\nok")
+
+
+@pytest.mark.parametrize("role,label,value,shown", [
+    ("AXGroup", "Attachment: secrets.pdf", None, "Attachment: secrets.pdf"),
+    ("AXCheckBox", "Urgent", None, "Urgent"),
+    ("AXPopUpButton", "Amount", "$900", "Amount: $900")])
+def test_the_label_of_a_part_that_holds_something_is_shown(
+        role: str, label: str, value: str | None, shown: str) -> None:
+    part = _part("g", 802, value, label, role)
+    text = _message(_part("p", 801, "hello"), part, _part("x", 802, "open", parent="g"))
+    assert text == f"hello\n{shown}\nopen"
+
+
+def test_an_attachment_is_shown_next_to_the_value() -> None:
+    field = BODY.model_copy(update={"parent": "w"})
+    file = _part("g", 802, label="contract.pdf", role="AXGroup")
+    look = _look(_element("w", "AXWindow"), field, file,
+                 SEND.model_copy(update={"parent": "w"}), focused="m")
+    assert _press(look).content == (f"Lunch\nat noon?\ncontract.pdf {MAYBE}",)
+
+
+def test_reloading_shows_the_text_that_can_be_lost() -> None:
+    card = _card({"type": "key", "keys": "cmd+r"}, _look(BODY, focused="m"))
+    assert (card.title, card.approve) == ("Press “⌘R”?", "Press it")
+    assert card.content == ("Lunch\nat noon?",)
+    assert ("Note", "This can reload the page and lose the text") in card.facts
+
+
+def test_a_space_where_it_may_be_typed_says_so() -> None:
+    card = _card({"type": "key", "keys": "space"},
+                 _look(_element("a", "AXWebArea", "message body"), focused="a"))
+    assert card.title == "Press “Space”?"
+    assert ("Cursor in", "message body") in card.facts
+    assert ("Note", "A space typed here can replace the selected text") in card.facts

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -20,6 +20,7 @@ from agentd.screen.reading import (
     elements_inside,
     field_key,
     focused_element,
+    has_same_text,
     is_editable,
     may_miss_children,
     place_of,
@@ -53,39 +54,60 @@ _PRECEDENCE = (_BUY, _DELETE, _DESTRUCTIVE, _SEND, _SHARE, _OUTWARD)
 # The one place that says what a word on a control means: its effect and its card.
 _RULES_BY_WORDS: dict[LabelRule, tuple[str, ...]] = {
     _SEND: ("send", "post", "resend", "tweet"),
-    _SHARE: ("share", "invite", "publish"),
+    _SHARE: ("share", "invite", "publish", "repost", "retweet", "airdrop", "make public"),
     # "Reply" and "Forward" often only open a draft, and "Submit" may be any form, so the card
     # names the button instead of calling it a message.
     _OUTWARD: ("reply", "submit", "forward", "confirm", "accept", "decline", "maybe", "rsvp",
                "call", "join", "subscribe", "book", "comment", "ok", "okay", "yes", "continue",
-               "agree", "allow", "approve", "sign", "authorize", "authorise"),
-    _BUY: ("buy", "pay", "purchase", "transfer", "order", "checkout", "donate", "withdraw",
-           "bid", "reorder", "upgrade", "check out", "place bid", "place order"),
+               "agree", "allow", "approve", "sign", "authorize", "authorise", "reserve",
+               "dial", "facetime", "email"),
+    _BUY: ("buy", "pay", "payment", "purchase", "transfer", "order", "checkout", "donate",
+           "withdraw", "bid", "reorder", "upgrade", "rent", "check out", "place bid",
+           "place order"),
     _DELETE: ("delete", "remove", "archive", "erase", "discard", "trash", "empty", "uninstall",
-              "reset", "replace", "bin", "overwrite", "clear", "cut", "revert",
-              "don't save", "dont save", "do not save"),
-    _DESTRUCTIVE: ("unsubscribe", "leave", "close account"),
+              "reset", "replace", "bin", "overwrite", "clear", "cut", "revert", "wipe",
+              "destroy", "purge", "unsend", "junk", "don't save", "dont save", "do not save"),
+    _DESTRUCTIVE: ("unsubscribe", "leave", "deactivate", "sell", "trade", "close account",
+                   "cancel subscription", "start free trial", "without saving"),
 }
 _PHRASES: dict[tuple[str, ...], LabelRule] = {
     tuple(phrase.split()): rule for rule, phrases in _RULES_BY_WORDS.items()
     for phrase in phrases}
 
+# Clear wherever they stand, also in the middle of a sentence.
+_CLEAR_PHRASES = frozenset(tuple(phrase.split()) for phrase in (
+    "without saving", "make public", "cancel subscription", "start free trial",
+    "close account"))
 # Ordinary in a sentence, so they name an action only in a label of a few words.
 _WEAK_WORDS = frozenset({
     "ok", "okay", "yes", "continue", "agree", "allow", "approve", "sign", "upgrade", "comment",
-    "clear", "cut", "revert", "order", "book", "call", "join", "maybe", "reset", "replace",
-    "leave", "empty"})
-_WEAK_LABEL_WORDS = 4
+    "order", "book", "call", "join", "maybe", "reserve", "rent", "sell", "trade", "dial",
+    "facetime", "email"})
+# Weak too, but what they lose is gone, so they also count in content.
+_WEAK_LOSING_WORDS = frozenset({"leave", "clear", "reset", "empty", "cut", "revert", "replace"})
+
+# How far into a command each kind of word counts, by the length of its label.
+_COMMAND_WORDS = 8
+_COMMAND_START = 3
+_WEAK_COMMAND_WORDS = 4
+_CONTENT_WORDS = 3
+# The card says "Send this message?" and the like only for a command this short.
+_CLEAR_COMMAND_WORDS = 3
 
 _WORD = re.compile(r"\d+|[^\W\d_]+(?:'[^\W\d_]+)*")
 _CAMEL_CASE = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _APOSTROPHES = str.maketrans(dict.fromkeys("\u2019\u2018\u02bc\u00b4`", "'"))
 
-_ROW_ROLES = frozenset({"AXRow", "AXOutlineRow", "AXCell"})
-_TEXT_ROLES = _ROW_ROLES | {"AXStaticText"}
+_FILE_NAME = re.compile(r".{0,60}\S\.[a-z][a-z0-9]{1,4}", re.IGNORECASE)
+
+_COMMAND_ROLES = PRESSABLE_ROLES - {"AXLink"}
 _CONTROL_ROLES = PRESSABLE_ROLES | {
     "AXRadioButton", "AXTab", "AXMenuBarItem", "AXDisclosureTriangle", "AXSwitch", "AXSlider"}
-_SHORT_LABEL_WORDS = 3
+_ROW_ROLES = frozenset({"AXRow", "AXOutlineRow", "AXCell"})
+_TEXT_ROLES = _ROW_ROLES | {"AXStaticText"}
+# A press on a text in one of these presses what holds it.
+_HOLDER_ROLES = _ROW_ROLES | (_CONTROL_ROLES - PRESSABLE_ROLES) | {"AXGroup"}
+_HARMLESS_WITHOUT_NAME = _TEXT_ROLES | {"AXDisclosureTriangle"}
 # Return on one of these opens or renames an item, or runs a search.
 _RETURN_IS_LOCAL = frozenset({
     SEARCH_FIELD_ROLE, "AXRow", "AXOutlineRow", "AXCell", "AXTable", "AXOutline", "AXList"})
@@ -106,54 +128,88 @@ def _words(text: str) -> list[str]:
     return _WORD.findall(_plain(text).casefold())
 
 
+def _named_value(element: Element) -> str | None:
+    """Its value, unless that is only a number (a checkbox's state)."""
+    words = _words(element.value) if element.value and not element.secure else []
+    return element.value if any(not word.isdecimal() for word in words) else None
+
+
+def _named_label(element: Element) -> str | None:
+    return element.label if element.label and _words(element.label) else None
+
+
 def control_names(element: Element) -> list[str]:
-    """What a control is called: its label and its value, leaving out a text without a word and
-    a value that is only a number (a checkbox's state)."""
-    names = [element.label] if element.label and _words(element.label) else []
-    if element.value and not element.secure:
-        words = _words(element.value)
-        if words and not all(word.isdecimal() for word in words):
-            names.append(element.value)
-    return names
+    """What a control is called, leaving out a text without a word."""
+    return [name for name in (_named_label(element), _named_value(element)) if name]
+
+
+# ---------------------------------------------------------------- what a text means
 
 
 @dataclass(frozen=True)
 class _Match:
-    rule: LabelRule
-    is_weak: bool
-    is_first: bool  # the text starts with it
+    phrase: tuple[str, ...]
+    start: int
+    length: int  # words in the whole text
+
+    @property
+    def is_first(self) -> bool:
+        return self.start == 0
+
+    @property
+    def is_last(self) -> bool:
+        return self.start + len(self.phrase) == self.length
 
 
-def _matches(text: str) -> list[_Match]:
-    # "sendMessage" is two words in the second reading.
-    readings = (_words(text), _words(_CAMEL_CASE.sub(" ", _plain(text))))
-    return [_Match(rule, _WEAK_WORDS.issuperset(phrase), start == 0)
-            for phrase, rule in _PHRASES.items()
-            for reading in readings for start in range(len(reading))
-            if tuple(reading[start:start + len(phrase)]) == phrase]
+def _matches(words: list[str]) -> list[_Match]:
+    return [_Match(phrase, start, len(words))
+            for phrase in _PHRASES for start in range(len(words))
+            if tuple(words[start:start + len(phrase)]) == phrase]
+
+
+def _counts_in_command(match: _Match) -> bool:
+    if match.phrase in _CLEAR_PHRASES:
+        return True
+    if (_WEAK_WORDS | _WEAK_LOSING_WORDS).issuperset(match.phrase):
+        return match.length <= _WEAK_COMMAND_WORDS or match.is_first
+    return match.length <= _COMMAND_WORDS or match.start < _COMMAND_START
+
+
+def _counts_in_content(match: _Match) -> bool:
+    if match.phrase in _CLEAR_PHRASES:
+        return True
+    is_short = match.length <= _CONTENT_WORDS
+    if _WEAK_WORDS.issuperset(match.phrase):
+        return False
+    if _WEAK_LOSING_WORDS.issuperset(match.phrase):
+        return is_short and match.is_first
+    return match.is_first or (is_short and match.is_last)
 
 
 def _strongest(matches: list[_Match]) -> LabelRule | None:
-    found = {match.rule for match in matches}
+    found = {_PHRASES[match.phrase] for match in matches}
     return next((rule for rule in _PRECEDENCE if rule in found), None)
 
 
-def _label_rule(label: str, element: Element) -> LabelRule | None:
-    length = len(_words(label))
-    # A row can hold any sentence; only a short one is the name of an action.
-    if element.role in _TEXT_ROLES and length > _SHORT_LABEL_WORDS:
-        return None
-    return _strongest([match for match in _matches(label)
-                       if not match.is_weak or length <= _WEAK_LABEL_WORDS])
+def _command_rule(text: str) -> LabelRule | None:
+    """For the label of a button or menu item, which says what it does."""
+    # "sendMessage" is two words in the second reading.
+    readings = (_words(text), _words(_CAMEL_CASE.sub(" ", _plain(text))))
+    return _strongest([match for reading in readings for match in _matches(reading)
+                       if _counts_in_command(match)])
 
 
-def _row_text_rule(text: str) -> LabelRule | None:
-    """For one of the texts in an unlabelled row: "Delete account" is an action, "Order
-    shipped" or "Please send" the subject of a mail."""
-    if len(_words(text)) > _SHORT_LABEL_WORDS:
-        return None
-    return _strongest([match for match in _matches(text)
-                       if match.is_first and not match.is_weak])
+def _content_rule(text: str) -> LabelRule | None:
+    """For anything else, which can be any sentence: a subject, a title, a last message."""
+    return _strongest([match for match in _matches(_words(text)) if _counts_in_content(match)])
+
+
+def _listed_text_rule(text: str) -> LabelRule | None:
+    """For a text in a list, which can be the name of a file."""
+    return None if _FILE_NAME.fullmatch(text.strip()) else _content_rule(text)
+
+
+# ---------------------------------------------------------------- what a press hits
 
 
 @dataclass(frozen=True)
@@ -169,6 +225,50 @@ class PressTarget:
         precedence = -_PRECEDENCE.index(self.rule) if self.rule else -len(_PRECEDENCE)
         return _RANKS[self.effect][0], precedence
 
+    @property
+    def kind(self) -> CardKind:
+        is_clear = (self.element.role in _COMMAND_ROLES and self.name is not None
+                    and len(_words(self.name)) <= _CLEAR_COMMAND_WORDS)
+        return self.rule.kind if self.rule and is_clear else "other"
+
+
+def _judged(
+    element: Element, texts: list[str], rule_of: Callable[[str], LabelRule | None],
+) -> list[PressTarget]:
+    return [PressTarget(element, rule.effect, text, rule)
+            for text in texts if (rule := rule_of(text))]
+
+
+def _judged_names(element: Element) -> list[PressTarget]:
+    """What its own label and value ask for."""
+    is_command = element.role in _COMMAND_ROLES
+    rule_of = _listed_text_rule if element.role in _TEXT_ROLES else _content_rule
+    label, value = _named_label(element), _named_value(element)
+    return [*_judged(element, [label] if label else [],
+                     _command_rule if is_command else rule_of),
+            *_judged(element, [value] if value else [], rule_of)]
+
+
+def _captions(observation: Observation, element: Element) -> list[str]:
+    return [text for text in texts_inside(observation, element) if _words(text)]
+
+
+def _judged_captions(observation: Observation, element: Element) -> list[PressTarget]:
+    """What the texts in it ask for, where they say what it is."""
+    texts = _captions(observation, element)
+    if element.role in _ROW_ROLES:
+        return [] if control_names(element) else _judged(element, texts, _listed_text_rule)
+    if element.role in _COMMAND_ROLES and not _named_label(element):
+        # Together too: "Don't" and "Save" can be two texts.
+        return _judged(element, [*texts, " ".join(texts)], _command_rule)
+    if element.role in _CONTROL_ROLES or not control_names(element):
+        return _judged(element, texts, _content_rule)
+    return []
+
+
+def _own_targets(observation: Observation, element: Element) -> list[PressTarget]:
+    return [*_judged_names(element), *_judged_captions(observation, element)]
+
 
 def _is_wordless_text(element: Element) -> bool:
     """An icon: it shows something, but nothing that can be read."""
@@ -177,36 +277,53 @@ def _is_wordless_text(element: Element) -> bool:
 
 
 def _own_target(observation: Observation, element: Element) -> PressTarget:
-    """The element judged by its own names, or by the text in it when it has none."""
+    """The element judged by its own names and the texts that caption it."""
     names = control_names(element)
     if is_editable(element):  # a press only puts the cursor there
         return PressTarget(element, "write", names[0] if names else None)
-    texts = [] if names else [text for text in texts_inside(observation, element) if _words(text)]
-    caption = names[0] if names else " ".join(texts) or None
-    if element.role in _ROW_ROLES and not names:
-        rules = [(text, _row_text_rule(text)) for text in texts]
-    else:
-        rules = [(name, _label_rule(name, element)) for name in names or [caption or ""]]
-    ruled = [PressTarget(element, rule.effect, name, rule) for name, rule in rules if rule]
+    ruled = _own_targets(observation, element)
     if ruled:
         return max(ruled, key=lambda target: target.strength)
-    is_plain = element.role in _TEXT_ROLES and not _is_wordless_text(element)
-    return PressTarget(element, "write" if names or is_plain else "outward", caption)
+    caption = names[0] if names else " ".join(_captions(observation, element)) or None
+    is_harmless = bool(names) or (
+        element.role in _HARMLESS_WITHOUT_NAME and not _is_wordless_text(element))
+    return PressTarget(element, "write" if is_harmless else "outward", caption)
+
+
+def _opens_as_a_whole(observation: Observation, element: Element) -> bool:
+    """A row or group with a name. A star at its edge doesn't make opening it a risk."""
+    if element.role in _ROW_ROLES:
+        return bool(control_names(element) or _captions(observation, element))
+    return element.role == "AXGroup" and bool(control_names(element))
 
 
 def _controls_hit(observation: Observation, element: Element) -> list[Element]:
     """The controls a press on something else can end up on: one that holds it, one that lies
-    where the click lands, and any in it. Those in a row with a name don't count: a star at its
-    edge doesn't make opening it a risk."""
+    where the click lands, and any in it unless it opens as a whole."""
     point = click_point(observation, element)
     held = {other.id for other in elements_around(observation, element)}
-    is_named_row = element.role in _ROW_ROLES and bool(
-        control_names(element) or any(map(_words, texts_inside(observation, element))))
-    if not is_named_row:
+    if not _opens_as_a_whole(observation, element):
         held.update(other.id for other in elements_inside(observation, element))
     return [other for other in observation.elements
             if other.role in PRESSABLE_ROLES and other.id != element.id
             and (other.id in held or _covers(other, point))]
+
+
+def _parts_hit(observation: Observation, element: Element) -> list[Element]:
+    """The texts and other parts of it that lie where the click lands."""
+    point = click_point(observation, element)
+    return [part for part in elements_inside(observation, element)
+            if part.role not in PRESSABLE_ROLES and not is_editable(part)
+            and _covers(part, point)]
+
+
+def _holders(observation: Observation, element: Element) -> list[Element]:
+    """The rows, cells and named groups that a press on a part of them presses."""
+    if element.role in _CONTROL_ROLES or element.role in ("AXRow", "AXOutlineRow"):
+        return []
+    return [holder for holder in elements_around(observation, element)
+            if holder.role in _HOLDER_ROLES
+            and (holder.role != "AXGroup" or control_names(holder))]
 
 
 def _covers(element: Element, point: Point | None) -> bool:
@@ -218,12 +335,20 @@ def press_target(observation: Observation, element: Element) -> PressTarget:
     own = _own_target(observation, element)
     if is_editable(element) or (element.role in _CONTROL_ROLES and control_names(element)):
         return own
-    targets = [own, *(_own_target(observation, control)
-                      for control in _controls_hit(observation, element))]
+    targets = [own]
+    for control in _controls_hit(observation, element):
+        targets.append(_own_target(observation, control))
+    for part in _parts_hit(observation, element):
+        targets.extend(_judged_names(part))
+    for holder in _holders(observation, element):
+        targets.extend(_own_targets(observation, holder))
     # Without a place, or in a listing that ended inside it, a control in it can't be ruled out.
     if place_of(element) is None or may_miss_children(observation, element):
         targets.append(PressTarget(element, "outward", own.name))
     return max(targets, key=lambda target: target.strength)
+
+
+# ---------------------------------------------------------------- keys
 
 
 @dataclass(frozen=True)
@@ -248,9 +373,18 @@ def _overwrite_effect(
 ) -> Effect:
     """For a step that can remove everything in a field."""
     present = read_field(observation, field)
-    text = present.text.strip()
-    is_own = text == typed.get(field_key(field), "").strip()
-    return "write" if present.is_complete and (not text or is_own) else "destructive"
+    is_own = has_same_text(present.text, typed.get(field_key(field), ""))
+    is_empty = not present.text.strip()
+    return "write" if present.is_complete and (is_empty or is_own) else "destructive"
+
+
+def is_pressed_by_space(element: Element) -> bool:
+    """Anywhere else a space may be typed, over whatever is selected there."""
+    return element.role in _CONTROL_ROLES or element.role in _ROW_ROLES
+
+
+def is_reload(chord: Chord | None) -> bool:
+    return chord is not None and chord.key == "r" and "cmd" in chord.modifiers
 
 
 def _key_effect(
@@ -275,7 +409,11 @@ def _key_effect(
     if chord == Chord("space", frozenset()) and focused is not None:
         if is_editable(focused):
             return _overwrite_effect(focused, observation, typed)
+        if not is_pressed_by_space(focused):
+            return "destructive"
         return press_target(observation, focused).effect
+    if is_reload(chord) and focused is not None and is_editable(focused):
+        return _overwrite_effect(focused, observation, typed)
     is_harmless = (chord.key in _NAVIGATION_KEYS if not chord.modifiers
                    else "cmd" in chord.modifiers and chord.key in _COMMAND_KEYS)
     # ⇧⌘D sends in Mail; every other chord left here is one the helper doesn't know.
