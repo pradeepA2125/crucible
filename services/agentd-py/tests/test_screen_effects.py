@@ -123,14 +123,14 @@ ASKING_LABELS: list[tuple[str, str, tuple[str, ...]]] = [
         "Close without saving", "Cancel subscription", "Start free trial", "HTMLDelete",
         "deleteAll", "Send and Archive", "PayPal",
         "Go back to the list of all documents without saving the changes")),
-    # By the rule for commands, although these two only sort a list.
-    (MENU, "destructive", ("Sort by order", "Show in reverse order")),
+    (BUTTON, "destructive", ("Order now", "Order 3 more of these today")),
     (MENU, "outward", ("Send Again",)), ("AXCheckBox", "outward", ("Send a copy to me",)),
     ("AXPopUpButton", "outward", ("Share with",)),
     ("AXMenuButton", "destructive", ("Move to Trash",)),
     (LINK, "outward", (
         "Send", "Share", "Send the report", "Post a reply to this thread", "Make public",
-        "Read how to make public what you wrote")),
+        "Read how to make public what you wrote", "OK", "Okay", "Yes", "Continue", "Agree",
+        "Allow", "Approve", "Join")),
     (LINK, "destructive", (
         "Unsubscribe", "Delete account", "Leave", "Clear all", "Buy now",
         "Yes, please cancel subscription and tell me why")),
@@ -141,7 +141,8 @@ ASKING_LABELS: list[tuple[str, str, tuple[str, ...]]] = [
     (ROW, "outward", ("Please send", "Share price", "Post office")),
     (ROW, "destructive", (
         "Pay stubs", "Archive", "Trash", "Delete the old draft", "Payment received",
-        "Leave team", "Delete this")),
+        "Leave team", "Delete this", "Delete account.now")),
+    (ROW, "outward", ("Share deck v2.pptx",)),
     (CELL, "destructive", ("Delete account",)), (TEXT, "outward", ("Send",)),
 ]
 # Every label that doesn't.
@@ -154,11 +155,13 @@ QUIET_LABELS: list[tuple[str, tuple[str, ...]]] = [
         "Please send the report by Friday if you can", "Order history", "Order #1234",
         "Sign in", "Call history", "Read how the talks will continue after the summer break",
         "Five signs your order of books may leave you empty", "PayPal", "SharePoint",
-        "Why the talks will continue next week", "OK")),
+        "Why the talks will continue next week", "Continue reading", "Yes, really")),
+    (MENU, ("Sort by order", "Show in reverse order")),
     (TAB, ("How to pay your taxes online - Google Search", "How to share a Google Doc")),
     (GROUP, ("When you are ready press here to send it", "Leave the building at once")),
     (ROW, (
-        "PayPal", "SharePoint", "order.pdf", "post.md", "delete_me.txt", "Share deck v2.pptx",
+        "PayPal", "SharePoint", "order.pdf", "post.md", "delete_me.txt", "Old post.md",
+        "Notes on what to send.txt",
         "Your order has shipped", "Order shipped", "Re: delete it", "Please send now",
         "Could you please send the report", "Ann: can you delete the old draft?",
         "PayPal: receipt for your payment to Acme", "Sign in")),
@@ -202,6 +205,7 @@ ASKS: list[tuple[str, Observation, str]] = [
     ("caption of a button", _part_of(BUTTON, SENDING, _text(SENDING, id="t")), "outward"),
     ("caption of an unnamed button", _part_of(
         BUTTON, None, _text("Delete the report for everyone now", id="t")), "destructive"),
+    ("unnamed link that says OK", _holding(LINK, None, _text("OK")), "outward"),
     ("image in an unnamed link", _part_of(LINK, None, _at("t", "AXImage", 5, 2, 9, 9, "Logo")),
      "outward"),
     ("second text of a row that deletes", _part_of(
@@ -231,6 +235,7 @@ DOES_NOT_ASK: list[tuple[str, Observation]] = [
         BUTTON, "Ann Lee", "can you send me the file when you have it")),
     ("a chat and the text of its last message", _holding(
         BUTTON, "Ann Lee", _text("can you send me the file when you have it"))),
+    ("a named link that says ok", _holding(LINK, "Ann Lee", _text("ok"))),
     ("a ticked box", _one("AXCheckBox", "Bold", "1")),
     ("starred mail row", _holding(ROW, "Ann Lee, Please send me the report", _edge_button())),
     ("starred mail group", _holding(

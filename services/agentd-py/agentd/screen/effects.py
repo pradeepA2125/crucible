@@ -167,10 +167,16 @@ def _matches(words: list[str]) -> list[_Match]:
             if tuple(words[start:start + len(phrase)]) == phrase]
 
 
+def _is_weak(match: _Match) -> bool:
+    return (_WEAK_WORDS | _WEAK_LOSING_WORDS).issuperset(match.phrase)
+
+
 def _counts_in_command(match: _Match) -> bool:
     if match.phrase in _CLEAR_PHRASES:
         return True
-    if (_WEAK_WORDS | _WEAK_LOSING_WORDS).issuperset(match.phrase):
+    if match.phrase == ("order",):  # else mostly a sequence: "Sort by order"
+        return match.is_first
+    if _is_weak(match):
         return match.length <= _WEAK_COMMAND_WORDS or match.is_first
     return match.length <= _COMMAND_WORDS or match.start < _COMMAND_START
 
@@ -204,9 +210,22 @@ def _content_rule(text: str) -> LabelRule | None:
     return _strongest([match for match in _matches(_words(text)) if _counts_in_content(match)])
 
 
+def _link_rule(text: str) -> LabelRule | None:
+    """A link that says no more than "OK" or "Continue" is a button."""
+    rule = _PHRASES.get(tuple(_words(text)))
+    return rule if rule and rule.effect == "outward" else _content_rule(text)
+
+
+def _is_file_name(text: str) -> bool:
+    """"delete_me.txt" is one, but "Delete account.now" may be an action."""
+    text = text.strip()
+    starts_with_action = any(
+        match.is_first and not _is_weak(match) for match in _matches(_words(text)))
+    return bool(_FILE_NAME.fullmatch(text)) and not (starts_with_action and len(text.split()) > 1)
+
+
 def _listed_text_rule(text: str) -> LabelRule | None:
-    """For a text in a list, which can be the name of a file."""
-    return None if _FILE_NAME.fullmatch(text.strip()) else _content_rule(text)
+    return None if _is_file_name(text) else _content_rule(text)
 
 
 # ---------------------------------------------------------------- what a press hits
@@ -241,12 +260,17 @@ def _judged(
 
 def _judged_names(element: Element) -> list[PressTarget]:
     """What its own label and value ask for."""
-    is_command = element.role in _COMMAND_ROLES
-    rule_of = _listed_text_rule if element.role in _TEXT_ROLES else _content_rule
     label, value = _named_label(element), _named_value(element)
-    return [*_judged(element, [label] if label else [],
-                     _command_rule if is_command else rule_of),
-            *_judged(element, [value] if value else [], rule_of)]
+    if element.role in _COMMAND_ROLES:
+        label_rule, value_rule = _command_rule, _content_rule
+    elif element.role == "AXLink":
+        label_rule, value_rule = _link_rule, _content_rule if label else _link_rule
+    elif element.role in _TEXT_ROLES:
+        label_rule = value_rule = _listed_text_rule
+    else:
+        label_rule = value_rule = _content_rule
+    return [*_judged(element, [label] if label else [], label_rule),
+            *_judged(element, [value] if value else [], value_rule)]
 
 
 def _captions(observation: Observation, element: Element) -> list[str]:
@@ -261,6 +285,8 @@ def _judged_captions(observation: Observation, element: Element) -> list[PressTa
     if element.role in _COMMAND_ROLES and not _named_label(element):
         # Together too: "Don't" and "Save" can be two texts.
         return _judged(element, [*texts, " ".join(texts)], _command_rule)
+    if element.role == "AXLink" and not control_names(element):
+        return _judged(element, texts, _link_rule)
     if element.role in _CONTROL_ROLES or not control_names(element):
         return _judged(element, texts, _content_rule)
     return []
