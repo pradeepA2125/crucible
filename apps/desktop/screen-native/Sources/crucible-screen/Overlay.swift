@@ -3,8 +3,6 @@ import ScreenCore
 
 /// What is on screen, front to back.
 enum WindowList {
-    static let unavailable = "Crucible couldn't check what is on screen."
-
     /// Nil when the list, or an entry in it, can't be read: whoever asks must then refuse, since
     /// a window missing from the list could be one Crucible must stay away from.
     /// Owner names, unlike window titles, need no Screen Recording permission.
@@ -22,16 +20,6 @@ enum WindowList {
                 alpha: info[kCGWindowAlpha as String] as? Double ?? 1))
         }
         return windows
-    }
-
-    /// Why `rect` is off limits, or nil. The helper's own highlight is not counted.
-    static func refusalReason(for rect: Rect, refusals: RefusalList) -> String? {
-        guard let windows = onScreen() else { return unavailable }
-        for window in windowsShown(atCentreOf: rect, frontToBack: windows, excluding: getpid()) {
-            let bundleId = NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier
-            if let reason = refusals.reason(bundleId: bundleId, pid: window.pid, ownerName: window.ownerName) { return reason }
-        }
-        return nil
     }
 }
 

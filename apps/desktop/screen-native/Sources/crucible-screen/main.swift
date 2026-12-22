@@ -9,6 +9,8 @@ setvbuf(stdout, nil, _IOLBF, 0)
 
 /// Unknown until `hello` says which process tree is Crucible's; nothing is looked at before that.
 var refusals: RefusalList?
+/// The app of the last observation: the frames a point uses come from it.
+var observed: AppRef?
 let noHello = "The screen helper has not been told which app is Crucible."
 let overlay = Overlay()
 
@@ -21,20 +23,24 @@ func handle(_ request: Request) {
     switch request {
     case let .hello(ownPid):
         refusals = RefusalList(ownPid: ownPid, ancestry: Observer.ancestry)
+        observed = nil
         send(.ready)
     case let .permissions(id):
         send(.permissions(id: id, accessibility: AXIsProcessTrusted()))
     case let .apps(id):
         guard let refusals else { return send(.error(id: id, error: noHello)) }
         guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
-        send(.apps(id: id, apps: Observer.appInfos(refusals: refusals)))
+        send(Observer.apps(id: id, refusals: refusals))
     case let .observe(id, app, maxElements):
         guard let refusals else { return send(.error(id: id, error: noHello)) }
         guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
-        send(Observer.observe(id: id, app: app, maxElements: maxElements, refusals: refusals))
+        let answer = Observer.observe(id: id, app: app, maxElements: maxElements, refusals: refusals)
+        if case let .observation(_, app, _, _, _) = answer { observed = app }
+        send(answer)
     case let .point(id, rect, note):
         guard let refusals else { return send(.error(id: id, error: noHello)) }
-        if let reason = WindowList.refusalReason(for: rect, refusals: refusals) {
+        if let reason = pointRefusal(at: rect, windows: WindowList.onScreen(), observed: observed, refusals: refusals,
+                                     bundleId: Observer.bundleId, excluding: getpid()) {
             return send(.error(id: id, error: reason))
         }
         guard overlay.show(rect, note: note) else {

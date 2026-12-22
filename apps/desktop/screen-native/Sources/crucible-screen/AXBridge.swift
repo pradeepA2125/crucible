@@ -69,45 +69,59 @@ enum Observer {
         NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
     }
 
-    static func appInfos(refusals: RefusalList) -> [AppInfo] {
-        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        return regularApps().map {
-            AppInfo(name: $0.localizedName ?? $0.bundleIdentifier ?? "Unknown", bundleId: $0.bundleIdentifier,
-                    pid: $0.processIdentifier, frontmost: $0.processIdentifier == frontPid,
-                    refused: refusals.reason(bundleId: $0.bundleIdentifier, pid: $0.processIdentifier) != nil)
+    static func bundleId(_ pid: Int32) -> String? {
+        NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+    }
+
+    private static func appRef(_ app: NSRunningApplication) -> AppRef {
+        AppRef(name: app.localizedName ?? app.bundleIdentifier ?? "Unknown", bundleId: app.bundleIdentifier, pid: app.processIdentifier)
+    }
+
+    static func apps(id: String, refusals: RefusalList) -> Response {
+        guard let windows = WindowList.onScreen() else { return .error(id: id, error: windowListUnavailable) }
+        let infos = regularApps().map(appRef).map {
+            AppInfo(name: $0.name, bundleId: $0.bundleId, pid: $0.pid, frontmost: false,
+                    refused: refusals.reason(bundleId: $0.bundleId, pid: $0.pid) != nil)
         }
+        return .apps(id: id, apps: appsFrontToBack(infos, windows: windows, refusals: refusals))
     }
 
     static func observe(id: String, app query: String?, maxElements: Int, refusals: RefusalList) -> Response {
-        let target: NSRunningApplication?
+        let target: AppRef
+        var ownerName: String?
         if let query {
             let lower = query.lowercased()
-            target = regularApps().first { $0.bundleIdentifier?.lowercased() == lower }
-                ?? regularApps().first { $0.localizedName?.lowercased() == lower }
+            guard let app = regularApps().first(where: { $0.bundleIdentifier?.lowercased() == lower })
+                ?? regularApps().first(where: { $0.localizedName?.lowercased() == lower }) else {
+                return .error(id: id, error: "\(query) isn't running.")
+            }
+            target = appRef(app)
         } else {
-            target = NSWorkspace.shared.frontmostApplication
+            // Not NSWorkspace's frontmost app: while the user types to god mode that is Crucible.
+            guard let windows = WindowList.onScreen() else { return .error(id: id, error: windowListUnavailable) }
+            guard let window = frontWindow(in: windows, refusals: refusals) else {
+                return .error(id: id, error: "No app window is open.")
+            }
+            ownerName = window.ownerName
+            target = NSRunningApplication(processIdentifier: window.pid).map(appRef)
+                ?? AppRef(name: window.ownerName ?? "That app", bundleId: nil, pid: window.pid)
         }
-        guard let target else {
-            return .error(id: id, error: "\(query ?? "That app") isn't running.")
-        }
-        let name = target.localizedName ?? target.bundleIdentifier ?? "That app"
-        if let reason = refusals.reason(bundleId: target.bundleIdentifier, pid: target.processIdentifier) {
+        if let reason = refusals.reason(bundleId: target.bundleId, pid: target.pid, ownerName: ownerName) {
             return .error(id: id, error: reason)
         }
-        let application = AXUIElementCreateApplication(target.processIdentifier)
+        let application = AXUIElementCreateApplication(target.pid)
         // A hung app must not block the helper: bound each call and the whole walk.
         AXUIElementSetMessagingTimeout(application, messagingTimeoutSeconds)
         let windowRef = AXElement(element: application).windowElement()
         guard let window = windowRef else {
-            return .error(id: id, error: "\(name) has no open window.")
+            return .error(id: id, error: "\(target.name) has no open window.")
         }
         let root = AXElement(element: window)
         let deadline = Date().addingTimeInterval(walkBudgetSeconds)
         let (records, truncated) = serialize(root: root, maxElements: maxElements, maxDepth: defaultMaxDepth,
                                              shouldStop: { Date() >= deadline })
         return .observation(
-            id: id, app: AppRef(name: name, bundleId: target.bundleIdentifier, pid: target.processIdentifier),
-            window: WindowInfo(title: root.label, frame: root.frame), elements: records, truncated: truncated)
+            id: id, app: target, window: WindowInfo(title: root.label, frame: root.frame), elements: records, truncated: truncated)
     }
 }
 

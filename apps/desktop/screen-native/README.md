@@ -18,12 +18,20 @@ Build: `bash build.sh <output-dir>` (or `npm run build:screen` in `apps/desktop`
 | `{"type":"point","id":"…","rect":{"x":0,"y":0,"w":120,"h":24},"note":"Here"}` | `{"type":"pointed","id":"…"}` |
 | `{"type":"clear","id":"…"}` | `{"type":"cleared","id":"…"}` |
 
-`app` is a name (case-insensitive) or a bundle id; without it the frontmost app is used.
+`hello` comes first: `apps`, `observe` and `point` answer an error before it.
+`apps` lists apps front to back by their windows, then the ones without a window; `frontmost` marks
+the first with a window outside Crucible's process tree.
+`app` is a name (case-insensitive) or a bundle id; without it the app owning the front-most ordinary
+window outside Crucible's process tree is used. If that app is refused, so is the request: the next
+app is never read instead.
 Element ids are `e1`, `e2`, … in depth-first order. Caps: 400 elements, depth 30.
 `point` draws a click-through highlight and the note above all apps. `rect` is in Accessibility
 coordinates (top-left origin of the primary screen), the space `observe` frames are in, but its size
 keys are `w`/`h` where a frame has `width`/`height`. One highlight exists at a time: it lasts until
-`clear`, the next `point`, or 8 seconds. `point` needs no permission.
+`clear`, the next `point`, or 8 seconds. `point` needs no permission, but it needs an earlier
+`observe`, and the first ordinary window at the rect's centre must belong to the app observed last
+("Calendar is behind another window. Bring it to the front.").
+Frame values an app reports as infinite or NaN are sent as 0.
 
 Any failure answers `{"type":"error","id":"…","error":"<one sentence>"}`; `apps` and `observe`
 answer with the Accessibility-permission error when the permission is missing.
@@ -33,7 +41,10 @@ answer with the Accessibility-permission error when the permission is missing.
 The helper will not observe: Crucible (`io.crucible.desktop`, `io.crucible.desktop.preview`, their
 `.helper*` ids, and every process in the desktop app's tree, whose pid is sent in `hello`),
 Keychain Access, 1Password, Bitwarden, Passwords, SecurityAgent, coreautha, CoreServicesUIAgent
-and UserNotificationCenter. It will not point at them either: `point` looks at the windows under the
-rect's centre, front to back, down to the first ordinary app window, and is refused if any belongs
-to one of these (read from `CGWindowListCopyWindowInfo`; no Screen Recording permission needed).
-`AXSecureTextField` elements report `secure: true` and never a value.
+and UserNotificationCenter. The system prompts among them are also recognised by their window's owner
+name, for when the system gives no bundle id. It will not point at them either: `point` looks at the
+windows under the rect's centre, front to back, down to the first ordinary app window, and is refused
+if any belongs to one of these. Crucible over the spot counts as any other covering window. The windows
+come from `CGWindowListCopyWindowInfo`; owner names need no Screen Recording permission (checked on
+macOS 26). When that list can't be read, `apps`, `point` and `observe` without an app are refused.
+`AXSecureTextField` elements report `secure: true`, never a value, and nothing inside them.

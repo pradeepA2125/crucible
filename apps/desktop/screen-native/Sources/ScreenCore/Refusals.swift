@@ -36,21 +36,18 @@ public struct RefusalList {
     /// the process name the window list gives. An app with neither name nor bundle id is not
     /// refused for that alone: the Window Server's windows, which lie over every app, have no bundle id.
     public func reason(bundleId: String?, pid: Int32, ownerName: String? = nil) -> String? {
-        if let id = bundleId {
-            if id == "io.crucible.desktop" || id == "io.crucible.desktop.preview"
-                || id.hasPrefix("io.crucible.desktop.helper") || id.hasPrefix("io.crucible.desktop.preview.helper") {
-                return "Crucible can't look at or control itself."
-            }
-            if let name = RefusalList.exact[id] {
-                return "Crucible never looks at or controls \(name)."
-            }
-        }
-        if let owner = ownerName?.lowercased(), let name = RefusalList.systemProcesses[owner] {
-            return "Crucible never looks at or controls \(name)."
-        }
-        if ancestry(pid).contains(ownPid) {
-            return "Crucible can't look at or control itself."
-        }
-        return nil
+        if isCrucible(bundleId: bundleId, pid: pid) { return "Crucible can't look at or control itself." }
+        let name = bundleId.flatMap { RefusalList.exact[$0] }
+            ?? ownerName.flatMap { RefusalList.systemProcesses[$0.lowercased()] }
+        return name.map { "Crucible never looks at or controls \($0)." }
+    }
+
+    /// This Crucible: the desktop app that said hello, or a process it started.
+    func isOwnProcess(_ pid: Int32) -> Bool { ancestry(pid).contains(ownPid) }
+
+    /// This Crucible or another copy of it.
+    func isCrucible(bundleId: String?, pid: Int32) -> Bool {
+        let ids = ["io.crucible.desktop", "io.crucible.desktop.preview"]
+        return ids.contains { bundleId == $0 || bundleId?.hasPrefix("\($0).helper") == true } || isOwnProcess(pid)
     }
 }
