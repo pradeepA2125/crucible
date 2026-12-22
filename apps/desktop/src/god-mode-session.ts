@@ -82,6 +82,12 @@ export class GodModeSession {
   /** The overlay's report: the user is not speaking and no typed request waits. */
   private overlayQuiet = true;
   private announced = 0;
+  // Screen tasks (god mode eyes plan 1): the driver looks at the Mac while the talk goes on.
+  /** `/live` was read once since entering: an ended task seen before that is old news. */
+  private screenRead = false;
+  private readonly screenEnded = new Set<string>();
+  /** The newest answer still waiting to be said. Untrusted text read off the screen. */
+  private screenSummary = "";
   constructor(private readonly ports: GodModeSessionPorts) {}
 
   mode(): "off" | "stage" | "bar" { return this.ports.view.mode(); }
@@ -113,7 +119,7 @@ export class GodModeSession {
     this.ports.endViewVoice("God mode started.");
     this.ports.keep(true);
     this.stuck = ""; this.notice = ""; this.projects = null; this.driverThreadId = null; this.busy = false; this.step = ""; this.ran = false;
-    this.forgetAnnouncements();
+    this.forgetAnnouncements(); this.forgetScreen();
     try { await this.ports.view.show("stage"); }
     catch (error) {
       // The overlay never loaded: god mode is not on, so nothing may stay kept for it.
@@ -146,8 +152,23 @@ export class GodModeSession {
     this.ports.view.hide();
     this.ports.feed.reset();
     this.projects = null; this.stuck = ""; this.notice = ""; this.historyWanted = false;
-    this.forgetAnnouncements();
+    this.forgetAnnouncements(); this.forgetScreen();
     this.window();
+  }
+
+  private forgetScreen(): void {
+    this.screenRead = false; this.screenEnded.clear(); this.screenSummary = "";
+  }
+
+  /** One successful read of the driver's screen task. */
+  private observeScreen(task: ScreenTask | null): void {
+    const first = !this.screenRead;
+    this.screenRead = true;
+    if (!task || task.state === "running" || this.screenEnded.has(task.id)) return;
+    this.screenEnded.add(task.id);
+    // A later task can start and end between two reads, so only the first read is history.
+    // The user's own stop was already answered by the driver.
+    if (!first && task.state !== "stopped") this.screenSummary = task.summary;
   }
 
   private forgetAnnouncements(): void {
@@ -173,18 +194,29 @@ export class GodModeSession {
     }
   }
 
-  /** Say what is queued once the batch window has passed and nobody is talking: not the user,
-   *  not Crucible, and the driver is not working on the user's request. */
+  /** Say what waits once nobody is talking: not the user, not Crucible, and the driver is
+   *  not working on the user's request. A screen answer goes first, since the user asked for
+   *  it: it never expires and "be quiet" does not drop it. Announcements also wait out their
+   *  batch window. */
   private flush(): void {
-    if (!this.queued.size || this.firstQueuedAt === undefined || this.mode() === "off") return;
+    if (this.mode() === "off" || !this.overlayQuiet || this.busy || this.ports.replying()) return;
+    if (this.screenSummary) {
+      const summary = this.screenSummary;
+      this.screenSummary = "";
+      this.speak(summary);
+      return;
+    }
+    if (!this.queued.size || this.firstQueuedAt === undefined) return;
     const now = this.ports.now();
-    if (now - this.firstQueuedAt < ANNOUNCE_BATCH_MS || !this.overlayQuiet || this.busy || this.ports.replying()) return;
+    if (now - this.firstQueuedAt < ANNOUNCE_BATCH_MS) return;
     const feeds = this.projects ?? [], screen = this.mode() === "bar" ? this.ports.onScreen() : null;
     const items = [...this.queued.values()].filter(event => stillTrue(event, feeds) && now - event.seenAt <= ANNOUNCE_MAX_AGE_MS &&
       !(screen && event.projectId === screen.projectId && event.threadId === screen.threadId));
     this.queued.clear(); this.firstQueuedAt = undefined;
-    if (!items.length) return;
-    const text = announcementText(items);
+    if (items.length) this.speak(announcementText(items));
+  }
+
+  private speak(text: string): void {
     if (this.ports.say(text)) return;
     // No voice session to say it with: it is shown as Crucible's line.
     this.ports.view.post({ type: "godMode/history", page: "live", messages: [{ id: `announce-${++this.announced}`, role: "agent", text }] });
@@ -215,6 +247,8 @@ export class GodModeSession {
     try { projects = fresh = await this.ports.feed.poll(); }
     catch (error) { this.ports.log(`[god mode] the project feed failed: ${sentence(error, "unknown")}\n`); }
     let driverThreadId: string | null = null, unavailable = "", busy = false, step = "";
+    /** Undefined while `/live` was not read. */
+    let task: ScreenTask | null | undefined;
     if (!driver) unavailable = "God mode is not available in this app.";
     else if (!driver.backendRunning()) unavailable = this.waking ? STARTING : this.stuck || (this.ran ? STOPPED : STARTING);
     else {
@@ -224,10 +258,14 @@ export class GodModeSession {
       if (driverThreadId) {
         try {
           const live = await driver.request("GET", `/v1/chat/threads/${encodeURIComponent(driverThreadId)}/live`);
-          const body = live.status === 200 ? live.body as { turn_active?: unknown; driver_step?: unknown } | null : null;
+          const body = live.status === 200
+            ? live.body as { turn_active?: unknown; driver_step?: unknown; screen_task?: unknown } | null : null;
           busy = body?.turn_active === true;
-          // A step is news only while the turn runs; the Stage clears it with the answer.
-          if (busy) step = stepText(driverStep(body?.driver_step), projects ?? []);
+          if (body) task = screenTask(body.screen_task);
+          // A screen task outlives the turn that started it, so its step shows either way.
+          // The driver's own step is news only while the turn runs.
+          if (task?.state === "running" && task.step) step = `${task.step}…`;
+          else if (busy) step = stepText(driverStep(body?.driver_step), projects ?? []);
         } catch { /* a missed read only delays the pill by one tick */ }
       }
     }
@@ -235,6 +273,7 @@ export class GodModeSession {
     this.projects = projects; this.driverThreadId = driverThreadId; this.unavailable = unavailable; this.busy = busy; this.step = step;
     // Only a read that succeeded is news; the detector keeps its baseline even while off.
     if (fresh) this.queue(this.detector.observe(fresh, this.ports.now()));
+    if (task !== undefined) this.observeScreen(task);
     this.publish();
     this.window();
     this.flush();
@@ -333,6 +372,16 @@ export class GodModeSession {
       reply(false, sentence(error, "God mode could not take that. Try again."));
     }
   }
+}
+
+interface ScreenTask { id: string; state: "running" | "done" | "failed" | "stopped"; step: string; summary: string }
+
+/** The driver's `/live` screen task, if it has the expected shape. */
+function screenTask(value: unknown): ScreenTask | null {
+  if (!value || typeof value !== "object") return null;
+  const { id, state, step, summary } = value as { id?: unknown; state?: unknown; step?: unknown; summary?: unknown };
+  if (typeof id !== "string" || typeof step !== "string" || typeof summary !== "string") return null;
+  return state === "running" || state === "done" || state === "failed" || state === "stopped" ? { id, state, step, summary } : null;
 }
 
 /** The driver's `/live` step, if it has the expected shape. */

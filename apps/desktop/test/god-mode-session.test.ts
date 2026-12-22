@@ -21,9 +21,9 @@ function fixture(patch: { setUp?: boolean; running?: boolean } = {}) {
   const driver = { backendRunning: () => running, setUp: vi.fn(async () => patch.setUp ?? true),
     wake: vi.fn(async () => { running = true; }), driverThreadId: vi.fn(async () => "chat-00000000dddd"),
     driverVoiceThread: vi.fn(async () => voiceThread),
-    request: vi.fn(async (_method: string, path: string) => path.endsWith("/live") ? { status: 200, body: { turn_active: busy, driver_step: liveStep } } : ({ status: 200, body: { next_before: 4, messages: [
+    request: vi.fn(async (_method: string, path: string) => path.endsWith("/live") ? { status: 200, body: { turn_active: busy, driver_step: liveStep, screen_task: screenTask } } : ({ status: 200, body: { next_before: 4, messages: [
       { index: 6, role: "assistant", text: "Nothing is running." }, { index: 5, role: "user", text: "status" }] } })) };
-  let busy = false, clock = 0, liveStep: unknown = null;
+  let busy = false, clock = 0, liveStep: unknown = null, screenTask: unknown = null;
   const ports: GodModeSessionPorts = {
     view: { mode: () => mode, show: vi.fn(async next => { mode = next; }), hide: vi.fn(() => { mode = "off"; }), post: vi.fn(payload => { overlay.push(payload); }) },
     feed: { poll: vi.fn(async () => FEED), discussed: vi.fn(() => null), reset: vi.fn() },
@@ -35,7 +35,7 @@ function fixture(patch: { setUp?: boolean; running?: boolean } = {}) {
   };
   const session = new GodModeSession(ports);
   const states = () => overlay.filter(payload => payload.type === "godMode/state");
-  return { session, ports, driver, voiceThread, idle, overlay, window, states, tick: () => tick, stop: () => { running = false; }, start: () => { running = true; }, at: (ms: number) => { clock = ms; }, work: (on: boolean) => { busy = on; }, step: (value: unknown) => { liveStep = value; } };
+  return { session, ports, driver, voiceThread, idle, overlay, window, states, tick: () => tick, stop: () => { running = false; }, start: () => { running = true; }, at: (ms: number) => { clock = ms; }, work: (on: boolean) => { busy = on; }, step: (value: unknown) => { liveStep = value; }, screen: (value: unknown) => { screenTask = value; } };
 }
 
 describe("tileThread", () => {
@@ -431,5 +431,136 @@ describe("announcements (god mode plan 6)", () => {
     await expect(h.session.command("godMode/openTile", { projectId: P1 })).rejects.toThrow();
     await h.session.command("godMode/quiet", { quiet: false });
     expect(h.states().at(-1)).toMatchObject({ notice: "crucible is not set up yet." });
+  });
+});
+
+describe("screen tasks (god mode eyes plan 1)", () => {
+  const SUMMARY = "Safari shows the sign-in page.";
+  const task = (state: string, id = "scr-00000001", summary = state === "running" ? "" : SUMMARY) =>
+    ({ id, goal: "read Safari", mode: "read", state, step: "Looking at Safari", summary });
+  async function entered(first: unknown = null) {
+    const h = fixture();
+    h.screen(first);
+    await h.session.enter();
+    return { ...h, read: async (next: unknown) => { h.screen(next); await h.session.refresh(); } };
+  }
+  const said = (h: { ports: GodModeSessionPorts }) => (h.ports.say as ReturnType<typeof vi.fn>).mock.calls.map(call => call[0]);
+
+  it("screen step shows while running, with or without a driver turn", async () => {
+    const h = await entered(task("running"));
+    expect(h.states().at(-1)).toMatchObject({ busy: false, step: "Looking at Safari…" });
+    h.work(true); h.step({ tool: "list_chats", project: "crucible" });
+    await h.session.refresh();
+    expect(h.states().at(-1)).toMatchObject({ busy: true, step: "Looking at Safari…" });
+    await h.read(task("done"));
+    expect(h.states().at(-1)).toMatchObject({ step: "Listing chats in crucible…" });
+  });
+
+  it("speaks the summary once when the task ends, done or failed", async () => {
+    const h = await entered(task("running"));
+    await h.read(task("done"));
+    await h.read(task("done"));
+    await h.read(task("running"));
+    await h.read(task("done"));
+    expect(said(h)).toEqual([SUMMARY]);
+    await h.read(task("failed", "scr-00000002", "I could not read the screen."));
+    expect(said(h)).toEqual([SUMMARY, "I could not read the screen."]);
+  });
+
+  it("a task already finished when first seen is not spoken", async () => {
+    const h = await entered(task("done"));
+    await h.session.refresh();
+    expect(said(h)).toEqual([]);
+  });
+
+  it("a quick task that starts and ends between two reads is spoken", async () => {
+    const h = await entered();
+    await h.read(task("done"));
+    expect(said(h)).toEqual([SUMMARY]);
+  });
+
+  it("a missed read changes nothing, on entering too", async () => {
+    const h = fixture();
+    h.screen(task("done"));
+    h.driver.request.mockRejectedValueOnce(new Error("timeout"));
+    await h.session.enter();
+    await h.session.refresh(); // the first successful read: the task had already finished
+    expect(said(h)).toEqual([]);
+    h.screen(task("running", "scr-00000002"));
+    await h.session.refresh();
+    h.driver.request.mockRejectedValueOnce(new Error("timeout"));
+    h.screen(task("done", "scr-00000002"));
+    await h.session.refresh();
+    expect(said(h)).toEqual([]);
+    await h.session.refresh();
+    expect(said(h)).toEqual([SUMMARY]);
+  });
+
+  it("a stopped task is not spoken", async () => {
+    const h = await entered(task("running"));
+    await h.read(task("stopped"));
+    expect(said(h)).toEqual([]);
+  });
+
+  it("a malformed task is ignored", async () => {
+    const h = await entered();
+    await h.read({ id: "scr-00000001", state: "done", summary: 7, step: "" });
+    await h.read({ ...task("running"), step: null });
+    expect(h.states().at(-1)).toMatchObject({ step: "" });
+    expect(said(h)).toEqual([]);
+  });
+
+  it("waits for quiet, a newer summary replacing one still waiting, and announcements off does not silence it", async () => {
+    const h = await entered();
+    h.session.setAnnouncements(false);
+    await h.session.command("godMode/quiet", { quiet: false });
+    await h.read(task("done"));
+    await h.read(task("done", "scr-00000002", "The build passed."));
+    h.at(600_000);
+    h.work(true);
+    await h.session.refresh();
+    await h.session.command("godMode/quiet", { quiet: true });
+    h.work(false);
+    (h.ports.replying as ReturnType<typeof vi.fn>).mockReturnValue(true);
+    await h.session.refresh();
+    expect(said(h)).toEqual([]);
+    (h.ports.replying as ReturnType<typeof vi.fn>).mockReturnValue(false);
+    await h.session.refresh();
+    expect(said(h)).toEqual(["The build passed."]);
+  });
+
+  it("goes before queued announcements", async () => {
+    const h = fixture();
+    const feed = (threads: FeedThread[]): ProjectFeed[] => [{ id: P1, name: "crucible", paused: false, readOnly: "", threads }];
+    const poll = h.ports.feed.poll as ReturnType<typeof vi.fn>;
+    poll.mockResolvedValue(feed([thread({})]));
+    await h.session.enter();
+    await h.session.command("godMode/quiet", { quiet: false });
+    poll.mockResolvedValue(feed([thread({ title: "Footer", lastTurn: { outcome: "completed", endedAt: "2026-11-16T09:05:00Z", turnKind: "user" } })]));
+    h.screen(task("done"));
+    await h.session.refresh();
+    h.at(3000);
+    await h.session.command("godMode/quiet", { quiet: true });
+    expect(said(h)).toEqual([SUMMARY]);
+    await h.session.refresh();
+    expect(said(h)).toEqual([SUMMARY, 'crucible finished "Footer".']);
+  });
+
+  it("falls back to a history line when voice can't speak", async () => {
+    const h = await entered(task("running"));
+    (h.ports.say as ReturnType<typeof vi.fn>).mockReturnValue(false);
+    await h.read(task("done"));
+    expect(h.overlay.filter(payload => payload.type === "godMode/history").at(-1)).toEqual({ type: "godMode/history", page: "live",
+      messages: [{ id: expect.stringMatching(/^announce-/), role: "agent", text: SUMMARY }] });
+  });
+
+  it("leaving drops a summary still waiting", async () => {
+    const h = await entered();
+    await h.session.command("godMode/quiet", { quiet: false });
+    await h.read(task("done"));
+    h.session.leave();
+    await h.session.enter();
+    await h.session.command("godMode/quiet", { quiet: true });
+    expect(said(h)).toEqual([]);
   });
 });
