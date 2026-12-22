@@ -68,21 +68,26 @@ describe("placeCard", () => {
 describe("placeStrip", () => {
   const size = { width: 401, height: 38 };
   it("is centred under the menu bar, in whole points", () => {
-    expect(placeStrip(size, DISPLAY, null, "top")).toEqual({ side: "top", rect: { x: 520, y: 37, ...size } });
+    expect(placeStrip(size, DISPLAY, null, "top", null)).toEqual({ side: "top", rect: { x: 520, y: 37, ...size } });
   });
   it("moves to the bottom off a target, stays there while it can, and comes back when it must", () => {
     const toolbar = { x: 700, y: 60, width: 40, height: 24 }, low = { x: 700, y: 860, width: 40, height: 24 };
-    const moved = placeStrip(size, DISPLAY, toolbar, "top");
+    const moved = placeStrip(size, DISPLAY, toolbar, "top", null);
     expect(moved.side).toBe("bottom");
     expect(overlaps(moved.rect, toolbar)).toBe(false);
-    expect(placeStrip(size, DISPLAY, null, "bottom").side).toBe("bottom");
-    expect(placeStrip(size, DISPLAY, low, "bottom").side).toBe("top");
+    expect(placeStrip(size, DISPLAY, null, "bottom", null).side).toBe("bottom");
+    expect(placeStrip(size, DISPLAY, low, "bottom", null).side).toBe("top");
   });
+});
+
+it("a strip with a right edge keeps it, on either side", () => {
+  for (const side of ["top", "bottom"] as const) for (const width of [200, 452, 760])
+    expect(placeStrip({ width, height: 38 }, DISPLAY, null, side, 921).rect.x + width).toBe(921);
 });
 
 describe("the documents' commands", () => {
   it("are strict", () => {
-    for (const payload of [{ type: "screen/ready" }, { type: "screen/stop" }, { type: "screen/continue" }, { type: "screen/approve", revision: 1 },
+    for (const payload of [{ type: "screen/ready" }, { type: "screen/stop" }, { type: "screen/continue", revision: 1 }, { type: "screen/approve", revision: 1 },
       { type: "screen/reject", revision: 1 }, { type: "screen/change", revision: 1, text: "Shorter" }, { type: "screen/editing", revision: 1, open: true },
       { type: "screen/painted", revision: 1, width: 400, height: 260 }]) expect(parsePayload(payload).type).toBe(payload.type);
     expect(() => parsePayload({ type: "screen/approve" })).toThrow();

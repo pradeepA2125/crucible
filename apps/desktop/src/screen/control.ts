@@ -40,6 +40,7 @@ const PAUSED: Record<PauseReason, string> = {
 };
 const STOPPED: Answer = { ok: false, error: "The task was stopped." };
 const NO_CARD: Answer = { ok: false, error: "The approval card could not be shown." };
+const NO_STRIP: Answer = { ok: false, error: "The strip could not be shown." };
 const REFUSED: Answer = { ok: false, error: BAD_ARGUMENTS };
 /** How long to wait before a stop the backend didn't hear is sent again; then each poll does. */
 const STOP_RETRY_MS = [1_000, 2_000, 5_000];
@@ -292,8 +293,10 @@ export class ScreenControl {
     if (this.stopped) return STOPPED;
     this.active = true;
     this.status = parsed.data;
-    this.render();
-    return DONE;
+    if (this.render()) return DONE;
+    // Nobody could see that something drives, or stop it with a click.
+    void this.stop();
+    return NO_STRIP;
   }
 
   private showCard(args: Record<string, unknown>): Answer {

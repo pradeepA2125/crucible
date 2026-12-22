@@ -10,7 +10,7 @@ export type StripSide = "top" | "bottom";
 export const STRIP_MAX_WIDTH = 760;
 export const CARD_MAX: Size = { width: 400, height: 480 };
 /** To the display's edges, and between the strip and what is under it. */
-const MARGIN = 8;
+export const MARGIN = 8;
 /** From the edge of the usable display, under the menu bar. */
 const STRIP_INSET = 12;
 /** From the card to the control, past the ring drawn around it. */
@@ -22,7 +22,7 @@ const length = z.number().int().positive().max(10_000);
 export const screenCommands: Record<string, z.ZodRawShape> = {
   "screen/ready": {},
   "screen/painted": { revision, width: length, height: length },
-  "screen/stop": {}, "screen/continue": {},
+  "screen/stop": {}, "screen/continue": { revision },
   "screen/approve": { revision }, "screen/reject": { revision },
   "screen/change": { revision, text: z.string().max(4_000).refine(text => !!text.trim()) },
   /** "Change…" is open and needs the keyboard, or no longer does. */
@@ -65,10 +65,12 @@ export function placeCard(target: Rect | null, card: Size, avoid: Rect[], displa
   return { rect: elsewhere ?? underStrip, anchored: false };
 }
 
-/** Centred at the top or the bottom of the display. It stays on its side unless that covers the
- *  target: a floating window over a control makes the helper refuse to click it. */
-export function placeStrip(strip: Size, display: Rect, target: Rect | null, side: StripSide): { rect: Rect; side: StripSide } {
-  const at = (where: StripSide): Rect => whole({ x: display.x + (display.width - strip.width) / 2,
+/** At the top or the bottom of the display. It stays on its side unless that covers the target: a
+ *  floating window over a control makes the helper refuse to click it. `right` is the edge to keep,
+ *  because Stop sits there; without one the strip is centred. */
+export function placeStrip(strip: Size, display: Rect, target: Rect | null, side: StripSide, right: number | null): { rect: Rect; side: StripSide } {
+  const x = right === null ? display.x + (display.width - strip.width) / 2 : right - strip.width;
+  const at = (where: StripSide): Rect => whole({ x,
     y: where === "top" ? display.y + STRIP_INSET : display.y + display.height - STRIP_INSET - strip.height, ...strip });
   const other = side === "top" ? "bottom" : "top";
   const isCovering = target !== null && overlaps(inset(at(side), -MARGIN), target);

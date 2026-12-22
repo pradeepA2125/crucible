@@ -81,6 +81,7 @@ describe("ScreenCard", () => {
     ready();
     fireEvent.click(button("Send")); fireEvent.click(button("Send")); fireEvent.click(button("Don't send"));
     expect(sent("screen/approve")).toHaveLength(1); expect(sent("screen/reject")).toHaveLength(0);
+    for (const name of ["Send", "Don't send", "Change…"]) expect(button(name)).toBeDisabled();
     // The same card again, after an answer that didn't arrive.
     ready(SEND, 2); fireEvent.click(button("Don't send"));
     expect(sent("screen/reject")).toEqual([{ type: "screen/reject", revision: 2 }]);
@@ -139,6 +140,13 @@ describe("ScreenCard", () => {
     expect(dialog.style.maxHeight).toBe("480px");
     expect(body).toContainElement(screen.getByText("x".repeat(2_000)));
     expect(body).not.toContainElement(button("Send"));
+  });
+
+  it("the facts scroll by themselves, never the message with them", () => {
+    ready({ ...SEND, facts: [["App", "Slack"], ["Field “Subject”", "y".repeat(4_000)]] });
+    const facts = document.querySelector(".C-facts")!;
+    expect(facts).toContainElement(screen.getByText("y".repeat(4_000)));
+    expect(facts).not.toContainElement(screen.getByText("Running late."));
   });
 
   it("a closed card leaves nothing behind", () => {

@@ -221,6 +221,15 @@ describe("stopping", () => {
     expect(h.calls).toEqual([]);
   });
 
+  it("a strip that can't be shown ends the task: nobody could stop it", async () => {
+    const h = harness(); await h.drive();
+    h.surface.status.mockImplementation(() => { throw new Error("window gone"); });
+    expect(await h.control.handle("screen.status", { state: "driving", title: "Crucible is driving", detail: "Slack" }))
+      .toEqual({ ok: false, error: "The strip could not be shown." });
+    await settle();
+    expect(h.calls).toEqual(["halt", "clear", "POST stop", "drive off"]);
+  });
+
   it("a surface that fails doesn't keep the helper going", async () => {
     const h = harness(); await h.drive();
     h.surface.status.mockImplementation(() => { throw new Error("window gone"); });

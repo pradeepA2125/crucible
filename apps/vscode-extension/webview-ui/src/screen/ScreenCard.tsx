@@ -24,16 +24,18 @@ export function ScreenCard({ card, revision, max, visibleSince, painted, send }:
   const root = useRef<HTMLDivElement>(null);
   const [isEditing, setEditing] = useState(false);
   const [text, setText] = useState("");
+  const [isSent, setSent] = useState(false);
   // Refs, because a second click can come before React has rendered the first.
   const waitsFrom = useRef<number | null>(visibleSince);
   const isAnswered = useRef(false);
   usePainted(root, painted, isEditing);
-  useEffect(() => { waitsFrom.current = visibleSince; isAnswered.current = false; }, [visibleSince]);
+  useEffect(() => { waitsFrom.current = visibleSince; isAnswered.current = false; setSent(false); }, [visibleSince]);
 
   const canClick = () => !isAnswered.current && waitsFrom.current !== null && Date.now() - waitsFrom.current >= CLICK_GUARD_MS;
   const answer = (message: Record<string, unknown>) => {
     if (!canClick()) return;
     isAnswered.current = true;
+    setSent(true);
     send({ ...message, revision });
   };
   const edit = (open: boolean) => {
@@ -65,19 +67,19 @@ export function ScreenCard({ card, revision, max, visibleSince, painted, send }:
           onKeyDown={event => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter") update();
-            else if (event.key === "Escape") edit(false);
+            else if (event.key === "Escape" && !isAnswered.current) edit(false);
           }} />}
       </div>
       {isEditing
         ? <div className="C-actions">
-          <BtnPrimary disabled={!text.trim()} onClick={update}>Update</BtnPrimary>
-          <BtnGhost onClick={() => { if (canClick()) edit(false); }}>Back</BtnGhost>
+          <BtnPrimary disabled={isSent || !text.trim()} onClick={update}>Update</BtnPrimary>
+          <BtnGhost disabled={isSent} onClick={() => { if (canClick()) edit(false); }}>Back</BtnGhost>
         </div>
         : <>
           <div className="C-actions" onKeyDown={ignorePressKeys} onKeyUp={ignorePressKeys}>
-            <Approve className={card.kind === "delete" ? "C-delete" : ""} onClick={() => answer({ type: "screen/approve" })}>{card.approve}</Approve>
-            <BtnGhost onClick={() => answer({ type: "screen/reject" })}>{card.reject}</BtnGhost>
-            {card.kind === "send" && <BtnGhost className="C-change" onClick={() => { if (canClick()) edit(true); }}>Change…</BtnGhost>}
+            <Approve disabled={isSent} className={card.kind === "delete" ? "C-delete" : ""} onClick={() => answer({ type: "screen/approve" })}>{card.approve}</Approve>
+            <BtnGhost disabled={isSent} onClick={() => answer({ type: "screen/reject" })}>{card.reject}</BtnGhost>
+            {card.kind === "send" && <BtnGhost disabled={isSent} className="C-change" onClick={() => { if (canClick()) edit(true); }}>Change…</BtnGhost>}
           </div>
           <p className="C-hint">{card.kind === "send" ? "Only a click sends it. You can still say “stop”, or use Change…" : "Only a click approves this. You can still say “stop”."}</p>
         </>}

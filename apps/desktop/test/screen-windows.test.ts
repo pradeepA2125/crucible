@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ScreenWindows, type PanelKind, type PanelNative } from "../src/screen-windows.js";
+import type { BrowserWindow } from "electron";
+import { ScreenWindows, panelNative, type PanelKind, type PanelNative } from "../src/screen-windows.js";
 import type { CardView, StripView } from "../src/screen/control.js";
 import { overlaps, type Rect } from "../src/screen/surface.js";
 
@@ -18,12 +19,14 @@ function fixture() {
     const frame = { url: "app://app/screen.html" }, sent: any[] = [], did: string[] = [];
     const listeners: Record<string, () => void> = {};
     const state = { visible: false, bounds: undefined as Rect | undefined, focusable: false, destroyed: false, zoom: 1 };
+    // As Electron does: a destroyed window throws on everything.
+    const alive = () => { if (state.destroyed) throw new Error("Object has been destroyed"); };
     const panel: PanelNative = {
-      contents: { id: 40 + made.length, mainFrame: frame, send: (_channel, value) => { sent.push(value); }, loadURL: vi.fn(async () => {}),
-        zoomFactor: () => state.zoom },
-      setBounds: rect => { state.bounds = rect; }, setFocusable: on => { state.focusable = on; did.push(`focusable ${on}`); },
-      focus: () => { did.push("focus"); }, showInactive: () => { state.visible = true; did.push("show"); },
-      hide: () => { state.visible = false; did.push("hide"); }, destroy: () => { state.destroyed = true; state.visible = false; },
+      contents: { id: 40 + made.length, mainFrame: frame, send: (_channel, value) => { alive(); sent.push(value); }, loadURL: vi.fn(async () => {}),
+        zoomFactor: () => { alive(); return state.zoom; } },
+      setBounds: rect => { alive(); state.bounds = rect; }, setFocusable: on => { alive(); state.focusable = on; did.push(`focusable ${on}`); },
+      focus: () => { alive(); did.push("focus"); }, showInactive: () => { alive(); state.visible = true; did.push("show"); },
+      isVisible: () => state.visible, hide: () => { alive(); state.visible = false; did.push("hide"); }, destroy: () => { state.destroyed = true; state.visible = false; },
       onGone: listener => { listeners.gone = listener; }, onHidden: listener => { listeners.hidden = listener; },
     };
     return { kind, panel, frame, sent, did, state, listeners };
@@ -133,6 +136,99 @@ describe("showing", () => {
   });
 });
 
+it("a card hidden from outside comes back with its buttons waiting again", async () => {
+  const h = fixture(), revision = await h.showCard(), window = h.latest("card");
+  vi.advanceTimersByTime(5_000);
+  window.state.visible = false; window.listeners.hidden!();
+  vi.advanceTimersByTime(250);
+  expect(window.state.visible).toBe(true);
+  expect(h.last("card", "screen/visible").revision).toBe(revision);
+  vi.advanceTimersByTime(599); await h.send("card", { type: "screen/approve", revision });
+  expect(h.control.decide).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1); await h.send("card", { type: "screen/approve", revision });
+  expect(h.control.decide).toHaveBeenCalledOnce();
+});
+
+describe("the strip's buttons", () => {
+  const SHORT = 380, LONG = 760;
+  const views: Array<[string, StripView, number]> = [
+    ["driving", DRIVING, SHORT], ["driving, long step", { ...DRIVING, detail: "long" }, LONG],
+    ["waiting", { ...DRIVING, state: "waiting" }, 383], ["waiting, long step", { ...DRIVING, state: "waiting", detail: "long" }, LONG],
+    ["paused", PAUSED, 452], ["password", { ...PAUSED, reason: "secure_input", detail: "password" }, 454],
+  ];
+  const started = async (view: StripView, width: number) => {
+    const h = fixture();
+    h.windows.status(view); await h.send("strip", { type: "screen/ready" }); await h.paint("strip", { width, height: 38 });
+    return h;
+  };
+  const stopAt = (rect: Rect) => ({ right: rect.x + rect.width, top: rect.y, height: rect.height });
+  for (const [from, first, firstWidth] of views) for (const [to, second, secondWidth] of views) if (from !== to)
+    it(`Stop stays where it is from ${from} to ${to}`, async () => {
+      const h = await started(first, firstWidth), strip = h.latest("strip"), before = stopAt(strip.state.bounds!);
+      h.windows.status(second); await h.paint("strip", { width: secondWidth, height: 38 });
+      expect(strip.state.bounds!.width).toBe(secondWidth);
+      expect(stopAt(strip.state.bounds!)).toEqual(before);
+      expect(strip.state.bounds!.x).toBeGreaterThanOrEqual(MAIN.x);
+    });
+
+  it("a strip that started short gets no more room than there is to its left", async () => {
+    const h = fixture();
+    h.windows.status({ ...PAUSED, detail: "" }); await h.send("strip", { type: "screen/ready" }); await h.paint("strip", { width: 200, height: 38 });
+    h.windows.status(DRIVING);
+    expect(h.last("strip", "screen/strip").max.width).toBeLessThanOrEqual(h.latest("strip").state.bounds!.x + 200 - MAIN.x);
+  });
+
+  it("Continue counts only from 600 ms after the pause is on screen; Stop always", async () => {
+    const h = await started(DRIVING, SHORT); vi.advanceTimersByTime(5_000);
+    const old = h.last("strip", "screen/strip").revision as number;
+    h.windows.status(PAUSED);
+    const revision = h.last("strip", "screen/strip").revision as number;
+    vi.advanceTimersByTime(1_000);
+    await h.send("strip", { type: "screen/continue", revision }); // not painted yet
+    await h.paint("strip", { width: 452, height: 38 });
+    expect(h.last("strip", "screen/visible").revision).toBe(revision);
+    await h.send("strip", { type: "screen/continue", revision }); vi.advanceTimersByTime(599);
+    await h.send("strip", { type: "screen/continue", revision });
+    await h.send("strip", { type: "screen/continue", revision: old });
+    expect(h.control.resume).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    await h.send("strip", { type: "screen/continue", revision: old });
+    expect(h.control.resume).not.toHaveBeenCalled();
+    await h.send("strip", { type: "screen/continue", revision });
+    expect(h.control.resume).toHaveBeenCalledOnce();
+    h.windows.status(DRIVING); await h.send("strip", { type: "screen/stop" });
+    expect(h.control.stop).toHaveBeenCalledOnce();
+  });
+
+  it("a pause of the same width starts the wait as well", async () => {
+    const h = await started(DRIVING, 452); vi.advanceTimersByTime(5_000);
+    h.windows.status(PAUSED); await h.paint("strip", { width: 452, height: 38 });
+    await h.send("strip", { type: "screen/continue", revision: h.last("strip", "screen/strip").revision });
+    expect(h.control.resume).not.toHaveBeenCalled();
+  });
+
+  it("the strip doesn't leave a control while paused or within 600 ms of a pause, and does after", async () => {
+    const h = await started(DRIVING, 452), strip = h.latest("strip"), top = strip.state.bounds!, below = { x: 700, y: 45, width: 30, height: 20 };
+    h.windows.status(PAUSED); await h.paint("strip", { width: 452, height: 38 });
+    h.windows.target(below);
+    expect(strip.state.bounds).toEqual(top);
+    vi.advanceTimersByTime(300); h.windows.status(DRIVING); await h.paint("strip", { width: 452, height: 38 });
+    expect(strip.state.bounds).toEqual(top);
+    vi.advanceTimersByTime(299); expect(strip.state.bounds).toEqual(top);
+    vi.advanceTimersByTime(1);
+    expect(overlaps(strip.state.bounds!, below)).toBe(false);
+    expect(strip.state.bounds!.x).toBe(top.x);
+  });
+
+  it("nor does it change displays then", async () => {
+    const h = await started(PAUSED, 452), before = h.latest("strip").state.bounds;
+    h.windows.card(card({ rect: { x: 1500, y: 500, width: 60, height: 24 } }));
+    await h.send("card", { type: "screen/ready" }); await h.paint("card");
+    expect(h.latest("strip").state.bounds).toEqual(before);
+    expect(h.latest("card").state.bounds!.x).toBeGreaterThanOrEqual(1440);
+  });
+});
+
 describe("where", () => {
   it("the card and the strip keep off the target and off each other", async () => {
     const h = fixture(), low = { x: 700, y: 45, width: 60, height: 24 }; await h.showCard(card({ rect: low }));
@@ -198,10 +294,11 @@ describe("answering", () => {
   it("Stop and Continue belong to the strip, the decision to the card", async () => {
     const h = fixture(), revision = await h.showCard();
     expect((await h.send("strip", { type: "screen/approve", revision })).error).toBeTruthy();
-    expect((await h.send("card", { type: "screen/continue" })).error).toBeTruthy();
+    expect((await h.send("card", { type: "screen/continue", revision })).error).toBeTruthy();
     expect((await h.send("strip", { type: "newChat" })).error).toBeTruthy();
     expect(h.control.decide).not.toHaveBeenCalled(); expect(h.control.resume).not.toHaveBeenCalled();
-    await h.send("strip", { type: "screen/continue" }); await h.send("strip", { type: "screen/stop" });
+    h.windows.status(PAUSED); await h.paint("strip"); vi.advanceTimersByTime(600);
+    await h.send("strip", { type: "screen/continue", revision: h.last("strip", "screen/strip").revision }); await h.send("strip", { type: "screen/stop" });
     expect(h.control.resume).toHaveBeenCalledOnce(); expect(h.control.stop).toHaveBeenCalledOnce();
   });
   it("listens only to its own document's main frame", async () => {
@@ -214,7 +311,79 @@ describe("answering", () => {
   });
 });
 
+describe("the second click of a double click", () => {
+  const answered = async (view = card()) => {
+    const h = fixture(), revision = await h.showCard(view);
+    h.control.decide.mockImplementation(async () => { h.windows.card(null); }); // as ScreenControl does, at once
+    await h.send("card", { type: "screen/approve", revision });
+    return { ...h, revision, window: h.latest("card") };
+  };
+  it("lands on the answered card, which stays 300 ms and takes no other answer", async () => {
+    const h = await answered();
+    expect(h.window.state.visible).toBe(true);
+    await h.send("card", { type: "screen/approve", revision: h.revision }); await h.send("card", { type: "screen/reject", revision: h.revision });
+    expect(h.control.decide).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(299); expect(h.window.state.visible).toBe(true);
+    vi.advanceTimersByTime(1); expect(h.window.state.visible).toBe(false);
+  });
+  it("the answered card leaves before a press on something under it, and stays for one beside it", async () => {
+    const h = await answered(), at = h.window.state.bounds!;
+    h.windows.target(target); expect(h.window.state.visible).toBe(true);
+    h.windows.target({ x: at.x + 20, y: at.y + 20, width: 40, height: 20 });
+    expect(h.window.state.visible).toBe(false);
+  });
+  it("a new card waits until then, and is shown once painted", async () => {
+    const h = await answered();
+    h.windows.card(card({ id: "card-2" })); expect(h.window.state.visible).toBe(true);
+    vi.advanceTimersByTime(300); expect(h.window.state.visible).toBe(false);
+    await h.paint("card"); expect(h.window.state.visible).toBe(true);
+    vi.advanceTimersByTime(600);
+    await h.send("card", { type: "screen/reject", revision: h.last("card", "screen/card").revision });
+    expect(h.control.decide).toHaveBeenLastCalledWith("card-2", "reject", undefined);
+  });
+  it("the same card, back because the answer was refused, can be answered again", async () => {
+    const view = card(), h = await answered(view);
+    vi.advanceTimersByTime(300); h.windows.card(view); await h.paint("card"); vi.advanceTimersByTime(600);
+    await h.send("card", { type: "screen/approve", revision: h.last("card", "screen/card").revision });
+    expect(h.control.decide).toHaveBeenCalledTimes(2);
+  });
+  it("after Stop lands on the strip, which stays 300 ms; the task ends at once", async () => {
+    const h = fixture(); await h.showCard();
+    h.control.stop.mockImplementation(async () => { h.windows.status(IDLE); h.windows.card(null); });
+    await h.send("strip", { type: "screen/stop" });
+    expect(h.control.stop).toHaveBeenCalledOnce();
+    expect(h.latest("card").state.visible).toBe(false); expect(h.latest("strip").state.visible).toBe(true);
+    await h.send("strip", { type: "screen/stop" });
+    expect(h.control.stop).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(300);
+    expect(h.made.every(value => value.state.destroyed)).toBe(true);
+  });
+});
+
 describe("when a window fails", () => {
+  it("a closed window is never touched again, and the other one goes with the task", async () => {
+    for (const kind of ["strip", "card"] as const) {
+      const h = fixture(); await h.showCard();
+      h.control.stop.mockImplementation(async () => { h.windows.status(IDLE); h.windows.card(null); });
+      h.latest(kind).state.destroyed = true; h.latest(kind).state.visible = false;
+      expect(() => h.latest(kind).listeners.gone!()).not.toThrow();
+      expect(h.control.stop).toHaveBeenCalledOnce();
+      expect(h.made.every(value => value.state.destroyed)).toBe(true);
+    }
+  });
+  it("Electron's own calls do nothing on a destroyed window", () => {
+    const boom = () => { throw new Error("Object has been destroyed"); };
+    let isDestroyed = false;
+    const live = <T>(value: T) => () => isDestroyed ? boom() : value;
+    const window = { webContents: { id: 1, mainFrame: {}, isDestroyed: () => isDestroyed, send: live(undefined), getZoomFactor: live(1), focus: live(undefined), on: () => {} },
+      isDestroyed: () => isDestroyed, setAlwaysOnTop: live(undefined), setVisibleOnAllWorkspaces: live(undefined), setBounds: live(undefined), invalidateShadow: live(undefined),
+      setFocusable: live(undefined), focus: live(undefined), showInactive: live(undefined), hide: live(undefined), isVisible: live(true), destroy: live(undefined), on: () => {} };
+    const native = panelNative(window as unknown as BrowserWindow);
+    expect(native.isVisible()).toBe(true);
+    isDestroyed = true;
+    expect(() => { native.setBounds(MAIN); native.setFocusable(true); native.focus(); native.showInactive(); native.hide(); native.destroy(); native.contents.send("x", 1); }).not.toThrow();
+    expect(native.isVisible()).toBe(false); expect(native.contents.zoomFactor()).toBe(1);
+  });
   it("a window that dies ends the task: nobody could stop or answer it", async () => {
     const h = fixture(); await h.showCard();
     h.latest("strip").listeners.gone!();

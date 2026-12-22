@@ -4,7 +4,7 @@ import { APP_ORIGIN, CHANNEL, parseEnvelope, type BridgeContext } from "./contra
 import { assertSender } from "./security.js";
 import type { CardDecision, CardView, ScreenSurface, StripView } from "./screen/control.js";
 import { CLICK_GUARD_MS, type ScreenMessage, type Size } from "./screen/messages.js";
-import { CARD_MAX, STRIP_MAX_WIDTH, centre, placeCard, placeStrip,
+import { CARD_MAX, MARGIN, STRIP_MAX_WIDTH, centre, overlaps, placeCard, placeStrip,
   type Point, type Rect, type StripSide } from "./screen/surface.js";
 
 export type PanelKind = "strip" | "card";
@@ -16,6 +16,7 @@ export interface PanelNative {
   focus(): void;
   showInactive(): void;
   hide(): void;
+  isVisible(): boolean;
   destroy(): void;
   /** Its document crashed, or somebody closed it. */
   onGone(listener: () => void): void;
@@ -37,10 +38,14 @@ interface Panel {
   isReady: boolean;
   /** Rises with every content, so a late "painted" or a click on the one before is told apart. */
   revision: number;
+  /** The last one the document said it had painted. */
+  paintedRevision: number;
   size: Size | undefined; bounds: Rect | undefined;
   /** Since when it has been on screen, in the same place; undefined while hidden. */
   shownAt: number | undefined;
   paintTimer: NodeJS.Timeout | undefined;
+  /** Runs while a window that was just clicked stays up for the rest of a double click. */
+  lingerTimer: NodeJS.Timeout | undefined;
 }
 
 /** A panel: it floats over full-screen apps, and a click on it doesn't bring Crucible forward. */
@@ -58,15 +63,19 @@ export function panelNative(window: BrowserWindow): PanelNative {
   // Without the skip, macOS takes Crucible's Dock icon away for a moment.
   window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   const contents = window.webContents;
+  // Electron throws on every call to a window that is gone, and one can go at any time.
+  const ifAlive = (call: () => void) => { if (!window.isDestroyed() && !contents.isDestroyed()) call(); };
   return {
-    contents: { id: contents.id, get mainFrame() { return contents.mainFrame; }, zoomFactor: () => contents.getZoomFactor(),
-      send: (channel, value) => { if (!contents.isDestroyed()) contents.send(channel, value); }, loadURL: url => contents.loadURL(url) },
+    contents: { id: contents.id, get mainFrame() { return contents.mainFrame; },
+      zoomFactor: () => window.isDestroyed() || contents.isDestroyed() ? 1 : contents.getZoomFactor(),
+      send: (channel, value) => { ifAlive(() => { contents.send(channel, value); }); }, loadURL: url => contents.loadURL(url) },
     // The shadow follows the shape that was painted, which macOS doesn't notice by itself.
-    setBounds: rect => { window.setBounds(rect); window.invalidateShadow(); },
-    setFocusable: on => { window.setFocusable(on); },
-    focus: () => { window.focus(); contents.focus(); },
-    showInactive: () => { window.showInactive(); window.invalidateShadow(); },
-    hide: () => { window.hide(); },
+    setBounds: rect => { ifAlive(() => { window.setBounds(rect); window.invalidateShadow(); }); },
+    setFocusable: on => { ifAlive(() => { window.setFocusable(on); }); },
+    focus: () => { ifAlive(() => { window.focus(); contents.focus(); }); },
+    showInactive: () => { ifAlive(() => { window.showInactive(); window.invalidateShadow(); }); },
+    hide: () => { ifAlive(() => { window.hide(); }); },
+    isVisible: () => !window.isDestroyed() && window.isVisible(),
     destroy: () => { if (!window.isDestroyed()) window.destroy(); },
     // Ending the task destroys the window, which must not happen inside its own crash event.
     onGone: listener => { contents.on("render-process-gone", () => { setImmediate(listener); }); window.on("closed", listener); },
@@ -77,8 +86,14 @@ export function panelNative(window: BrowserWindow): PanelNative {
 const ONLY = "This document only controls the screen task.";
 const PAINT_LIMIT_MS = 5_000;
 const RETURN_AFTER_MS = 250;
+/** An answered card or a stopped strip stays this long, or the second click of a double click
+ *  would land in the app underneath. */
+const LINGER_MS = 300;
+/** After a pause the strip stays where it is: the user is on the way to Stop. */
+const HOLD_MS = 600;
 /** Until the strip has said how big it is. */
 const STRIP_SIZE: Size = { width: 420, height: 40 };
+const isSameRect = (a: Rect, b: Rect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 const IDLE: StripView = { state: "idle", title: "", detail: "", reason: null };
 const COMMANDS: Record<PanelKind, ReadonlySet<string>> = {
   strip: new Set(["screen/ready", "screen/painted", "screen/stop", "screen/continue"]),
@@ -99,6 +114,13 @@ export class ScreenWindows implements ScreenSurface {
   private acting: Rect | null = null;
   private side: StripSide = "top";
   private area: Rect | undefined;
+  /** The strip's own display and right edge. Stop sits at that edge and must not move while the
+   *  user aims at it, whatever the strip says meanwhile. */
+  private stripArea: Rect | undefined;
+  private stripRight: number | null = null;
+  private pausedAt: number | undefined;
+  /** The card on screen whose answer was passed on. */
+  private answered: CardView | null = null;
 
   constructor(private readonly ports: Ports) {}
 
@@ -107,13 +129,12 @@ export class ScreenWindows implements ScreenSurface {
   status(view: StripView): void {
     const isSame = view.state === this.strip.state && view.title === this.strip.title
       && view.detail === this.strip.detail && view.reason === this.strip.reason;
-    this.strip = view;
-    if (view.state === "idle") {
-      const panel = this.panels.get("strip");
-      if (panel) this.hide(panel);
-      this.closeIfDone();
-      return;
+    if (view.state === "paused" && this.strip.state !== "paused") {
+      this.pausedAt = Date.now();
+      setTimeout(() => { if (this.panels.has("strip")) this.arrange(); }, HOLD_MS).unref();
     }
+    this.strip = view;
+    if (view.state === "idle") { this.settleStrip(); return; }
     // The card's window is made along with the strip, so that a card doesn't wait for it to load.
     this.open("card");
     if (this.panels.has("strip") && isSame) return;
@@ -123,6 +144,21 @@ export class ScreenWindows implements ScreenSurface {
   card(view: CardView | null): void {
     if (view === this.cardView) return;
     this.cardView = view;
+    if (view === null) this.answered = null;
+    if (!this.panels.get("card")?.lingerTimer) this.settleCard();
+  }
+
+  /** The strip's window as the strip now is, once the last click on it is over. */
+  private settleStrip(): void {
+    const panel = this.panels.get("strip");
+    if (this.strip.state !== "idle" || panel?.lingerTimer) return;
+    if (panel) this.hide(panel);
+    this.closeIfDone();
+  }
+
+  private settleCard(): void {
+    const view = this.cardView;
+    if (view && view === this.answered) return;
     if (!view) {
       const panel = this.panels.get("card");
       if (panel) { this.hide(panel); this.present(panel); }
@@ -138,11 +174,13 @@ export class ScreenWindows implements ScreenSurface {
 
   target(rect: Rect): void {
     this.acting = rect;
+    const card = this.panels.get("card");
+    if (card?.lingerTimer && card.bounds && overlaps(card.bounds, rect)) this.endLinger(card);
     this.arrange();
   }
 
   displaysChanged(): void {
-    this.area = undefined;
+    this.area = this.stripArea = undefined;
     this.arrange();
   }
 
@@ -169,10 +207,16 @@ export class ScreenWindows implements ScreenSurface {
       case "screen/painted":
         if (payload.revision === panel.revision) this.painted(panel, { width: payload.width as number, height: payload.height as number });
         return;
-      case "screen/stop": await this.ports.control()?.stop(); return;
-      case "screen/continue": await this.ports.control()?.resume(); return;
+      case "screen/stop":
+        if (this.strip.state === "idle") return; // the second click of a double click
+        this.linger(panel);
+        await this.ports.control()?.stop();
+        return;
+      case "screen/continue":
+        if (this.strip.reason === "user_input" && this.canClick(panel, payload.revision)) await this.ports.control()?.resume();
+        return;
       case "screen/editing":
-        if (payload.revision === panel.revision && panel.shownAt !== undefined) this.edit(panel, payload.open === true);
+        if (payload.revision === panel.revision && panel.shownAt !== undefined && !panel.lingerTimer) this.edit(panel, payload.open === true);
         return;
       case "screen/approve": return this.decide(panel, payload.revision, "approve");
       case "screen/reject": return this.decide(panel, payload.revision, "reject");
@@ -180,25 +224,44 @@ export class ScreenWindows implements ScreenSurface {
     }
   }
 
-  /** Only for the card the user could see when they clicked, and not in its first moment. */
+  /** Only for the content the user could see when they clicked, and not in its first moment. */
+  private canClick(panel: Panel, revision: unknown): boolean {
+    return revision === panel.revision && revision === panel.paintedRevision && panel.shownAt !== undefined && Date.now() - panel.shownAt >= CLICK_GUARD_MS;
+  }
+
   private async decide(panel: Panel, revision: unknown, decision: CardDecision, text?: string): Promise<void> {
     const card = this.cardView;
-    if (!card || revision !== panel.revision || panel.shownAt === undefined || Date.now() - panel.shownAt < CLICK_GUARD_MS) return;
+    if (!card || card === this.answered || panel.lingerTimer || !this.canClick(panel, revision)) return;
+    this.answered = card;
+    this.linger(panel);
     await this.ports.control()?.decide(card.id, decision, text);
+  }
+
+  private linger(panel: Panel): void {
+    clearTimeout(panel.lingerTimer);
+    panel.lingerTimer = setTimeout(() => { this.endLinger(panel); }, LINGER_MS);
+  }
+
+  private endLinger(panel: Panel): void {
+    clearTimeout(panel.lingerTimer);
+    panel.lingerTimer = undefined;
+    if (!this.isOpen(panel)) return;
+    if (panel.kind === "strip") this.settleStrip(); else this.settleCard();
   }
 
   private open(kind: PanelKind): Panel {
     const existing = this.panels.get(kind);
     if (existing) return existing;
     const native = this.ports.create(kind);
-    const panel: Panel = { kind, native, sequence: 0, isReady: false, revision: 0, size: undefined, bounds: undefined, shownAt: undefined, paintTimer: undefined,
+    const panel: Panel = { kind, native, sequence: 0, isReady: false, revision: 0, paintedRevision: 0, size: undefined, bounds: undefined, shownAt: undefined, paintTimer: undefined, lingerTimer: undefined,
       context: { v: 1, clientId: randomUUID(), viewId: randomUUID(), projectId: null, threadId: null, processId: null } };
     this.panels.set(kind, panel);
     native.onGone(() => { this.failed(panel); });
     // Hiding the whole app (Cmd-H) takes these along, but the task goes on and must stay stoppable.
     native.onHidden(() => {
       if (panel.shownAt === undefined) return;
-      setTimeout(() => { if (this.isOpen(panel) && panel.shownAt !== undefined) native.showInactive(); }, RETURN_AFTER_MS).unref();
+      // Also reported, late, for a window this hid itself and has shown again.
+      setTimeout(() => { if (this.isOpen(panel) && panel.shownAt !== undefined && !native.isVisible()) this.show(panel); }, RETURN_AFTER_MS).unref();
     });
     native.contents.loadURL(`${APP_ORIGIN}/screen.html`).catch(() => { this.failed(panel); });
     return panel;
@@ -207,15 +270,24 @@ export class ScreenWindows implements ScreenSurface {
   private closeIfDone(): void {
     if (this.strip.state !== "idle" || this.cardView) return;
     const panels = [...this.panels.values()];
-    this.panels.clear();
-    this.acting = null; this.area = undefined; this.side = "top";
-    for (const panel of panels) { clearTimeout(panel.paintTimer); panel.native.destroy(); }
+    if (panels.some(panel => panel.lingerTimer)) return;
+    this.acting = null; this.area = this.stripArea = this.pausedAt = undefined; this.stripRight = null; this.side = "top";
+    for (const panel of panels) this.discard(panel);
+  }
+
+  /** Out of the map first: destroying it reports it as gone. */
+  private discard(panel: Panel): void {
+    this.panels.delete(panel.kind);
+    clearTimeout(panel.paintTimer);
+    clearTimeout(panel.lingerTimer);
+    panel.native.destroy();
   }
 
   private isOpen(panel: Panel): boolean { return this.panels.get(panel.kind) === panel; }
 
   private failed(panel: Panel): void {
     if (!this.isOpen(panel)) return;
+    this.discard(panel);
     this.ports.log(`[god mode] the ${panel.kind} window could not be shown\n`);
     void this.ports.control()?.stop();
   }
@@ -235,17 +307,20 @@ export class ScreenWindows implements ScreenSurface {
 
   private room(kind: PanelKind): Size {
     const area = this.display(), strip = this.panels.get("strip")?.size ?? STRIP_SIZE;
-    return kind === "strip" ? { width: Math.min(STRIP_MAX_WIDTH, area.width * 0.94), height: area.height }
+    const own = this.stripArea ?? area, toTheLeft = this.stripRight === null ? own.width : this.stripRight - own.x - MARGIN;
+    return kind === "strip" ? { width: Math.min(STRIP_MAX_WIDTH, own.width * 0.94, toTheLeft), height: own.height }
       : { width: Math.min(CARD_MAX.width, area.width - 24), height: Math.min(CARD_MAX.height, area.height - strip.height - 48) };
   }
 
   private painted(panel: Panel, size: Size): void {
     clearTimeout(panel.paintTimer);
     if (panel.kind === "strip" ? this.strip.state === "idle" : !this.cardView) return;
+    panel.paintedRevision = panel.revision;
     const zoom = panel.native.contents.zoomFactor();
     panel.size = { width: Math.ceil(size.width * zoom), height: Math.ceil(size.height * zoom) };
     this.arrange();
     if (panel.shownAt === undefined) this.show(panel);
+    else if (panel.kind === "strip") this.startGuard(panel); // it changed in place, and Continue may be new
   }
 
   private show(panel: Panel): void {
@@ -288,16 +363,30 @@ export class ScreenWindows implements ScreenSurface {
   }
 
   private arrange(): void {
-    const area = this.display(), strip = this.panels.get("strip"), card = this.panels.get("card");
-    const placed = placeStrip(strip?.size ?? STRIP_SIZE, area, this.anchor, this.side);
-    this.side = placed.side;
-    if (strip?.size) this.move(strip, placed.rect);
-    if (card?.size && this.cardView) this.move(card, placeCard(this.anchor, card.size, [placed.rect], area, placed.rect).rect);
+    const area = this.display(), card = this.panels.get("card"), strip = this.arrangeStrip(area);
+    if (card?.size && this.cardView && !card.lingerTimer) this.move(card, placeCard(this.anchor, card.size, [strip], area, strip).rect);
+  }
+
+  /** Where the strip is on `area`, or would be if it is held on another display. */
+  private arrangeStrip(area: Rect): Rect {
+    const strip = this.panels.get("strip"), size = strip?.size ?? STRIP_SIZE;
+    const isHeld = this.stripArea !== undefined && this.isStripHeld;
+    if (!isHeld && !(this.stripArea && isSameRect(this.stripArea, area))) { this.stripArea = area; this.stripRight = null; }
+    const placed = placeStrip(size, this.stripArea ?? area, isHeld ? null : this.anchor, this.side, this.stripRight);
+    if (strip?.size) {
+      this.side = placed.side;
+      this.stripRight = placed.rect.x + placed.rect.width;
+      this.move(strip, placed.rect);
+    }
+    return this.stripArea && isSameRect(this.stripArea, area) ? placed.rect : placeStrip(size, area, null, "top", null).rect;
+  }
+
+  private get isStripHeld(): boolean {
+    return this.strip.state === "paused" || (this.pausedAt !== undefined && Date.now() - this.pausedAt < HOLD_MS);
   }
 
   private move(panel: Panel, rect: Rect): void {
-    const was = panel.bounds;
-    if (was && was.x === rect.x && was.y === rect.y && was.width === rect.width && was.height === rect.height) return;
+    if (panel.bounds && isSameRect(panel.bounds, rect)) return;
     panel.bounds = rect;
     panel.native.setBounds(rect);
     if (panel.shownAt !== undefined) this.startGuard(panel); // another button may be under the pointer now

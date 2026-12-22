@@ -25,7 +25,7 @@ export function ScreenApp({ send }: { send: Send }) {
   const revision = message?.revision;
   const painted = useCallback((width: number, height: number) => { send({ type: "screen/painted", revision, width, height }); }, [send, revision]);
 
-  if (message?.type === "screen/strip") return <ScreenStrip strip={message.strip} max={message.max} painted={painted} send={send} />;
+  if (message?.type === "screen/strip") return <ScreenStrip strip={message.strip} revision={message.revision} max={message.max} visibleSince={visibleSince} painted={painted} send={send} />;
   if (message?.type === "screen/card" && message.card)
     return <ScreenCard key={message.revision} card={message.card} revision={message.revision} max={message.max} visibleSince={visibleSince} painted={painted} send={send} />;
   return null;
