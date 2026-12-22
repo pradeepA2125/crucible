@@ -19,9 +19,15 @@ export function GodModeSection() {
       setSettings(next as GodModeSettings);
       setCopying(false);
     };
+    const read = () => post({ type: "desktop/godModeSettingsRead" });
     window.addEventListener("message", receive);
-    post({ type: "desktop/godModeSettingsRead" });
-    return () => window.removeEventListener("message", receive);
+    // Accessibility is granted in System Settings, so coming back to the window reads it again.
+    window.addEventListener("focus", read);
+    read();
+    return () => {
+      window.removeEventListener("message", receive);
+      window.removeEventListener("focus", read);
+    };
   }, []);
   const setup = () => post({ type: "desktop/godModeOpenSetup" });
   const source = settings?.copyFrom;
@@ -53,5 +59,14 @@ export function GodModeSection() {
         {settings?.error && <p role="alert" style={{ color: "var(--danger)" }}>{settings.error}</p>}
       </div>
     </CardShell>
+    {settings?.screenAccess === "granted" && <div className="mt-3"><CardShell icon="shield" title="Screen control: on" /></div>}
+    {settings?.screenAccess === "missing" && <div className="mt-3">
+      <CardShell icon="shield" iconColor="var(--warning)" title="Screen control needs Accessibility">
+        <div className="grid gap-3 p-3 text-meta text-text-2">
+          <p>If Crucible is already listed and switched on, select it, remove it with −, add it again, then reopen Crucible.</p>
+          <div className="flex flex-wrap gap-2"><BtnPrimary onClick={() => post({ type: "desktop/godModeOpenScreenAccess" })}>Open Accessibility settings</BtnPrimary></div>
+        </div>
+      </CardShell>
+    </div>}
   </div>;
 }

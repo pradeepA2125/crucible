@@ -8,7 +8,7 @@ let post: ReturnType<typeof vi.fn>;
 beforeEach(async () => { post = (await import("../../vscodeApi")).vscode.postMessage as ReturnType<typeof vi.fn>; post.mockClear(); });
 const PROJECT = "a".repeat(64);
 const settings = (patch: Record<string, unknown> = {}) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: {
-  type: "desktop/godModeSettings", enabled: true, runtime: true, provider: null, copyFrom: null, error: "", ...patch } })); });
+  type: "desktop/godModeSettings", enabled: true, runtime: true, provider: null, copyFrom: null, error: "", screenAccess: "unavailable", ...patch } })); });
 
 describe("Settings › God mode", () => {
   it("is a desktop section only, and only when god mode is on", () => {
@@ -60,5 +60,31 @@ describe("Settings › God mode", () => {
   it("says what went wrong", () => {
     render(<GodModeSection />); settings({ error: "crucible's provider could not be read." });
     expect(screen.getByRole("alert")).toHaveTextContent("crucible's provider could not be read.");
+  });
+
+  it("shows the Accessibility row and its fix", () => {
+    render(<GodModeSection />);
+    expect(screen.queryByText(/Screen control/)).toBeNull();
+    settings({ screenAccess: "missing" });
+    expect(screen.getByText("Screen control needs Accessibility")).toBeInTheDocument();
+    expect(screen.getByText("If Crucible is already listed and switched on, select it, remove it with −, add it again, then reopen Crucible.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open Accessibility settings" }));
+    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeOpenScreenAccess" });
+    settings({ screenAccess: "granted" });
+    expect(screen.getByText("Screen control: on")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open Accessibility settings" })).toBeNull();
+    settings({ screenAccess: "unavailable" });
+    expect(screen.queryByText(/Screen control/)).toBeNull();
+  });
+
+  it("reads again when the window regains focus, until it is closed", () => {
+    const view = render(<GodModeSection />);
+    const reads = () => post.mock.calls.filter(call => call[0].type === "desktop/godModeSettingsRead").length;
+    expect(reads()).toBe(1);
+    fireEvent.focus(window);
+    expect(reads()).toBe(2);
+    view.unmount();
+    fireEvent.focus(window);
+    expect(reads()).toBe(2);
   });
 });

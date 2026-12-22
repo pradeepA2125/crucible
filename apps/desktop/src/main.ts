@@ -13,7 +13,7 @@ import { ProjectRegistry, projectId, type ProjectEntry } from "./project-registr
 import { ProjectPool } from "./project-pool.js";
 import { DraftVault } from "./draft-vault.js";
 import { importLegacyCredentials } from "./project-credentials.js";
-import { app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeTheme, protocol, safeStorage, session, shell, powerMonitor, clipboard, utilityProcess, Notification, powerSaveBlocker, screen } from "electron";
+import { app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeTheme, protocol, safeStorage, session, shell, powerMonitor, clipboard, utilityProcess, Notification, powerSaveBlocker, screen, systemPreferences } from "electron";
 import { appendFileSync, mkdirSync, existsSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { join, dirname, basename, isAbsolute, relative } from "node:path";
@@ -151,6 +151,7 @@ const post = (payload: Record<string, unknown>) => {
   if (context.threadId !== previousThread) endViewVoice("The conversation changed.");
   if (window && !window.isDestroyed()) window.webContents.send(CHANNEL.event, { context:{...context}, payload: payload.type === "desktop/project" ? { ...payload, projectId: context.projectId } : payload });
 };
+const ACCESSIBILITY_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 const openExternal = async (raw: string) => { const url = externalURL(raw); if (!url) throw new Error("Only secure web links can be opened."); await shell.openExternal(url); };
 app.on("web-contents-created", (_event, contents) => guardContents(contents, openExternal));
 const theme = () => normalizeThemeSettings({ appearance: meta.get("crucible.appearance"), accent: meta.get("crucible.accent") });
@@ -517,8 +518,14 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
       godFrame={document:new URL(event.senderFrame!.url).pathname,frame:{main:{x:scale(main.x),y:scale(main.y),width:scale(main.width),height:scale(main.height)},composerTop:payload.composerTop===null?null:scale(payload.composerTop as number),floating:payload.floating===true}};
       placeGodMode();return{};
     }
-    if(payload.type==="desktop/godModeSettingsRead"||payload.type==="desktop/godModeCopySetup"||payload.type==="desktop/godModeOpenSetup"){
+    if(payload.type==="desktop/godModeSettingsRead"||payload.type==="desktop/godModeCopySetup"||payload.type==="desktop/godModeOpenSetup"||payload.type==="desktop/godModeOpenScreenAccess"){
       if(new URL(event.senderFrame!.url).pathname!=="/settings.html")throw new Error("Change God mode in Settings.");
+      if(payload.type==="desktop/godModeOpenScreenAccess"){
+        if(process.platform!=="darwin")return{};
+        // macOS lists an app under Accessibility only after the app has asked, and nothing else asks.
+        systemPreferences.isTrustedAccessibilityClient(true);
+        await shell.openExternal(ACCESSIBILITY_SETTINGS);return{};
+      }
       const driver=driverId?pool.get(driverId):undefined;
       if(payload.type==="desktop/godModeOpenSetup"){if(!driver)throw new Error("God mode is not available in this app.");await openDriverSetup();return{};}
       // The provider is copied only here, on the user's click, and only from the project on screen.
@@ -532,13 +539,14 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
           await driver.adoptProvider(setup);refreshGodAvailability();
         }catch(failure){error=failure instanceof Error?failure.message:"The setup could not be copied.";}
       }
+      const screenAccess=await driver?.screenAccess()??"unavailable";
       if(!requestCurrent())return{};
       // A setup that cannot be read is shown as missing, and the section says why.
       const unread=(failure:unknown)=>{error||=failure instanceof Error?failure.message:"A provider setup could not be read.";return undefined;};
       const provider=await driver?.providerSetup().catch(unread),offered=provider?undefined:await source?.host.providerSetup().catch(unread);
       post({type:"desktop/godModeSettings",enabled:!!godMode&&!!driver,runtime:driver?.runtimeReady()??false,
         provider:provider?{backend:provider.backend,model:provider.model}:null,
-        copyFrom:offered&&source?{projectId:source.id,name:registry.get(source.id).name,backend:offered.backend,model:offered.model}:null,error});
+        copyFrom:offered&&source?{projectId:source.id,name:registry.get(source.id).name,backend:offered.backend,model:offered.model}:null,error,screenAccess});
       return{};
     }
     if(payload.type==="desktop/godModeEnter"){

@@ -37,6 +37,7 @@ import type { Answer, BackendReply, DriverProject, ProjectFacts, RequestOptions 
 import { DriverPoller, SCREEN_PATHS, type PollerPorts } from "./driver/poller.js";
 import type { ScreenHelper } from "./screen/helper.js";
 import { screenOps } from "./screen/ops.js";
+import { readScreenAccess } from "./screen/access.js";
 import { driverHandlerFor } from "./driver/wiring.js";
 export interface HostPorts {
   draftPersistence(): boolean;
@@ -140,8 +141,8 @@ export function createProjectHost(ports: HostPorts) {
   const poller = driver ? new DriverPoller(pollerPorts(driver.handle)) : undefined;
   // Screen operations have their own lane, so a slow one never holds up the driver's requests.
   let screenHelper: ScreenHelper | null = null;
-  const screenPoller = driver ? new DriverPoller(
-    pollerPorts(screenOps(() => screenHelper ??= ports.screenHelper?.() ?? null)), undefined, SCREEN_PATHS) : undefined;
+  const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.() ?? null;
+  const screenPoller = driver ? new DriverPoller(pollerPorts(screenOps(openScreen)), undefined, SCREEN_PATHS) : undefined;
   const startPolling = () => { poller?.start(); screenPoller?.start(); };
   const stopPolling = async () => { await Promise.all([poller?.stop(), screenPoller?.stop()]); };
   const driverPort = (): Omit<DriverProject,"id"|"name"|"open"> => ({
@@ -478,6 +479,7 @@ export function createProjectHost(ports: HostPorts) {
   return { projectId, runtime, activity, canDetach, fileRestore, restoreBusy:()=>restoring,
     providerSetup, adoptProvider, runtimeReady: () => runtime.isInstalled() && !runtimeUpdate(),
     driverPort, godModePolling: () => poller?.running ?? false,
+    screenAccess: () => readScreenAccess(openScreen()),
     voiceThread, driverThreadId, driverVoiceThread,
     terminalLease: async () => {
       if(restoring)throw new Error("Wait for file recovery to finish before launching Your shell.");

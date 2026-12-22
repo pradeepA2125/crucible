@@ -142,7 +142,7 @@ it("god mode's screen requests are polled beside the driver's, and both stop bef
   if(path==="/v1/chat/lifecycle")return new Response(JSON.stringify({version:1,supported:true,request_id:new URL(url).searchParams.get("request_id"),requested_workspace:root,workspace_path:root,process_id:"p",threads:[]}));
   if(path==="/v1/driver/screen/requests/a1/result"){results.push(JSON.parse(String(init?.body)));return new Response("{}");}
   return new Response("{}",{status:503});}));
- const helper={request:vi.fn(async()=>({type:"apps",apps:[]})),close:vi.fn(async()=>{events.push("helper closed");})};
+ const helper={request:vi.fn(async(type:string)=>type==="permissions"?{type,accessibility:false}:{type:"apps",apps:[]}),close:vi.fn(async()=>{events.push("helper closed");})};
  const screenHelper=vi.fn(()=>helper);
  const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenHelper});
  vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);
@@ -153,6 +153,8 @@ it("god mode's screen requests are polled beside the driver's, and both stop bef
   await vi.waitFor(()=>expect(results).toEqual([{ok:true,result:{type:"apps",apps:[]}}]));
   await vi.waitFor(()=>expect(count("screen take")).toBe(2));
   expect(count("driver take")).toBe(1);
+  // Settings reads the permission through the same helper.
+  expect(await h.screenAccess()).toBe("missing");
   // A pause stops both polls, and one that does not happen resumes both.
   const pause=vi.spyOn(h.runtime,"pause").mockImplementation(async()=>{events.push("pausing");return false;});
   expect(await h.pause()).toBe(false);
@@ -163,6 +165,13 @@ it("god mode's screen requests are polled beside the driver's, and both stop bef
  }finally{await h.dispose();forgetOwner(port,owner);}
  expect(count("screen stopped")).toBe(2);expect(count("driver stopped")).toBe(2);
  expect(events.at(-1)).toBe("helper closed");expect(screenHelper).toHaveBeenCalledOnce();
+ expect(await h.screenAccess()).toBe("unavailable");expect(screenHelper).toHaveBeenCalledOnce();
+});
+
+it("a disposed host starts no screen helper",async()=>{
+ const screenHelper=vi.fn();const h=fixture({screenHelper});
+ await h.dispose();
+ expect(await h.screenAccess()).toBe("unavailable");expect(screenHelper).not.toHaveBeenCalled();
 });
 
 it("trust the user gave in this app run is applied again to a restarted backend, and only then",async()=>{
