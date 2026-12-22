@@ -10,6 +10,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, replace
+from itertools import zip_longest
 from typing import Literal
 
 from agentd.screen.prompts import Element, Observation, one_line
@@ -42,6 +43,7 @@ _STATUS_WORDS = frozenset((
 _STATUS_FILLERS = frozenset((
     "changes all not is last just now at a an few seconds second sec s ago min mins minute "
     "minutes m hour hours h am pm left remaining").split())
+_EDGE = 1.0  # points neighbours may overlap
 _SAME_GAP = 2.0  # points two gaps may differ and still look equal
 
 # Where the texts of an entry stand that aren't on the line of its button.
@@ -53,8 +55,19 @@ class _Text:
     element: Element
     text: str
     is_status: bool
-    # It may as well belong to the entry above or below: it counts, but isn't shown.
+    is_after: bool = False  # below the line of the button
+    # It may as well belong to the entry above or below: it counts, but is shown only when it
+    # is after the button, and then as "below it".
     is_doubtful: bool = False
+    is_tool: bool = False  # a button beside Send: it counts, but isn't shown
+
+    @property
+    def is_shown(self) -> bool:
+        return not self.is_tool and (self.is_after or not self.is_doubtful)
+
+    @property
+    def shown(self) -> str:
+        return f"{self.text} (below it)" if self.is_doubtful else self.text
 
 
 @dataclass(frozen=True)
@@ -78,18 +91,25 @@ class Belonging:
         rest = iter(later._compared)
         return all(text in rest for text in self._compared)
 
-    def says_no_more_than(self, other: Belonging) -> bool:
-        return set(self._shown_texts) <= set(other._shown_texts)
-
     @property
-    def _shown_texts(self) -> list[str]:
-        return [each.text for each in self._shown]
+    def has_hidden_doubt(self) -> bool:
+        return any(each.is_doubtful and not each.is_after for each in self.texts)
+
+    def says_no_more_than(self, other: Belonging) -> bool:
+        own, others = ({each.text for each in belonging._shown if not each.is_doubtful}
+                       for belonging in (self, other))
+        return own <= others
 
     @property
     def _shown(self) -> list[_Text]:
-        """The names of buttons come last: beside a message most are tools."""
-        shown = [each for each in self.texts if not each.is_doubtful]
-        return sorted(shown, key=lambda each: each.element.role in PRESSABLE_ROLES - {"AXLink"})
+        """From both sides in turn, so that a long text on one side can't push out an amount on
+        the other. The names of buttons come last: beside a message most are tools."""
+        shown = [each for each in self.texts if each.is_shown]
+        starts_after = bool(shown) and shown[0].is_after
+        sides = ([each for each in shown if each.is_after is is_after]
+                 for is_after in (starts_after, not starts_after))
+        nearest = [each for pair in zip_longest(*sides) for each in pair if each is not None]
+        return sorted(nearest, key=lambda each: each.element.role in PRESSABLE_ROLES - {"AXLink"})
 
     @property
     def was_cut(self) -> bool:
@@ -98,7 +118,7 @@ class Belonging:
     def shown_without(self, known: Collection[str]) -> str:
         """`known` are the elements whose text is on the card already."""
         return ", ".join(dict.fromkeys(
-            each.text for each in self._shown if each.element.id not in known))
+            each.shown for each in self._shown if each.element.id not in known))
 
 
 def _with_groups(look: Observation) -> Observation:
@@ -143,7 +163,7 @@ def _gap(one: Rect, following: Rect) -> float:
     """From one thing to the next in reading order. Going back up starts a new column."""
     if _is_on_line(one, following):
         return max(following.x - one.x - one.width, one.x - following.x - following.width, 0)
-    if following.y + following.height <= one.y + 1:
+    if following.y + following.height <= one.y + _EDGE:
         return float("inf")
     return max(following.y - one.y - one.height, 0)
 
@@ -199,7 +219,9 @@ class _Run:
     comes before entry n, and the last one after them all. An entry is a button, or the group or
     row it is in."""
 
-    def __init__(self, entries: list[Element], between: list[_Parts]) -> None:
+    def __init__(self, entries: list[Element], between: list[_Parts], *,
+                 has_equals: bool) -> None:
+        self._has_equals = has_equals
         self._places = [place_of(entry) for entry in entries]
         self._between = between
         self._before_line: list[_Parts] = []  # on the line of the entry, nearest first
@@ -222,26 +244,66 @@ class _Run:
         return _is_on_line(place, self._places[at]) and not (
             0 <= neighbour < len(self._places) and _is_on_line(place, self._places[neighbour]))
 
-    def of(self, at: int) -> list[_Text]:
-        """What the entry says itself comes from the caller; these are the texts around it."""
+    def of(self, at: int, *, needs_after: bool) -> list[_Text]:
+        """What the entry says itself comes from the caller; these are the texts around it. A
+        text after the last entry counts only for one that says nothing itself."""
         line = self._on_line(at)
         if (not line and at > 0 and not _said_by(self._between[at])
                 and _is_on_line(self._places[at], self._places[at - 1])):
-            return self.of(at - 1)  # two buttons side by side, after one text
+            # Two buttons side by side, after one text.
+            return self.of(at - 1, needs_after=needs_after)
+        end = self._end_of_line(at)
+        is_last = end + 1 == len(self._places)
+        after = self._after(end, is_own=self._side == "below" or not self._has_equals)
         if self._side is None:
-            doubtful = _said_by(part for parts in self._rest[:at + 2] for part in parts)
-            return line + [replace(text, is_doubtful=True) for text in doubtful]
-        above = self._above(at if self._side == "above" else 0)
-        if self._side == "above":
-            return line + above
-        after = self._rest[at + 1]
-        if at + 1 == len(self._places):
-            after = _until_command(_without_direct_commands(after))
-        return line + _said_by(_before_heading(after)) + above
+            doubtful = _said_by(part for parts in self._near(end) for part in parts)
+            known = {text.element.id for text in after}
+            return line + after + [replace(text, is_doubtful=True) for text in doubtful
+                                   if text.element.id not in known]
+        if self._side == "below":
+            return line + after + self._above(0)
+        # Above the next entry is what belongs to that one.
+        return line + self._above(at) + (after if is_last and needs_after else [])
 
-    def closest_after(self, at: int) -> list[_Text]:
-        """For an entry with nothing else to go by."""
-        return next((list(part.texts) for part in self._rest[at + 1] if part.texts), [])
+    def _end_of_line(self, at: int) -> int:
+        """The last of the buttons side by side from this one on: what is below them is below
+        each of them."""
+        end = at
+        while (end + 1 < len(self._places) and not _said_by(self._between[end + 1])
+               and _is_on_line(self._places[end], self._places[end + 1])):
+            end += 1
+        return end
+
+    def _near(self, at: int) -> list[_Parts]:
+        """What stands before and right after an entry, without what is over the heading of the
+        first entry or under a heading after the last one."""
+        near = self._rest[:at + 2]
+        near[0] = _through_heading(near[0][::-1])[::-1]
+        if at + 1 == len(self._places):
+            near[-1] = _before_heading(near[-1])
+        return near
+
+    def _after(self, at: int, *, is_own: bool) -> list[_Text]:
+        """The texts below the line of the button, up to a heading, a command, or where the next
+        entry may begin."""
+        parts = self._rest[at + 1]
+        if at + 1 == len(self._places):
+            parts = _until_command(_without_direct_commands(parts))
+        elif self._side is None:
+            parts = parts[:self._first_break(at + 1)]
+        own = _before_heading(parts)
+        line = self._line(at)
+        places = [place_of(part.element) for part in own]
+        higher = next((n for n, place in enumerate(places) if line and place
+                       and place.y + place.height <= line.y + _EDGE), len(own))
+        return [replace(text, is_after=True, is_doubtful=not is_own)
+                for text in _said_by(own[:higher])]
+
+    def _first_break(self, at: int) -> int:
+        """How many of the parts before an entry can still be of the one above it."""
+        gaps = self._gaps(at)
+        return next((n for n, gap in enumerate(gaps)
+                     if n > 0 and gap >= max(gaps) - _SAME_GAP), 1)
 
     def _on_line(self, at: int) -> list[_Text]:
         """A text beyond another command on the line may be that one's, so it isn't shown."""
@@ -251,7 +313,7 @@ class _Run:
             return self._up_to_command(_without_direct_commands(after))
         own_after = self._up_to_command(after)
         # Between two buttons, with a text before the first: it may be the second one's.
-        if any(part.is_command for part in after):
+        if self._has_equals and any(part.is_command for part in after):
             own_after = [replace(text, is_doubtful=True) for text in own_after]
         return self._up_to_command(before) + own_after
 
@@ -400,15 +462,20 @@ class _Search:
             label = [] if holder.role in _PAGE_ROLES else self._texts([holder])
             inside = elements_inside(self._look, holder)
             if is_last or self._is_shared(holder):
-                texts += self._around_entry(control, holder, inside, is_last and not texts)
+                texts += self._around_entry(control, holder, inside, needs_after=not texts)
                 texts += label
             else:
                 texts += label + self._texts(part for part in inside if part.id not in taken)
             if is_last:
                 break
             taken |= {holder.id, *(part.id for part in inside)}
+        texts = [replace(text, is_tool=self._is_tool(text.element, control)) for text in texts]
         return Belonging(tuple({each.element.id: each for each in texts}.values()),
                          can_grow=self._is_message)
+
+    def _is_tool(self, element: Element, control: Element) -> bool:
+        return (self._is_message and element.role == "AXButton"
+                and _is_on_line(place_of(element), place_of(control)))
 
     def _ends_at(self, holder: Element) -> bool:
         return (self._is_page(holder) or holder.id in self._holds_written
@@ -425,7 +492,7 @@ class _Search:
         return holder.role in LIST_ROLES or self._holds_control[holder.id] > 1
 
     def _around_entry(self, control: Element, holder: Element, inside: list[Element],
-                      needs_text: bool) -> list[_Text]:
+                      *, needs_after: bool) -> list[_Text]:
         entry_of = self._entries(holder, inside)
         own = entry_of.get(control.id)
         if own is None:  # not known what stands beside it
@@ -440,9 +507,9 @@ class _Search:
             elif (part.id not in entry_of and not self._is_page(part)
                   and self._in_pages.get(part.id) == page):
                 between[-1] += self._part(part)
-        run = _Run(entries, between)
+        run = _Run(entries, between, has_equals=max(len(self._controls), len(entries)) > 1)
         at = next(at for at, entry in enumerate(entries) if entry.id == own)
-        return run.of(at) or (run.closest_after(at) if needs_text else [])
+        return run.of(at, needs_after=needs_after)
 
     def _entries(self, holder: Element, inside: list[Element]) -> dict[str, str]:
         """For all that lies in an entry of this holder: the id of the entry."""
@@ -493,8 +560,8 @@ def belongings_of(
 
 
 def _is_unclear(own: Belonging, others: list[Belonging]) -> bool:
-    has_doubt = any(text.is_doubtful for text in own.texts)
-    return bool(others) and (has_doubt or any(own.says_no_more_than(other) for other in others))
+    return bool(others) and (
+        own.has_hidden_doubt or any(own.says_no_more_than(other) for other in others))
 
 
 def text_around_all(look: Observation, controls: list[Element]) -> str:

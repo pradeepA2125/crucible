@@ -601,8 +601,7 @@ def test_what_is_shown_already_or_belongs_to_the_window_is_not_next_to_it() -> N
     look = _look(WINDOW, _element("s", "AXScrollArea", "Chat", parent="w"),
                  _element("x", "AXStaticText", value="Hello", parent="s"), group, body, send,
                  _element("k", "AXButton", "Emoji", parent="g"), focused="m")
-    # Beside a message a button is read like a text, since it can be a person.
-    assert _next_to(_press(look)) == "Emoji"
+    assert _next_to(_press(look)) is None
 
     row = _element("r", "AXRow", "Mail 1", parent="w")
     card = _press(_look(WINDOW, row, DELETE.model_copy(update={"parent": "r"})))
@@ -638,10 +637,10 @@ def test_without_a_group_the_closest_text_beside_the_button_is_next_to_it() -> N
     other = _element("o", "AXButton", "Deny", parent="w")
     before, after = text("t1", "Anna"), text("t2", "Mallory")
     assert _next_to(_press(_page(text("t0", "Hi"), before, other, button, after))) == (
-        "Anna, Hi")
+        "Anna, Mallory, Hi")
     assert _next_to(_press(_page(before, group, text("x", "3 days", "g"), button))) == (
         "3 days, Bob, Anna")
-    assert _next_to(_press(_page(other, button, after, text("t3", "Bob")))) == "Mallory"
+    assert _next_to(_press(_page(other, button, after, text("t3", "Bob")))) == "Mallory, Bob"
     assert _next_to(_press(_page(other, button))) is None
 
 
@@ -684,7 +683,7 @@ def test_other_entries_of_a_list_are_not_next_to_the_button() -> None:
                  _element("t1", "AXStaticText", "Anna", parent="l"),
                  _element("b", "AXButton", "Approve", parent="l"),
                  _element("t2", "AXStaticText", "Bob", parent="l"))
-    assert _next_to(_press(look)) == "Anna, Requests"
+    assert _next_to(_press(look)) == "Anna, Bob, Requests"
 
 
 def test_a_status_text_is_left_out_only_beside_a_message() -> None:

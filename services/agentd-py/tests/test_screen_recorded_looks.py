@@ -2,6 +2,7 @@
 and a small AppKit window, with made-up names. Each page was recorded as it is (`plain`), with
 Mallory in place of someone (`swapped`), with something of Mallory's or a text more (`inserted`),
 in another order (`moved`), and with only the number of people online changed (`unrelated`).
+The bills were recorded with one text around the last button changed instead.
 
 What pages and apps leave out of a look is not guessed here: Chrome tells nothing of a plain
 `<div>`, and AppKit nothing of a stack view."""
@@ -20,6 +21,8 @@ from agentd.screen.run import ScreenRun
 
 LOOKS = Path(__file__).parent / "fixtures" / "screen_looks"
 CHANGES = ("swapped", "inserted", "moved", "unrelated")
+# The bills have a text above, beside and below [Pay]; in each of these one of them is changed.
+BILL_CHANGES = ("above", "beside", "below", "unrelated")
 SEND_FIELDS = {"chat": "AXTextArea|Message", "comment_form": "AXTextArea|Comment"}
 
 
@@ -31,6 +34,7 @@ class Shown:
     at: int
     next_to: str  # with the row's text first, where the card has one
     counts_after: tuple[str, ...]  # the changes that leave the approval valid
+    is_unclear: bool = False  # the card says it could be another one's
 
 
 ALL = CHANGES
@@ -43,10 +47,17 @@ SHOWN = [
     Shown("members_divs", "Remove", 1, "Ben Holt, ben@example.test, Members", NOT_SWAPPED),
     Shown("members_divs", "Remove", 2, "Cora Lind, cora@example.test, Members", ALL),
     # A plain text above the list can be the name of a section, so its number counts.
-    *(Shown(page, "Remove", at, f"{name}, Members, 3 people online", counts)
-      for page in ("members_flat", "native_members") for at, (name, counts) in enumerate((
+    *(Shown("native_members", "Remove", at, f"{name}, Members, 3 people online", counts)
+      for at, (name, counts) in enumerate((
           ("Anna Berg", ("swapped", "inserted", "moved")), ("Ben Holt", ("inserted", "moved")),
           ("Cora Lind", ("swapped", "inserted", "moved"))))),
+    # So does one below the list, for the last entry.
+    Shown("members_flat", "Remove", 0, "Anna Berg, Members, 3 people online",
+          ("swapped", "inserted")),
+    Shown("members_flat", "Remove", 1, "Ben Holt, Members, 3 people online",
+          ("inserted", "moved")),
+    Shown("members_flat", "Remove", 2, "Cora Lind, Only admins see this list. (below it), "
+          "Members, 3 people online", ("swapped", "inserted")),
     Shown("members_list", "Remove", 0, "Anna Berg, Members", ALL),
     Shown("members_list", "Remove", 1, "Ben Holt, Members", NOT_SWAPPED),
     Shown("native_table", "Remove", 0, "Anna Berg, Members", ALL),
@@ -63,8 +74,15 @@ SHOWN = [
           NOT_SWAPPED),
     Shown("payment", "Pay", 0, "$20.00, To Anna Berg, Payments", ALL),
     Shown("payment", "Pay", 1, "$50.00, To Ben Holt, Payments", NOT_SWAPPED),
-    Shown("chat", "Send", 0,
-          "The transfer is $50, Hi there, Trip, Emoji, Ben Holt, Anna Berg",
+    Shown("pay_alone", "Pay", 0, "Fee $1, Total $51, To Ben Holt, $50, Invoice", ("unrelated",)),
+    # The name between the two could be either one's, so it is not shown.
+    Shown("pay_twice", "Pay", 0, "Fee $2, Total $22 (below it)", ("beside", "below", "unrelated"),
+          is_unclear=True),
+    Shown("pay_twice", "Pay", 1, "Fee $1, Total $51 (below it)", ("unrelated",),
+          is_unclear=True),
+    Shown("pay_under", "Pay", 0, "To Anna Berg, Total $22, Invoices", BILL_CHANGES),
+    Shown("pay_under", "Pay", 1, "To Ben Holt, Total $51, Invoices", ("beside", "unrelated")),
+    Shown("chat", "Send", 0, "The transfer is $50, Hi there, Trip, Ben Holt, Anna Berg",
           ("inserted", "unrelated")),
     Shown("chat", "Emoji", 0, "The transfer is $50", ("unrelated",)),
     Shown("comment_form", "Post comment", 0, "Leave a comment",
@@ -103,12 +121,13 @@ def test_a_recorded_button(shown: Shown) -> None:
     looks = _looks(shown.page)
     button = _buttons(looks["plain"], shown.button)[shown.at]
     card = _card(shown.page, looks["plain"], button)
-    assert _said(card) == shown.next_to and "Note" not in dict(card.facts)
+    assert _said(card) == shown.next_to
+    assert ("Note" in dict(card.facts)) is shown.is_unclear
 
     run = ScreenRun("", "", "drive", lambda _: None, system_prompt="")
     run.last_typed = SEND_FIELDS.get(shown.page)
     valid = []
-    for change in CHANGES:
+    for change in BILL_CHANGES if "below" in looks else CHANGES:
         found = find_again(run, button, looks["plain"], looks[change])
         if found is None:
             continue

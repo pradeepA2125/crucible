@@ -471,7 +471,7 @@ ROUND_4 = [
     Case("a text on the line, after another command",
          (text("$5"), button("Pay"), text("Anna", is_beside=True), button("Info")),
          (text("$5"), button("Pay"), text("Mallory", is_beside=True), button("Info")), None,
-         "$5"),
+         "$5, Anna"),
     Case("the second of two buttons after one text",
          (text("Anna"), button(), button()), (text("Mallory"), button(), button()), None, "Anna",
          "b2"),
@@ -493,9 +493,57 @@ ROUND_4 = [
 ]
 
 
+def bill(above: str = "$50", beside: str = "Fee $1", below: str = "Total $51",
+         name: str = "Pay") -> Nodes:
+    return (text(above, gap=30), Node("AXButton", name, is_beside=False, gap=4),
+            text(beside, is_beside=True), text(below, gap=4))
+
+
+def with_total(name: str, total: str) -> Nodes:
+    return (text(name, gap=30), button("Pay"), text(total, gap=4))
+
+
+# A button without an equal shows both sides, up to a heading or another command.
+ROUND_4B = [
+    *(Case(f"a bill with one button, the amount {where} changes", (*before, *bill()),
+           (*before, *bill(**{where: "$5,000"})), None, f"Fee $1, Total $51, $50{more}")
+      for before, more in (((), ""), ((heading("Invoice"),), ", Invoice"))
+      for where in ("above", "beside", "below")),
+    *(Case(f"a bill in a group, the amount {where} changes", (group("", *bill()),),
+           (group("", *bill(**{where: "$5,000"})),), None, "$50, Fee $1, Total $51")
+      for where in ("above", "beside", "below")),
+    *(Case(f"two bills, the amount {where} changes", (*bill("$20", "Fee $2", "Total $22"), *bill()),
+           (*bill("$20", "Fee $2", "Total $22"), *bill(**{where: "$5,000"})), None,
+           "Fee $1, Total $51 (below it)", "b2") for where in ("above", "beside", "below")),
+    Case("two bills with the name on the line, the total changes",
+         (*with_total("Anna", "$20"), *with_total("Bob", "$50")),
+         (*with_total("Anna", "$20"), *with_total("Bob", "$5,000")), None, "Bob, $50", "b2"),
+    Case("two buttons on lines, an amount below the last",
+         (text("Anna"), button("Pay"), text("Bob"), button("Pay"), text("$50")),
+         (text("Anna"), button("Pay"), text("Bob"), button("Pay"), text("$5,000")), None,
+         "Bob, $50 (below it)", "b2"),
+    *(Case(f"two buttons side by side, an amount below, the {which}",
+           (text("Anna"), button("Pay"), button("Pay"), text("$50")),
+           (text("Anna"), button("Pay"), button("Pay"), text("$5,000")), None,
+           "Anna, $50 (below it)", which) for which in ("b1", "b2")),
+    Case("a bill, something under the next heading changes",
+         (*bill(), heading("Help"), text("3 online")), (*bill(), heading("Help"), text("4 online")),
+         "b1", "Fee $1, Total $51, $50"),
+    Case("a bill, something after the next command changes",
+         (*bill(), button("Help"), text("3 online")), (*bill(), button("Help"), text("4 online")),
+         "b1", "Fee $1, Total $51, $50"),
+    Case("an amount below two different buttons",
+         (text("Bob"), button("Pay"), button("Cancel"), text("$50")),
+         (text("Bob"), button("Pay"), button("Cancel"), text("$5,000")), None, "Bob, $50"),
+    Case("a button on the line of Send changes",
+         (text("Anna"), note(), button("Emoji"), button("Send")),
+         (text("Anna"), note(), button("Recording"), button("Send")), None, "Anna", "b2"),
+]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", [*ROUND_1, *ROUND_2, *ROUND_3, *SAFE_SIDE, *ADDED,
-                                  *ROUND_4],
+                                  *ROUND_4, *ROUND_4B],
                          ids=lambda case: case.name)
 async def test_an_approval_counts_for_what_the_button_belongs_to(case: Case) -> None:
     before, after = page(*case.before), page(*case.after)
@@ -536,12 +584,18 @@ def test_the_card_says_when_the_button_could_be_another_ones(
     assert "Anna" not in dict(card.facts).get("Next to it", "")
 
 
-def test_a_text_that_could_be_anothers_isnt_shown_but_counts() -> None:
+def test_a_text_that_could_be_anothers_is_only_shown_below_it() -> None:
     def card(name: str) -> ApprovalCard:
         return _press_card(page(
             text("Members"), *stacked("Anna", name, inside=8, between=8)), "b2")
-    assert "Next to it" not in dict(card("Bob").facts)
+    assert dict(card("Bob").facts)["Next to it"] == "Bob (below it)"
     assert not card("Bob").covers(card("Mallory")) and card("Bob").covers(card("Bob"))
+
+
+def test_a_long_text_above_does_not_push_out_the_amount_below() -> None:
+    above = [text("x" * 200), text("y" * 200)]
+    shown = dict(_press_card(page(*above, button("Pay"), text("$50")), "b1").facts)["Next to it"]
+    assert "$50" in shown and shown.endswith(CUT)
 
 
 def test_a_long_or_missing_name_is_not_repeated_in_the_note() -> None:
