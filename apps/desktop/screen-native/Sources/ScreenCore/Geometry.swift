@@ -29,3 +29,33 @@ public func windowsShown(atCentreOf rect: Rect, frontToBack windows: [ScreenWind
     }
     return shown
 }
+
+/// What shows of `rect` inside all of `containers`, or nil when nothing does.
+public func visiblePart(of rect: Rect, within containers: [Rect]) -> Rect? {
+    var left = rect.x, top = rect.y, right = rect.x + rect.width, bottom = rect.y + rect.height
+    for container in containers {
+        left = max(left, container.x)
+        top = max(top, container.y)
+        right = min(right, container.x + container.width)
+        bottom = min(bottom, container.y + container.height)
+    }
+    guard [left, top, right, bottom].allSatisfy(\.isFinite), right > left, bottom > top else { return nil }
+    return Rect(x: left, y: top, width: right - left, height: bottom - top)
+}
+
+/// Wheel movement in points; negative moves on through the content.
+public struct ScrollDelta: Equatable {
+    public var vertical: Int32, horizontal: Int32
+    public init(vertical: Int32, horizontal: Int32) { self.vertical = vertical; self.horizontal = horizontal }
+}
+
+/// Most of what shows, so that a line or two stays in view.
+public func scrollDelta(_ direction: ScrollDirection, over visible: Rect) -> ScrollDelta {
+    func step(_ length: Double) -> Int32 { Int32(min(max(length * 0.8, 40), 2000)) }
+    switch direction {
+    case .up: return ScrollDelta(vertical: step(visible.height), horizontal: 0)
+    case .down: return ScrollDelta(vertical: -step(visible.height), horizontal: 0)
+    case .left: return ScrollDelta(vertical: 0, horizontal: step(visible.width))
+    case .right: return ScrollDelta(vertical: 0, horizontal: -step(visible.width))
+    }
+}

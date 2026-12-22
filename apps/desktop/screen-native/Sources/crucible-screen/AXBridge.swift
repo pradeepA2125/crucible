@@ -53,6 +53,26 @@ struct AXElement: RawElement {
               CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
         return (focused as! AXUIElement)
     }
+    var parent: AXElement? {
+        guard let parent = attribute(kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+        return AXElement(element: parent as! AXUIElement, budget: budget)
+    }
+    var canBePressed: Bool {
+        if budget.isSpent { return false }
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(element, &names) == .success else { return false }
+        return (names as? [String])?.contains(kAXPressAction) == true
+    }
+    /// How much text a field holds, in UTF-16 units; nil when it doesn't say.
+    var textLength: Int? {
+        (attribute(kAXNumberOfCharactersAttribute) as? Int) ?? value?.utf16.count
+    }
+    /// The selected text, or the cursor when its length is 0.
+    var selection: CFRange? {
+        guard let value = attribute(kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        return AXValueGetValue(value as! AXValue, .cfRange, &range) ? range : nil
+    }
     /// Whether an app says its family's switch is on; nil when it doesn't say.
     func isSwitchOn(_ family: AppFamily) -> Bool? { attribute(family.switchAttribute) as? Bool }
 
@@ -63,6 +83,22 @@ struct AXElement: RawElement {
         }
         return (attribute(kAXWindowsAttribute) as? [AXUIElement])?.first.map { AXElement(element: $0, budget: budget) }
     }
+}
+
+/// An element as the last look listed it, to find it again and to tell that it is still the same.
+struct ListedElement {
+    let element: AXUIElement
+    let role: String
+    let label: String?
+}
+
+/// What an action is chosen from.
+struct Look {
+    let app: AppRef
+    let window: AXUIElement
+    let info: WindowInfo
+    let elements: [String: ListedElement]
+    let focused: AXUIElement?
 }
 
 enum Observer {
@@ -124,7 +160,7 @@ enum Observer {
         NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
     }
 
-    private static func appRef(_ app: NSRunningApplication) -> AppRef {
+    static func appRef(_ app: NSRunningApplication) -> AppRef {
         AppRef(name: app.localizedName ?? app.bundleIdentifier ?? "Unknown", bundleId: app.bundleIdentifier, pid: app.processIdentifier)
     }
 
@@ -138,48 +174,54 @@ enum Observer {
     }
 
     static func observe(id: String, app query: String?, maxElements: Int, observation: Int, refusals: RefusalList,
-                        switched: SwitchedApps) -> Response {
+                        switched: SwitchedApps) -> (answer: Response, look: Look?) {
+        func failure(_ sentence: String) -> (Response, Look?) { (.error(id: id, error: sentence), nil) }
         let target: AppRef
         var ownerName: String?
         if let query {
             let lower = query.lowercased()
             guard let app = regularApps().first(where: { $0.bundleIdentifier?.lowercased() == lower })
                 ?? regularApps().first(where: { $0.localizedName?.lowercased() == lower }) else {
-                return .error(id: id, error: "\(query) isn't running.")
+                return failure("\(query) isn't running.")
             }
             target = appRef(app)
         } else {
             // Not NSWorkspace's frontmost app: while the user types to god mode that is Crucible.
-            guard let windows = WindowList.onScreen() else { return .error(id: id, error: windowListUnavailable) }
+            guard let windows = WindowList.onScreen() else { return failure(windowListUnavailable) }
             guard let window = frontWindow(in: windows, refusals: refusals) else {
-                return .error(id: id, error: "No app window is open.")
+                return failure("No app window is open.")
             }
             ownerName = window.ownerName
             target = NSRunningApplication(processIdentifier: window.pid).map(appRef)
                 ?? AppRef(name: window.ownerName ?? "That app", bundleId: nil, pid: window.pid)
         }
         if let reason = refusals.reason(bundleId: target.bundleId, pid: target.pid, ownerName: ownerName) {
-            return .error(id: id, error: reason)
+            return failure(reason)
         }
         let budget = ReadBudget(seconds: observeBudgetSeconds)
         let application = AXElement(element: AXUIElementCreateApplication(target.pid), budget: budget)
         let root = application.window
         let info = root.map { WindowInfo(title: $0.label, frame: $0.frame) }
         // Checked first: a window that could not be asked for is not a missing window.
-        if budget.isSpent { return .error(id: id, error: "\(target.name) isn't responding.") }
-        guard let root, let info else { return .error(id: id, error: "\(target.name) has no open window.") }
-        func look() -> (records: [ElementRecord], truncated: Bool, hasWebContent: Bool, focused: String?) {
-            // Asked for on every look: a web page's focused element appears with the rest of its tree.
-            let focused = application.focusedElement
+        if budget.isSpent { return failure("\(target.name) isn't responding.") }
+        guard let root, let info else { return failure("\(target.name) has no open window.") }
+        // Its own budget: an app slow to say what has the keyboard must not cost the listing.
+        let keyboard = AXElement(element: application.element, budget: ReadBudget(seconds: observeBudgetSeconds))
+        func walk() -> (records: [ElementRecord], truncated: Bool, hasWebContent: Bool, focusedId: String?,
+                        focused: AXUIElement?, elements: [String: ListedElement]) {
+            // Asked for on every walk: a web page's focused element appears with the rest of its tree.
+            let focused = keyboard.focusedElement
             var focusedId: String?
+            var elements: [String: ListedElement] = [:]
             let listing = serialize(root: root, maxElements: maxElements, maxDepth: defaultMaxDepth,
                                     shouldStop: { budget.isSpent }, onListed: { record, element in
-                guard let focused, let element = element as? AXElement else { return }
-                if CFEqual(element.element, focused) { focusedId = record.id }
+                guard let element = (element as? AXElement)?.element else { return }
+                elements[record.id] = ListedElement(element: element, role: record.role, label: record.label)
+                if let focused, CFEqual(element, focused) { focusedId = record.id }
             })
-            return (listing.records, listing.truncated, listing.hasWebContent, focusedId)
+            return (listing.records, listing.truncated, listing.hasWebContent, focusedId, focused, elements)
         }
-        var seen = look()
+        var seen = walk()
         if let family = family(target.pid) {
             let isOn = isAlreadyOn(family, attribute: application.isSwitchOn(family), hasWebContent: seen.hasWebContent)
             // An app that stopped answering didn't say whether it was on, so it is left alone.
@@ -189,13 +231,14 @@ enum Observer {
             let wait = ContentWait()
             while let pause = wait.pause(hasWebContent: seen.hasWebContent, isListFull: seen.records.count >= maxElements, budget: budget) {
                 Thread.sleep(forTimeInterval: pause)
-                let next = look()
-                // A look the time limit cut short can hold less than the one before it.
+                let next = walk()
+                // A walk the time limit cut short can hold less than the one before it.
                 if !budget.isSpent || next.records.count >= seen.records.count { seen = next }
             }
             if !seen.hasWebContent { seen.truncated = true }
         }
-        return .observation(id: id, app: target, window: info, elements: seen.records, truncated: seen.truncated,
-                            focused: seen.focused, observation: observation)
+        let answer = Response.observation(id: id, app: target, window: info, elements: seen.records, truncated: seen.truncated,
+                                          focused: seen.focusedId, observation: observation)
+        return (answer, Look(app: target, window: root.element, info: info, elements: seen.elements, focused: seen.focused))
     }
 }

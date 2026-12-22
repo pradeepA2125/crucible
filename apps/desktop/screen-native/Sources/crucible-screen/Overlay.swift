@@ -72,14 +72,55 @@ private final class HighlightView: NSView {
     }
 }
 
-/// One highlight at a time, on a click-through panel per screen it falls on.
+/// Crucible's own cursor: an arrow whose tip is at the view's top-left corner.
+private final class MarkerView: NSView {
+    static let size = NSSize(width: 22, height: 26)
+
+    override func draw(_ dirtyRect: NSRect) {
+        let tip = NSPoint(x: 2, y: bounds.maxY - 2)
+        let path = NSBezierPath()
+        path.move(to: tip)
+        path.line(to: NSPoint(x: tip.x, y: tip.y - 19))
+        path.line(to: NSPoint(x: tip.x + 5, y: tip.y - 14.5))
+        path.line(to: NSPoint(x: tip.x + 13.5, y: tip.y - 14))
+        path.close()
+        path.lineJoinStyle = .round
+        path.lineWidth = 2
+        accent.setFill()
+        path.fill()
+        // Seen on any background.
+        NSColor.white.setStroke()
+        path.stroke()
+    }
+}
+
+/// One highlight at a time, on a click-through panel per screen it falls on, and one marker that
+/// shows where Crucible acts.
 final class Overlay {
     private static let lifetime: TimeInterval = 8
     private var panels: [NSPanel] = []
     private var expiry: DispatchWorkItem?
+    private var marker: NSPanel?
 
-    /// False when `rect` is on no screen, so nothing was drawn.
-    func show(_ rect: Rect, note: String) -> Bool {
+    /// Puts the marker's tip in the middle of `rect`.
+    func mark(_ rect: Rect) {
+        guard let primary = NSScreen.screens.first, rect.width > 0, rect.height > 0 else { return hideMarker() }
+        let target = appKitRect(fromAX: rect, primaryScreenHeight: primary.frame.height)
+        let centre = NSPoint(x: target.x + target.width / 2, y: target.y + target.height / 2)
+        guard NSScreen.screens.contains(where: { $0.frame.contains(centre) }) else { return hideMarker() }
+        let panel = marker ?? makePanel(NSRect(origin: .zero, size: MarkerView.size), content: MarkerView())
+        marker = panel
+        panel.setFrameOrigin(NSPoint(x: centre.x, y: centre.y - MarkerView.size.height))
+        panel.orderFrontRegardless()
+    }
+
+    func hideMarker() {
+        marker?.close()
+        marker = nil
+    }
+
+    /// False when `rect` is on no screen, so nothing was drawn. `hold`: until it is cleared.
+    func show(_ rect: Rect, note: String, hold: Bool) -> Bool {
         clear()
         guard let primary = NSScreen.screens.first else { return false }
         let flipped = appKitRect(fromAX: rect, primaryScreenHeight: primary.frame.height)
@@ -89,9 +130,16 @@ final class Overlay {
         let centre = NSPoint(x: target.midX, y: target.midY)
         let noteScreen = screens.first { $0.frame.contains(centre) } ?? screens.first
         panels = screens.map { screen in
-            makePanel(on: screen, target: target, note: screen == noteScreen ? note : "")
+            let view = HighlightView(
+                frame: NSRect(origin: .zero, size: screen.frame.size),
+                target: target.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY),
+                note: screen == noteScreen ? note : "")
+            let panel = makePanel(screen.frame, content: view)
+            panel.orderFrontRegardless()
+            return panel
         }
         guard !panels.isEmpty else { return false }
+        if hold { return true }
         let work = DispatchWorkItem { [weak self] in self?.clear() }
         expiry = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Overlay.lifetime, execute: work)
@@ -105,23 +153,22 @@ final class Overlay {
         panels = []
     }
 
-    private func makePanel(on screen: NSScreen, target: NSRect, note: String) -> NSPanel {
-        let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+    /// A see-through panel above all apps that lets every click pass.
+    private func makePanel(_ frame: NSRect, content: NSView) -> NSPanel {
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         // Panels hide while their app is inactive by default, and this app is never active.
         panel.hidesOnDeactivate = false
+        // Gone at once when closed, not faded out over what is clicked next.
+        panel.animationBehavior = .none
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.contentView = HighlightView(
-            frame: NSRect(origin: .zero, size: screen.frame.size),
-            target: target.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY),
-            note: note)
-        panel.orderFrontRegardless()
+        panel.contentView = content
         return panel
     }
 }

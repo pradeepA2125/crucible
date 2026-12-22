@@ -8,7 +8,7 @@ public struct ActionTarget: Equatable {
     }
 }
 
-public struct ActionRefusal: Equatable {
+public struct ActionRefusal: Error, Equatable {
     public enum Reason: String {
         case paused, windowChanged = "window_changed", secureInput = "secure_input", refused, gone,
              notPossible = "not_possible"

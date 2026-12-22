@@ -145,4 +145,12 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(TakeoverEvent.userInput.helperEvent, .userInput)
         XCTAssertEqual(TakeoverEvent.stop.helperEvent, .escTwice)
     }
+
+    func testAPointCanBeHeld() {
+        let rect = #""rect":{"x":0,"y":0,"w":10,"h":10},"note":"""#
+        XCTAssertEqual(decodeRequest(#"{"type":"point","id":"p","hold":true,"# + rect + "}"),
+                       .point(id: "p", rect: Rect(x: 0, y: 0, width: 10, height: 10), note: "", hold: true))
+        XCTAssertEqual(decodeRequest(#"{"type":"point","id":"p","# + rect + "}"),
+                       .point(id: "p", rect: Rect(x: 0, y: 0, width: 10, height: 10), note: "", hold: false))
+    }
 }

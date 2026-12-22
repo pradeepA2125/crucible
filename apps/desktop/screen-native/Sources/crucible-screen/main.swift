@@ -3,76 +3,154 @@ import ApplicationServices
 import Foundation
 import ScreenCore
 
-// stdin is read on a background thread; every request is handled on the main thread, which
-// owns AppKit and the overlay windows.
+// Three threads. stdin's reader answers what must not wait: halt, drive and resume. The worker queue
+// looks and acts, one request at a time, which can take seconds. The main thread owns AppKit, the
+// overlay windows and the takeover monitor, and never waits for the other two.
 
 // The desktop app can go away while an answer is written; the helper must live on to set its switches back.
 signal(SIGPIPE, SIG_IGN)
 setvbuf(stdout, nil, _IOLBF, 0)
 
-/// Unknown until `hello` says which process tree is Crucible's; nothing is looked at before that.
-var refusals: RefusalList?
-/// The app of the last observation: the frames a point uses come from it.
-var observed: AppRef?
-/// The number of the last look that was answered with an observation.
-var lookCount = 0
+let worker = DispatchQueue(label: "io.crucible.screen.worker", qos: .userInitiated)
 let noHello = "The screen helper has not been told which app is Crucible."
 let overlay = Overlay()
 let switched = SwitchedApps(startOf: Observer.processStart, set: setAccessibilitySwitch)
+let control = DriveControl()
+let monitor = InputMonitor(control: control) { event in
+    if event == .userInput || event == .escTwice { overlay.hideMarker() }
+    send(.event(event))
+}
+let answers = NSLock()
 Observer.limitReadTime()
 
 func send(_ response: Response) {
+    answers.lock()
+    defer { answers.unlock() }
     print(response.line())
     fflush(stdout)
 }
 
-func handle(_ request: Request) {
-    switch request {
-    case let .hello(ownPid):
-        refusals = RefusalList(ownPid: ownPid, ancestry: Observer.ancestry)
-        observed = nil
-        send(.ready)
-    case let .permissions(id):
-        send(.permissions(id: id, accessibility: AXIsProcessTrusted()))
-    case let .apps(id):
-        guard let refusals else { return send(.error(id: id, error: noHello)) }
-        guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
-        send(Observer.apps(id: id, refusals: refusals))
-    case let .observe(id, app, maxElements):
-        guard let refusals else { return send(.error(id: id, error: noHello)) }
-        guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
-        let answer = Observer.observe(id: id, app: app, maxElements: maxElements, observation: lookCount + 1,
-                                      refusals: refusals, switched: switched)
-        if case let .observation(_, app, _, _, _, _, number) = answer {
-            observed = app
-            lookCount = number
+func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+/// Looks and acts. Used on the worker queue only.
+final class Worker {
+    /// Unknown until `hello` says which process tree is Crucible's; nothing is looked at before that.
+    private var refusals: RefusalList?
+    /// The last look that was answered with an observation: a point and an action are chosen from it.
+    private var look: Look?
+    private var lookCount = 0
+    private let poster = EventPoster()
+
+    func handle(_ request: Request, permit: DriveControl.Permit?) {
+        switch request {
+        case let .hello(ownPid):
+            let list = RefusalList(ownPid: ownPid, ancestry: Observer.ancestry)
+            refusals = list
+            look = nil
+            DispatchQueue.main.async { monitor.isCrucible = { list.isCrucible(bundleId: Observer.bundleId($0), pid: $0) } }
+            send(.ready)
+        case let .permissions(id):
+            send(.permissions(id: id, accessibility: AXIsProcessTrusted()))
+        case let .apps(id):
+            guard let refusals = ready(id) else { return }
+            send(Observer.apps(id: id, refusals: refusals))
+        case let .observe(id, app, maxElements):
+            guard let refusals = ready(id) else { return }
+            let seen = Observer.observe(id: id, app: app, maxElements: maxElements, observation: lookCount + 1,
+                                        refusals: refusals, switched: switched)
+            if let next = seen.look {
+                look = next
+                lookCount += 1
+            }
+            send(seen.answer)
+        case let .act(id, observation, action):
+            guard let refusals = ready(id) else { return }
+            guard let poster else { return send(.error(id: id, error: "Crucible can't send input on this Mac.")) }
+            let actor = Actor(control: control, refusals: refusals, poster: poster) { frame in
+                // Not after a takeover, which has just hidden it.
+                DispatchQueue.main.async { if control.allows(permit) { overlay.mark(frame) } }
+            }
+            send(.acted(id: id, refusal: actor.perform(action, look: look, observation: observation,
+                                                       latestObservation: lookCount, permit: permit)))
+        case let .point(id, rect, note, hold):
+            point(id, rect, note: note, hold: hold)
+        case let .clear(id):
+            // In the same queue as `point`, so that a clear sent after it also comes after it.
+            DispatchQueue.main.sync { overlay.clear() }
+            send(.cleared(id: id))
+        case let .invalid(id, error):
+            send(.error(id: id, error: error))
+        case .drive, .resume, .halt:
+            break
         }
-        send(answer)
-    case let .point(id, rect, note):
+    }
+
+    /// Nil, with the error answered, when nothing may be looked at.
+    private func ready(_ id: String) -> RefusalList? {
+        guard let refusals else {
+            send(.error(id: id, error: noHello))
+            return nil
+        }
+        guard AXIsProcessTrusted() else {
+            send(.error(id: id, error: Observer.permissionError))
+            return nil
+        }
+        return refusals
+    }
+
+    private func point(_ id: String, _ rect: Rect, note: String, hold: Bool) {
         guard let refusals else { return send(.error(id: id, error: noHello)) }
-        if let reason = pointRefusal(at: rect, windows: WindowList.onScreen(), observed: observed, refusals: refusals,
+        if let reason = pointRefusal(at: rect, windows: WindowList.onScreen(), observed: look?.app, refusals: refusals,
                                      bundleId: Observer.bundleId, excluding: getpid()) {
             return send(.error(id: id, error: reason))
         }
-        guard overlay.show(rect, note: note) else {
+        guard DispatchQueue.main.sync(execute: { overlay.show(rect, note: note, hold: hold) }) else {
             return send(.error(id: id, error: "That spot isn't on any screen."))
         }
         send(.pointed(id: id))
-    case let .clear(id):
-        overlay.clear()
-        send(.cleared(id: id))
-    case let .act(id, _, _), let .drive(id, _), let .resume(id), let .halt(id):
-        send(.error(id: id, error: "Not available yet."))
-    case let .invalid(id, error):
-        send(.error(id: id, error: error))
     }
+}
+let work = Worker()
+
+/// Runs on stdin's thread, in the order of the requests, so a halt is never behind a look or a text
+/// being typed.
+func receive(_ request: Request) {
+    switch request {
+    case let .halt(id):
+        control.halt()
+        DispatchQueue.main.async { overlay.hideMarker() }
+        send(.halted(id: id))
+    case let .resume(id):
+        send(control.resume(at: uptime()) ? .resumed(id: id) : .error(id: id, error: "The task was stopped."))
+    case let .drive(id, state):
+        drive(id, state)
+    default:
+        let permit = control.permit()
+        worker.async { work.handle(request, permit: permit) }
+    }
+}
+
+func drive(_ id: String, _ state: DriveState) {
+    if state == .on {
+        guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
+        // Watching first: nothing may be done that the user couldn't interrupt.
+        guard DispatchQueue.main.sync(execute: { monitor.start() }) else {
+            return send(.error(id: id, error: "Crucible couldn't watch for you taking over, so it won't act."))
+        }
+    }
+    control.set(state, at: uptime())
+    DispatchQueue.main.async {
+        if state == .off { monitor.stop() }
+        if state != .on { overlay.hideMarker() }
+    }
+    send(.driving(id: id))
 }
 
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 
-// The desktop app closes stdin and sends SIGTERM right after. Not handled on the main thread, which
-// can be busy with an observation for longer than the desktop app waits before it kills the helper.
+// The desktop app closes stdin and sends SIGTERM right after. Not handled on the worker
+// queue, which can be busy for longer than the desktop app waits before it kills the helper.
 let terminations = [SIGTERM, SIGINT, SIGHUP].map { number in
     signal(number, SIG_IGN)
     let termination = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .userInitiated))
@@ -87,11 +165,13 @@ let terminations = [SIGTERM, SIGINT, SIGHUP].map { number in
 Thread.detachNewThread {
     while let line = readLine(strippingNewline: true) {
         if line.isEmpty { continue }
-        DispatchQueue.main.async { handle(decodeRequest(line)) }
+        receive(decodeRequest(line))
     }
-    // Here and not on the main thread, where an observation can be running. Exiting waits for that one.
+    // Nobody can stop it any more, so it stops by itself.
+    control.halt()
+    // Here and not on the worker queue, where a look can be running. Exiting waits for that one.
     switched.restoreAll()
-    DispatchQueue.main.async { exit(0) }
+    worker.async { DispatchQueue.main.async { exit(0) } }
 }
 
 application.run()

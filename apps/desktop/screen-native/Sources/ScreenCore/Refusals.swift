@@ -87,6 +87,8 @@ public struct RefusalList {
         ("com.sublimetext.3", "Sublime Text"),
         ("com.sublimetext.4", "Sublime Text"),
         ("com.apple.dt.Xcode", "Xcode"),
+        ("com.google.android.studio", "Android Studio"),
+        ("com.ibm.software.bob", "IBM Bob"),
         ("com.apple.ScriptEditor2", "Script Editor"),
         ("com.apple.Automator", "Automator"),
         ("com.apple.systempreferences", "System Settings"),
@@ -106,7 +108,7 @@ public struct RefusalList {
     func isOwnProcess(_ pid: Int32) -> Bool { ancestry(pid).contains(ownPid) }
 
     /// This Crucible or another copy of it.
-    func isCrucible(bundleId: String?, pid: Int32) -> Bool {
+    public func isCrucible(bundleId: String?, pid: Int32) -> Bool {
         let ids = ["io.crucible.desktop", "io.crucible.desktop.preview"]
         return ids.contains { bundleId == $0 || bundleId?.hasPrefix("\($0).helper") == true } || isOwnProcess(pid)
     }

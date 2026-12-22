@@ -20,7 +20,7 @@ final class ActionGuardTests: XCTestCase {
 
     func testTheSameWindowIsAllowed() {
         XCTAssertNil(refusal(press, target: target, front: window()))
-        // Only the origin says where the window is; a resize leaves the elements' app and window the same.
+        // A resize is allowed: a click reads the element's place again right before it.
         XCTAssertNil(refusal(press, target: target, front: window(frame: Rect(x: 10, y: 20, width: 700, height: 500))))
         let untitled = ActionTarget(pid: 7, windowTitle: nil, windowFrame: frame, observation: 7)
         XCTAssertNil(refusal(press, target: untitled, front: window(title: nil)))
@@ -71,7 +71,8 @@ final class ActionGuardTests: XCTestCase {
                    "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf",
                    "dev.zed.Zed", "com.sublimetext.3", "com.sublimetext.4", "com.apple.dt.Xcode",
                    "com.jetbrains.pycharm", "COM.JETBRAINS.intellij", "com.apple.ScriptEditor2",
-                   "com.apple.Automator", "com.apple.systempreferences"] {
+                   "com.apple.Automator", "com.apple.systempreferences", "com.google.android.studio",
+                   "com.ibm.software.bob"] {
             XCTAssertNil(refusals.reason(bundleId: id, pid: 7), id)
             XCTAssertNotNil(refusals.actingReason(bundleId: id, pid: 7), id)
             XCTAssertEqual(refusal(press, target: target, front: window(), bundleId: id)?.reason, .refused, id)

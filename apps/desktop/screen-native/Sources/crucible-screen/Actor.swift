@@ -1,0 +1,360 @@
+import AppKit
+import Carbon
+import ScreenCore
+
+/// Carries out one action in the app that was last looked at. Runs on the worker queue only.
+///
+/// Everything that can change while it works is checked again right before each event is posted:
+/// the user taking over, a password being entered, another window, the cursor in another field.
+struct Actor {
+    let control: DriveControl
+    let refusals: RefusalList
+    let poster: EventPoster
+    /// Shows where Crucible acts.
+    let mark: (Rect) -> Void
+
+    private static let readSeconds: TimeInterval = 2
+    private static let settleSeconds: TimeInterval = 1.5
+    private static let pollSeconds: TimeInterval = 0.05
+    /// Slow enough that Esc stops a longer text on its way.
+    private static let chunkPauseSeconds: TimeInterval = 0.03
+    private static let launchSeconds: TimeInterval = 15
+    /// An app's tree could loop.
+    private static let maxAncestors = 200
+
+    /// Nil when it was done. `look` is nil when nothing was looked at yet.
+    func perform(_ action: ScreenAction, look: Look?, observation: Int, latestObservation: Int,
+                 permit: DriveControl.Permit?) -> ActionRefusal? {
+        let step = Step(action: action, permit: permit, look: look, observation: observation, latestObservation: latestObservation)
+        do {
+            if case let .open(app) = action { try open(app, step) } else { try act(step) }
+            return nil
+        } catch let refusal as ActionRefusal {
+            return refusal
+        } catch {
+            return impossible("Crucible couldn't do that.")
+        }
+    }
+
+    private struct Step {
+        let action: ScreenAction
+        let permit: DriveControl.Permit?
+        let look: Look?
+        let observation: Int
+        let latestObservation: Int
+    }
+
+    private func impossible(_ sentence: String) -> ActionRefusal { ActionRefusal(reason: .notPossible, sentence: sentence) }
+    private func newBudget() -> ReadBudget { ReadBudget(seconds: Actor.readSeconds) }
+
+    // MARK: Checks
+
+    /// Throws why the step may not go on now.
+    private func check(_ step: Step) throws {
+        let target = step.look.map {
+            ActionTarget(pid: $0.app.pid, windowTitle: $0.info.title, windowFrame: $0.info.frame, observation: step.observation)
+        }
+        let refusal = actionRefusal(step.action, target: target, latestObservation: step.latestObservation,
+                                    front: try step.look.flatMap(frontWindow), isSecureInputOn: IsSecureEventInputEnabled(),
+                                    isHalted: !control.allows(step.permit), refusals: refusals, bundleId: step.look?.app.bundleId)
+        if let refusal { throw refusal }
+    }
+
+    /// The front window as Accessibility describes it, or nil when it isn't the very window that was
+    /// looked at: two windows of an app can have the same title and place.
+    private func frontWindow(_ look: Look) throws -> ScreenWindow? {
+        guard let windows = WindowList.onScreen() else { throw impossible(windowListUnavailable) }
+        guard var front = ScreenCore.frontWindow(in: windows, refusals: refusals), front.pid == look.app.pid else { return nil }
+        let budget = newBudget()
+        guard let window = AXElement(element: AXUIElementCreateApplication(look.app.pid), budget: budget).window else {
+            if budget.isSpent { throw notResponding(look) }
+            return nil
+        }
+        guard CFEqual(window.element, look.window) else { return nil }
+        front.title = window.label
+        front.frame = window.frame
+        if budget.isSpent { throw notResponding(look) }
+        return front
+    }
+
+    private func notResponding(_ look: Look) -> ActionRefusal { impossible("\(look.app.name) isn't responding.") }
+
+    /// The element, if it is still the one that was listed.
+    private func element(_ id: String, in look: Look) throws -> AXElement {
+        let gone = ActionRefusal(reason: .gone, sentence: "That control isn't there any more.")
+        guard let listed = look.elements[id] else { throw gone }
+        let element = AXElement(element: listed.element, budget: newBudget())
+        let role = listedRole(role: element.role, subrole: element.subrole)
+        let label = clip(element.label, maxLength: defaultMaxTextLength).text
+        if element.budget.isSpent { throw notResponding(look) }
+        guard role == listed.role, label == listed.label else { throw gone }
+        guard element.enabled else { throw impossible("That control is switched off right now.") }
+        return element
+    }
+
+    /// Crucible itself is often in front, since that is where the user asked. The checks before this
+    /// make sure nothing but Crucible is in front of the app.
+    private func bringForward(_ look: Look, _ step: Step) throws {
+        if isInFront(look) { return }
+        NSRunningApplication(processIdentifier: look.app.pid)?.activate()
+        guard wait(until: { isInFront(look) }) else { throw impossible("\(look.app.name) couldn't be brought to the front.") }
+        try check(step)
+    }
+
+    private func isInFront(_ look: Look) -> Bool {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == look.app.pid
+    }
+
+    private func wait(until isDone: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(Actor.settleSeconds)
+        while !isDone() {
+            if Date() >= deadline { return false }
+            Thread.sleep(forTimeInterval: Actor.pollSeconds)
+        }
+        return true
+    }
+
+    // MARK: Actions
+
+    private func act(_ step: Step) throws {
+        try check(step)
+        guard let look = step.look else { return }
+        switch step.action {
+        case let .press(id): try press(id, look, step)
+        case let .type(id, text, replace): try type(text, into: id, replace: replace, look, step)
+        case let .key(chord): try send(chord, look, step)
+        case let .scroll(id, direction): try scroll(id, direction, look, step)
+        case .open: break
+        }
+    }
+
+    private func press(_ id: String, _ look: Look, _ step: Step) throws {
+        _ = try element(id, in: look)
+        try bringForward(look, step)
+        let element = try element(id, in: look)
+        mark(element.frame)
+        guard element.canBePressed else { return try click(element, look, step) }
+        try check(step)
+        switch AXUIElementPerformAction(element.element, kAXPressAction as CFString) {
+        case .success, .cannotComplete:
+            // Not answering in time is what a button that opens a dialog does: it was pressed, and
+            // calling that a failure would get it pressed twice.
+            return
+        case .invalidUIElement:
+            throw ActionRefusal(reason: .gone, sentence: "That control isn't there any more.")
+        default:
+            throw impossible("\(look.app.name) didn't accept the press.")
+        }
+    }
+
+    private func click(_ element: AXElement, _ look: Look, _ step: Step) throws {
+        let point = try reachablePoint(element, look)
+        guard isShown(element, at: point, in: look) else {
+            throw impossible("That control is covered or out of view, so nothing was clicked.")
+        }
+        try check(step)
+        poster.click(at: point)
+    }
+
+    private func scroll(_ id: String, _ direction: ScrollDirection, _ look: Look, _ step: Step) throws {
+        _ = try element(id, in: look)
+        try bringForward(look, step)
+        let element = try element(id, in: look)
+        let visible = try visibleFrame(element, look)
+        let point = try reachablePoint(element, look)
+        try check(step)
+        poster.scroll(at: point, by: scrollDelta(direction, over: visible))
+    }
+
+    private func visibleFrame(_ element: AXElement, _ look: Look) throws -> Rect {
+        var containers: [Rect] = []
+        var ancestor = element.parent
+        for _ in 0..<Actor.maxAncestors {
+            guard let current = ancestor else { break }
+            let role = current.role
+            if role == kAXScrollAreaRole || role == kAXWindowRole { containers.append(current.frame) }
+            if role == kAXWindowRole { break }
+            ancestor = current.parent
+        }
+        let frame = element.frame
+        if element.budget.isSpent { throw notResponding(look) }
+        guard let visible = visiblePart(of: frame, within: containers) else {
+            throw impossible("That control is out of view. Scroll to it first.")
+        }
+        return visible
+    }
+
+    /// The middle of what shows of the element, when it is the app's own window that shows there.
+    private func reachablePoint(_ element: AXElement, _ look: Look) throws -> CGPoint {
+        let visible = try visibleFrame(element, look)
+        if let reason = pointRefusal(at: visible, windows: WindowList.onScreen(), observed: look.app, refusals: refusals,
+                                     bundleId: Observer.bundleId, excluding: getpid()) {
+            throw impossible(reason)
+        }
+        return CGPoint(x: visible.x + visible.width / 2, y: visible.y + visible.height / 2)
+    }
+
+    /// Whether the app itself says the element is what is at `point`, and not a dialog over it.
+    private func isShown(_ element: AXElement, at point: CGPoint, in look: Look) -> Bool {
+        var found: AXUIElement?
+        let application = AXUIElementCreateApplication(look.app.pid)
+        guard AXUIElementCopyElementAtPosition(application, Float(point.x), Float(point.y), &found) == .success, let found else {
+            return false
+        }
+        // A text can be reported as what holds it.
+        if element.role == kAXStaticTextRole, let holder = element.parent, CFEqual(holder.element, found) { return true }
+        var current: AXElement? = AXElement(element: found, budget: element.budget)
+        for _ in 0..<Actor.maxAncestors {
+            guard let candidate = current else { return false }
+            if CFEqual(candidate.element, element.element) { return true }
+            current = candidate.parent
+        }
+        return false
+    }
+
+    // MARK: Keyboard
+
+    private func send(_ chord: KeyChord, _ look: Look, _ step: Step) throws {
+        try bringForward(look, step)
+        // What a key does depends on where the cursor is, and that was judged from the look.
+        let application = AXElement(element: AXUIElementCreateApplication(look.app.pid), budget: newBudget())
+        let focused = application.focusedElement
+        if let focused, AXElement(element: focused, budget: application.budget).subrole == secureSubrole {
+            throw ActionRefusal(reason: .refused, sentence: "Crucible sends no keys while a password field is selected.")
+        }
+        if application.budget.isSpent { throw notResponding(look) }
+        guard isSame(focused, look.focused) else {
+            throw ActionRefusal(reason: .windowChanged, sentence: "The cursor moved since Crucible looked, so it did nothing.")
+        }
+        try check(step)
+        guard poster.press(chord, to: look.app.pid) else { throw impossible("That key isn't on this keyboard layout.") }
+    }
+
+    private func isSame(_ one: AXUIElement?, _ other: AXUIElement?) -> Bool {
+        guard let one, let other else { return one == nil && other == nil }
+        return CFEqual(one, other)
+    }
+
+    private func type(_ text: String, into id: String, replace: Bool, _ look: Look, _ step: Step) throws {
+        try refuseTyping(text, into: element(id, in: look))
+        try bringForward(look, step)
+        let field = try element(id, in: look)
+        try refuseTyping(text, into: field)
+        mark(field.frame)
+        try check(step)
+        AXUIElementSetAttributeValue(field.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        guard wait(until: { hasCursor(field, look) }) else {
+            throw impossible("The cursor couldn't be put in that field, so nothing was typed.")
+        }
+        try placeCursor(in: field, selectAll: replace, look, step)
+        if text.isEmpty {
+            if replace, let clear = KeyChord.parse("delete") { _ = poster.press(clear, to: look.app.pid) }
+            return
+        }
+        for part in typingSteps(text) {
+            try checkCursor(in: field, look, step)
+            poster.type(part, to: look.app.pid)
+            Thread.sleep(forTimeInterval: Actor.chunkPauseSeconds)
+        }
+    }
+
+    private func refuseTyping(_ text: String, into field: AXElement) throws {
+        let subrole = field.subrole
+        let role = listedRole(role: field.role, subrole: subrole)
+        if let refusal = typingRefusal(text, role: role, secure: subrole == secureSubrole) { throw refusal }
+    }
+
+    private func hasCursor(_ field: AXElement, _ look: Look) -> Bool {
+        let application = AXElement(element: AXUIElementCreateApplication(look.app.pid), budget: newBudget())
+        return application.focusedElement.map { CFEqual($0, field.element) } ?? false
+    }
+
+    /// Cheaper than `check`, for between two parts of a text. The events go to the app's process, so
+    /// what matters is where its own cursor is.
+    private func checkCursor(in field: AXElement, _ look: Look, _ step: Step) throws {
+        if !control.allows(step.permit) {
+            throw ActionRefusal(reason: .paused, sentence: "Crucible stopped before the end of the text.")
+        }
+        if IsSecureEventInputEnabled() {
+            throw ActionRefusal(reason: .secureInput, sentence: "A password is being entered, so Crucible stopped typing.")
+        }
+        guard isInFront(look), hasCursor(field, look) else {
+            throw ActionRefusal(reason: .windowChanged, sentence: "The cursor moved, so Crucible stopped typing.")
+        }
+    }
+
+    /// Focusing a one-line field selects its text, so typing right away would replace what the user
+    /// wrote there. Either all of it is selected on purpose, or the cursor goes to its end.
+    private func placeCursor(in field: AXElement, selectAll: Bool, _ look: Look, _ step: Step) throws {
+        let field = AXElement(element: field.element, budget: newBudget())
+        guard let length = field.textLength else { throw impossible("That field's text couldn't be read, so nothing was typed.") }
+        if length == 0 { return }
+        var wanted = selectAll ? CFRange(location: 0, length: length) : CFRange(location: length, length: 0)
+        guard let value = AXValueCreate(.cfRange, &wanted) else { throw impossible("Crucible couldn't do that.") }
+        try checkCursor(in: field, look, step)
+        AXUIElementSetAttributeValue(field.element, kAXSelectedTextRangeAttribute as CFString, value)
+        let isPlaced = wait(until: {
+            field.selection.map { $0.location == wanted.location && $0.length == wanted.length } ?? false
+        })
+        if !isPlaced { throw impossible("The cursor couldn't be placed in that field, so nothing was typed.") }
+    }
+
+    // MARK: Opening
+
+    private func open(_ query: String, _ step: Step) throws {
+        let running = Observer.regularApps()
+        let lower = query.lowercased()
+        let app = running.first { $0.bundleIdentifier?.lowercased() == lower || $0.localizedName?.lowercased() == lower }
+        let found = app.flatMap { app in
+            app.bundleURL.map { InstalledApp(name: app.localizedName ?? query, bundleId: app.bundleIdentifier, path: $0.path) }
+        } ?? installedApp(query, in: InstalledApps.all())
+        func check() throws {
+            if let refusal = actionRefusal(step.action, target: nil, latestObservation: step.latestObservation, front: nil,
+                                           isSecureInputOn: IsSecureEventInputEnabled(), isHalted: !control.allows(step.permit),
+                                           refusals: refusals, bundleId: found?.bundleId) { throw refusal }
+        }
+        try check()
+        guard let found else { return }
+        // Every process of that app: opening it brings up whichever the system picks.
+        let pids = NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == found.bundleId }.map(\.processIdentifier)
+        if let refusal = openingRefusal(bundleId: found.bundleId, runningPids: pids, refusals: refusals) { throw refusal }
+        try launch(found)
+    }
+
+    private func launch(_ app: InstalledApp) throws {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.addsToRecentItems = false
+        // No dialog about a damaged or unknown app: nobody asked for one, and Crucible couldn't answer it.
+        configuration.promptsUserIfNeeded = false
+        let finished = DispatchSemaphore(value: 0)
+        let opened = OpenedApp()
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app.path), configuration: configuration) { running, _ in
+            opened.pid = running?.processIdentifier
+            finished.signal()
+        }
+        guard finished.wait(timeout: .now() + Actor.launchSeconds) == .success, let pid = opened.pid else {
+            throw impossible("\(app.name) didn't open.")
+        }
+        // An app without a window yet is still an opened app; the next look tells.
+        _ = wait(until: { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid })
+    }
+}
+
+/// Written once before the semaphore is signalled and read after it.
+private final class OpenedApp { var pid: pid_t? }
+
+enum InstalledApps {
+    private static let folders = ["/Applications", "/Applications/Utilities", "/System/Applications",
+                                  "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+
+    static func all() -> [InstalledApp] {
+        folders.flatMap { folder in
+            // A folder that isn't there holds no apps.
+            ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted().filter { $0.hasSuffix(".app") }.map {
+                let path = "\(folder)/\($0)"
+                return InstalledApp(name: String($0.dropLast(4)), bundleId: Bundle(path: path)?.bundleIdentifier, path: path)
+            }
+        }
+    }
+}

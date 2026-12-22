@@ -1,10 +1,10 @@
 # crucible-screen
 
 Native macOS helper (macOS 14+) that lets the desktop app read what is on screen through the
-Accessibility API and highlight a spot on it. **Phase 1 is read-only**: there is no click, type,
-key, set-value or scroll operation. The one thing it ever sets in another app is the switch that
-makes Electron and Chromium apps describe their content (see below). The app starts it and talks
-JSON lines (one object per line): stdin to stdout.
+Accessibility API, highlight a spot on it, and press, type, scroll and send keys in the app it looked
+at. It decides only whether an action is possible and safe right now; whether the user approved it is
+the app's business. The app starts it and talks JSON lines (one object per line): stdin to stdout.
+It needs the Accessibility permission and no other.
 
 Build: `bash build.sh <output-dir>` (or `npm run build:screen` in `apps/desktop`). Test: `swift test`.
 
@@ -18,6 +18,10 @@ Build: `bash build.sh <output-dir>` (or `npm run build:screen` in `apps/desktop`
 | `{"type":"observe","id":"…","app":"Calendar","maxElements":400}` | `{"type":"observation","id":"…","app":{"name","bundleId","pid"},"window":{"title","frame"},"elements":[{"id","role","label","value","enabled","frame","secure","clipped","selected"}],"truncated":false,"focused":"e3","observation":1}` |
 | `{"type":"point","id":"…","rect":{"x":0,"y":0,"w":120,"h":24},"note":"Here"}` | `{"type":"pointed","id":"…"}` |
 | `{"type":"clear","id":"…"}` | `{"type":"cleared","id":"…"}` |
+| `{"type":"drive","id":"…","state":"on"}` (or `resting`, `off`) | `{"type":"driving","id":"…"}` |
+| `{"type":"act","id":"…","observation":1,"action":"press","element":"e3"}` | `{"type":"acted","id":"…","ok":true}` or `{"type":"acted","id":"…","ok":false,"reason":"window_changed","sentence":"…"}` |
+| `{"type":"resume","id":"…"}` | `{"type":"resumed","id":"…"}` |
+| `{"type":"halt","id":"…"}` | `{"type":"halted","id":"…"}` |
 
 `hello` comes first: `apps`, `observe` and `point` answer an error before it.
 `apps` lists apps front to back by their windows, then the ones without a window; `frontmost` marks
@@ -29,7 +33,6 @@ app is never read instead.
 when it isn't known or isn't listed. `selected` is read for rows, cells, outline rows and elements
 holding static text. A search field's `role` is `AXSearchField`. A value is cut at 1,500 characters,
 4,000 in a text field, text area, combo box or search field.
-The `act`, `drive`, `resume` and `halt` requests are recognised but answer "Not available yet.".
 Element ids are `e1`, `e2`, … in depth-first order. An `AXGroup` without label, value or subrole is
 left out and counts for no cap (nesting has its own, 200). Caps: 400 elements, depth 30, and
 5 seconds, with 1 second for a single read. A read the app doesn't answer in time ends the walk. A
@@ -38,13 +41,65 @@ is reported as "Calendar isn't responding."
 `point` draws a click-through highlight and the note above all apps. `rect` is in Accessibility
 coordinates (top-left origin of the primary screen), the space `observe` frames are in, but its size
 keys are `w`/`h` where a frame has `width`/`height`. One highlight exists at a time: it lasts until
-`clear`, the next `point`, or 8 seconds. `point` needs no permission, but it needs an earlier
+`clear`, the next `point`, or 8 seconds; with `"hold":true` the 8 seconds don't apply. `point` needs no permission, but it needs an earlier
 `observe`, and the first ordinary window at the rect's centre must belong to the app observed last
 ("Calendar is behind another window. Bring it to the front.").
 Frame values an app reports as infinite or NaN are sent as 0.
 
 Any failure answers `{"type":"error","id":"…","error":"<one sentence>"}`; `apps` and `observe`
 answer with the Accessibility-permission error when the permission is missing.
+
+## Acting
+
+| `action` | Also takes | What happens |
+|---|---|---|
+| `press` | `element` | The element's own press action; without one, a click in the middle of what shows of it |
+| `type` | `element`, `text`, `replace` | Puts the cursor at the end of the field, or selects its text with `replace`, and types |
+| `key` | `key`, e.g. `return`, `cmd+shift+d` | Sent to where the cursor is. The allowed ones are in `Actions.swift` |
+| `scroll` | `element`, `direction` | Most of the element's visible height or width |
+| `open` | `app`, a name or bundle id | Opens or brings up a running app or one in the Applications folders. Needs no look |
+
+Everything but `open` names the `observation` it was chosen from. `reason` is one of:
+
+| `reason` | Meaning |
+|---|---|
+| `paused` | Not driving, a card waits, the user took over, or the task was stopped |
+| `window_changed` | A later look, another window in front (also one with the same title and place), or the cursor moved |
+| `secure_input` | A password is being entered somewhere |
+| `refused` | An app Crucible only reads (terminals, code editors, System Settings, …) or a password field |
+| `gone` | The element is no longer there, or has another role or label |
+| `not_possible` | Anything else: switched off, covered, out of view, no text field, the app doesn't respond |
+
+- **`ok` means it was sent,** not that it had an effect: look again. A `press` the app doesn't answer
+  within a second is `ok`, since a button that opens a dialog does that.
+- **Text and keys go to the app's process** (`CGEvent.postToPid`), so if another app comes to the
+  front in the last moment nothing reaches it. Clicks and wheel events sent that way are ignored by
+  apps; they go through the system, right after a check that the app's window is what shows there.
+- Text goes in parts of at most 20 UTF-16 units, 30 ms apart. Before each part it checks that nobody
+  took over, no password is being entered, and the cursor is still in that field. A line break is ⇧Return.
+  When the typing stops half-way, what was typed stays.
+- A `key` is refused when the cursor isn't where the look saw it, and in a password field.
+- If only Crucible is in front of the app, the app is brought forward first.
+
+## Taking over
+
+`drive` says what the user's input means. `on`: Crucible is acting. `resting`: a card waits or the task
+is paused; nothing is acted on. `off`: the task is over and nothing is watched. Send `off` at the end of every
+task: it also clears a stop. Between `on` and `off` these lines can come at any time:
+
+| Line | When |
+|---|---|
+| `{"type":"event","event":"user_input"}` | While `on`, after its first second: a key, a click, a scroll, or a mouse movement of 12 points within half a second. Acting is paused until `resume` |
+| `{"type":"event","event":"esc_twice"}` | Esc twice within a second, also while `resting`. Acting is stopped until `off` |
+| `{"type":"event","event":"secure_input"}`, `…"secure_input_ended"` | macOS secure input went on or off (checked every half second). Nothing to resume: actions are refused only while it is on |
+
+- Acting has already stopped when such a line is written. `halt` stops like Esc twice. It and `resume`
+  and `drive` are answered at once, also while a look or a text is under way.
+- An action asked for before a pause never runs after it. `resume` after a stop answers an error.
+- `resume` also turns `resting` into `on`, so don't send it while a card waits.
+- Clicks on Crucible's own windows don't count, nor do held keys, a list still coasting, and the
+  helper's own events, which carry a tag.
+- While secure input is on macOS shows the helper no keys, so Esc isn't seen; nothing is acted on then.
 
 ## Electron and Chromium apps
 
@@ -56,7 +111,7 @@ bundle, after the refusal checks:
 | Electron | `Electron Framework.framework` | `AXManualAccessibility` |
 | Chromium browser | another framework with `Helpers/… Helper (Renderer).app` inside it | `AXEnhancedUserInterface` |
 
-Those two attributes are all it can set, in one function (`setAccessibilitySwitch`). It leaves the
+Looking sets nothing but those two attributes, in one function (`setAccessibilitySwitch`). It leaves the
 switch alone when the app says it is on, or, for Electron, when web content can already be read
 (Electron answers false for a mode a screen reader turned on). Apps that embed Chromium another way
 (CEF) are read like any other app.
@@ -73,7 +128,7 @@ works when Crucible crashed and nobody reads the answers. Killed by SIGKILL or a
 
 ## Refusals
 
-The helper will not observe: Crucible (`io.crucible.desktop`, `io.crucible.desktop.preview`, their
+The helper will not observe or act in: Crucible (`io.crucible.desktop`, `io.crucible.desktop.preview`, their
 `.helper*` ids, and every process in the desktop app's tree, whose pid is sent in `hello`),
 Keychain Access, Passwords, SecurityAgent, coreautha, CoreServicesUIAgent, UserNotificationCenter and
 these password managers: 1Password, Bitwarden, Dashlane, LastPass, NordPass, Keeper, Proton Pass,

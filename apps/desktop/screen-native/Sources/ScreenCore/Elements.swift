@@ -36,7 +36,7 @@ public struct ElementRecord: Codable, Equatable {
     public var enabled: Bool
     public var frame: Rect
     public var secure: Bool
-    /// True when `label` or `value` was cut to `defaultMaxTextLength` characters.
+    /// True when `label` or `value` was cut: at 1,500 characters, or 4,000 for the value of an editable field.
     public var clipped: Bool
     public var selected: Bool
     public init(id: String, role: String, label: String?, value: String?, enabled: Bool, frame: Rect, secure: Bool, clipped: Bool = false,
@@ -57,6 +57,11 @@ public let defaultMaxEditableTextLength = 4000
 /// Lists, tables and outlines say on these which item is selected.
 private let selectableRoles: Set<String> = ["AXRow", "AXCell", "AXOutlineRow"]
 private let staticTextRole = "AXStaticText"
+
+/// The role an element is listed with: a search field is one by its subrole.
+public func listedRole(role: String, subrole: String?) -> String {
+    subrole == searchFieldSubrole ? searchFieldSubrole : role
+}
 
 public func clip(_ text: String?, maxLength: Int) -> (text: String?, clipped: Bool) {
     guard let text, text.count > maxLength else { return (text, false) }
@@ -87,7 +92,8 @@ let maxNesting = 200
 /// A group without name, value or subrole says nothing, and web pages nest dozens of them: it is
 /// left out and counts for neither limit, only for `maxNesting`. The root is always listed.
 /// `hasWebContent` is true when a web area had something listed inside it. `onListed` is called for
-/// each element as it is listed, so the caller can find it again by its id.
+/// each element as it is listed, so the caller can find it again by its id. `selected` of an element
+/// holding static text isn't known yet then; the returned record has it.
 public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
                       maxTextLength: Int = defaultMaxTextLength,
                       shouldStop: () -> Bool = { false },
@@ -103,7 +109,7 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
     func visit(_ element: RawElement, depth: Int, nesting: Int, isInWebArea: Bool, parent: (RawElement, Int)?) {
         if records.count >= maxElements || shouldStop() { truncated = true; return }
         let subrole = element.subrole
-        let role = subrole == searchFieldSubrole ? searchFieldSubrole : element.role
+        let role = listedRole(role: element.role, subrole: subrole)
         let isSecure = subrole == secureSubrole
         let label = clip(element.label, maxLength: maxTextLength)
         let valueLength = editableRoles.contains(role) ? defaultMaxEditableTextLength : maxTextLength

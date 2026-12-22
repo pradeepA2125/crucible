@@ -5,7 +5,8 @@ public enum Request: Equatable {
     case permissions(id: String)
     case apps(id: String)
     case observe(id: String, app: String?, maxElements: Int)
-    case point(id: String, rect: Rect, note: String)
+    /// `hold`: the highlight stays until it is cleared.
+    case point(id: String, rect: Rect, note: String, hold: Bool = false)
     case clear(id: String)
     case act(id: String, observation: Int, action: ScreenAction)
     case drive(id: String, state: DriveState)
@@ -73,7 +74,7 @@ public func decodeRequest(_ line: String) -> Request {
             guard let note = object["note"] as? String else {
                 return .invalid(id: id, error: "The point request has no note.")
             }
-            return .point(id: id, rect: rect, note: note)
+            return .point(id: id, rect: rect, note: note, hold: object["hold"] as? Bool ?? false)
         }
         let cap = (object["maxElements"] as? Int).map { max(1, min($0, defaultMaxElements)) } ?? defaultMaxElements
         let app = (object["app"] as? String).flatMap { $0.isEmpty ? nil : $0 }
