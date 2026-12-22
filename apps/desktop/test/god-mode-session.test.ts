@@ -564,6 +564,129 @@ describe("screen tasks (god mode eyes plan 1)", () => {
     expect(said(h)).toEqual([]);
   });
 
+  describe("a task that needs the user", () => {
+    const NEEDED = "I need your approval. Send this message?";
+    const card = (id = "card-1", title = "Send this message?") => ({ id, kind: "send", title });
+    const drive = (state: string, open: unknown = null, id = "scr-00000009") => ({ ...task("running", id), mode: "drive", state,
+      running: true, step: "Pressing Send", card: open });
+    const speaking = (h: { session: GodModeSession }, on: boolean) => h.session.command("godMode/quiet", { quiet: !on });
+
+    it("the step says who it waits for, with or without a driver turn", async () => {
+      const h = await entered();
+      await h.read(drive("running"));
+      expect(h.states().at(-1)).toMatchObject({ step: "Pressing Send…" });
+      h.work(true); h.step({ tool: "list_chats", project: null });
+      await h.read(drive("waiting", card()));
+      expect(h.states().at(-1)).toMatchObject({ step: "Waiting for you" });
+      await h.read(drive("paused"));
+      expect(h.states().at(-1)).toMatchObject({ step: "Paused" });
+    });
+
+    it("asks once per card, and again for the next one", async () => {
+      const h = await entered();
+      await h.read(drive("running"));
+      await h.read(drive("waiting", card()));
+      await h.read(drive("waiting", card()));
+      await h.read(drive("running"));
+      expect(said(h)).toEqual([NEEDED]);
+      await h.read(drive("waiting", card("card-2", "Go on with this step?")));
+      expect(said(h)).toEqual([NEEDED, "I need your approval. Go on with this step?"]);
+    });
+
+    it("says only the title, whatever else the card holds", async () => {
+      const h = await entered();
+      await h.read(drive("waiting", { ...card(), content: ["Running late, Dana"], facts: [["To", "Anna"]] }));
+      expect(said(h)).toEqual([NEEDED]);
+      expect(JSON.stringify(h.overlay)).not.toMatch(/Dana|Anna/);
+    });
+
+    it("waits until the user stops speaking, with updates off too", async () => {
+      const h = await entered();
+      h.session.setAnnouncements(false);
+      await speaking(h, true);
+      await h.read(drive("waiting", card()));
+      expect(said(h)).toEqual([]);
+      await speaking(h, false);
+      expect(said(h)).toEqual([NEEDED]);
+    });
+
+    it("says nothing when the card closed while the user spoke, even before the next read", async () => {
+      const h = await entered();
+      await speaking(h, true);
+      await h.read(drive("waiting", card()));
+      h.screen(drive("running"));
+      await speaking(h, false);
+      expect(said(h)).toEqual([]);
+    });
+
+    it("says nothing when it can't check whether the card is still open", async () => {
+      const h = await entered();
+      await speaking(h, true);
+      await h.read(drive("waiting", card()));
+      h.driver.request.mockRejectedValueOnce(new Error("timeout"));
+      await speaking(h, false);
+      expect(said(h)).toEqual([]);
+      await h.session.refresh();
+      expect(said(h)).toEqual([NEEDED]);
+    });
+
+    it("goes before an older answer still waiting", async () => {
+      const h = await entered();
+      await speaking(h, true);
+      await h.read(task("done"));
+      await h.read(drive("waiting", card()));
+      await speaking(h, false);
+      await h.session.refresh();
+      expect(said(h)).toEqual([NEEDED, SUMMARY]);
+    });
+
+    it("the summary is still said once after a card", async () => {
+      const h = await entered();
+      await h.read(drive("waiting", card()));
+      await h.read({ ...drive("done"), running: false, summary: "I sent it." });
+      await h.session.refresh();
+      expect(said(h)).toEqual([NEEDED, "I sent it."]);
+    });
+
+    it("leaving, and coming back before the task has stopped, says nothing about its card", async () => {
+      const h = await entered();
+      await speaking(h, true);
+      await h.read(drive("waiting", card()));
+      h.session.leave();
+      await h.session.enter();
+      await speaking(h, false);
+      await h.session.refresh();
+      expect(said(h)).toEqual([]);
+    });
+
+    it("a driver that stopped, or a new conversation, leaves no line behind", async () => {
+      const stopped = await entered();
+      await speaking(stopped, true);
+      await stopped.read(drive("waiting", card()));
+      stopped.stop();
+      await speaking(stopped, false);
+      stopped.start();
+      await stopped.read(null);
+      expect(said(stopped)).toEqual([]);
+      const reset = await entered();
+      await speaking(reset, true);
+      await reset.read(drive("waiting", card()));
+      reset.driver.driverThreadId.mockResolvedValue("chat-00000000eeee");
+      reset.screen(null);
+      await speaking(reset, false);
+      expect(said(reset)).toEqual([]);
+    });
+
+    it("a card it can't read is not announced, and the step still shows", async () => {
+      const h = await entered();
+      await h.read(drive("waiting", { id: "card-1", kind: "send", title: 7 }));
+      await h.read(drive("waiting", "card-1"));
+      await h.read(drive("waiting", card("card-1", " ")));
+      expect(said(h)).toEqual([]);
+      expect(h.states().at(-1)).toMatchObject({ step: "Waiting for you" });
+    });
+  });
+
   it("leaving stops the screen task without waiting for the answer", async () => {
     const h = await entered(task("running"));
     h.driver.stopScreen.mockImplementation(() => new Promise<never>(() => {}));

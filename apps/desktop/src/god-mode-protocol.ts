@@ -33,7 +33,8 @@ export interface GodModeState {
   notice: string;
   /** The driver is working on a request (the pill says Thinking). */
   busy: boolean;
-  /** What it is doing, in words ("Listing chats in atlas…"); "" when it is not working. */
+  /** What it is doing, in words ("Listing chats in atlas…"), or how a screen task stands
+   *  ("Waiting for you", "Paused"); "" when nothing is going on. */
   step: string;
   /** God mode speaks up when chats finish or wait; false after "be quiet" (plan 6). */
   announcements: boolean;

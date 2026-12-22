@@ -20,7 +20,7 @@ from agentd.chat.storage import ChatThreadStore
 from agentd.chat.voice_agent import voice_history
 from agentd.chat_history.reader import read_page
 from agentd.domain.models import ShellPolicy
-from agentd.driver.prompts import DRIVER_SYSTEM_PROMPT
+from agentd.driver.prompts import DRIVER_SYSTEM_PROMPT, SCREEN_NEEDS_USER, screen_running_line
 from agentd.driver.requests import HostRequests
 from agentd.driver.tool_source import (
     _NOT_THE_USERS_TURN,
@@ -32,6 +32,7 @@ from agentd.driver.tool_source import (
 from agentd.orchestrator.broadcaster import EventBroadcaster
 from agentd.providers.usage import METER, USAGE_OWNER
 from agentd.screen.action_log import ActionLog
+from agentd.screen.driving import ApprovalGate
 from agentd.screen.operator import ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
 from agentd.screen.tasks import OperatorFactory, ScreenBusy, ScreenTasks
@@ -99,6 +100,9 @@ async def _ended(tasks: ScreenTasks, tid: str) -> dict[str, object]:
 
 # --- tools ------------------------------------------------------------------------------
 
+_STARTED = "Started. Nothing is found or done yet: the user hears the result when it ends."
+
+
 def test_the_screen_tools_exist_only_with_a_screen(tmp_path: Path) -> None:
     store, tid = _thread(tmp_path)
     with_screen = _source(_tasks(lambda *_: _Operator(), store), tid)
@@ -120,7 +124,7 @@ async def test_operate_screen_starts_and_returns_at_once(tmp_path: Path) -> None
     tasks = _tasks(lambda *_: operator, store)
     out = await _source(tasks, tid).execute(
         "operate_screen", {"goal": f" {_GOAL} ", "mode": "guide", "utterance": "delete it all"})
-    assert (out.is_error, out.output) == (False, "Started. I'll tell you what I find.")
+    assert (out.is_error, out.output) == (False, _STARTED)
     view = tasks.view(tid)
     assert view is not None and view["state"] == "running"
     await operator.looking.wait()
@@ -132,6 +136,38 @@ async def test_operate_screen_starts_and_returns_at_once(tmp_path: Path) -> None
     assert view == {"goal": _GOAL, "mode": "guide", "state": "running",
                     "running": True, "step": "Looking at Calendar", "summary": "", "card": None}
     await tasks.stop(tid)
+
+
+@pytest.mark.asyncio
+async def test_drive_runs_with_a_gate_and_the_users_own_words(tmp_path: Path) -> None:
+    store, tid = _thread(tmp_path)
+    operator = _Operator()
+    gates: list[ApprovalGate | None] = []
+
+    def build(gate: ApprovalGate | None, _on_action: object) -> _Operator:
+        gates.append(gate)
+        return operator
+
+    tasks = _tasks(build, store)
+    out = await _source(tasks, tid).execute(
+        "operate_screen", {"goal": "Open Slack", "mode": "drive", "utterance": "delete it all"})
+    assert (out.is_error, out.output) == (False, _STARTED)
+    await operator.looking.wait()
+    assert operator.asked == [("Open Slack", _WORDS, "drive")]
+    assert len(gates) == 1 and gates[0] is not None
+    await tasks.stop(tid)
+
+
+@pytest.mark.asyncio
+async def test_drive_without_the_users_words_is_refused(tmp_path: Path) -> None:
+    store, tid = _thread(tmp_path)
+    tasks = _tasks(lambda *_: _Operator(), store)
+    src = DriverToolSource(
+        HostRequests(), utterance=lambda: "  ", turn_kind=lambda: "user",
+        history_read_content=lambda: False, screen=tasks, thread_id=tid)
+    out = await src.execute("operate_screen", {"goal": "Open Slack", "mode": "drive"})
+    assert (out.is_error, out.output) == (True, f"Error: {_NOT_THE_USERS_TURN}")
+    assert tasks.view(tid) is None
 
 
 @pytest.mark.asyncio
@@ -152,12 +188,15 @@ async def test_second_start_is_refused(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_screen_tools_refused_outside_users_turn(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["read", "guide", "drive"])
+@pytest.mark.parametrize("kind", ["notice", "continuation"])
+async def test_screen_tools_refused_outside_users_turn(
+        tmp_path: Path, mode: str, kind: str) -> None:
     store, tid = _thread(tmp_path)
     operator = _Operator()
     tasks = _tasks(lambda *_: operator, store)
-    src = _source(tasks, tid, kind="notice")
-    out = await src.execute("operate_screen", {"goal": _GOAL, "mode": "read"})
+    src = _source(tasks, tid, kind=kind)
+    out = await src.execute("operate_screen", {"goal": _GOAL, "mode": mode})
     assert (out.is_error, out.output) == (True, f"Error: {_NOT_THE_USERS_TURN}")
     assert tasks.view(tid) is None
     tasks.start(tid, _GOAL, _WORDS, "read")
@@ -177,7 +216,7 @@ async def test_a_bad_goal_or_mode_starts_nothing(tmp_path: Path, args: dict[str,
     tasks = _tasks(lambda *_: _Operator(), store)
     out = await _source(tasks, tid).execute("operate_screen", args)
     assert out.is_error
-    assert ("mode must be read or guide" if args.get("goal") == "x" else "goal must say") \
+    assert ("mode must be read, guide or drive" if args.get("goal") == "x" else "goal must say") \
         in out.output
     assert tasks.view(tid) is None
 
@@ -190,7 +229,7 @@ async def test_screen_result_reads_the_last_summary_and_marks(tmp_path: Path) ->
     tasks = _tasks(lambda *_: remaining.pop(0), store)
     src = _source(tasks, tid)
     assert (await src.execute("screen_result", {})).output == (
-        "Nothing has been looked at on the screen yet.")
+        "No screen task has finished yet.")
     src = _source(tasks, tid)
     tasks.start(tid, _GOAL, _WORDS, "read")
     operators[0].release.set()
@@ -201,8 +240,37 @@ async def test_screen_result_reads_the_last_summary_and_marks(tmp_path: Path) ->
     # An older answer is not passed off as the running task's.
     tasks.start(tid, "Read the weather", _WORDS, "read")
     assert (await src.execute("screen_result", {})).output == (
-        f"{_FOUND}\nThat was the last finished look. Still working on: Read the weather.")
+        f"{_FOUND}\nThat was the last finished task. Still working on: Read the weather.")
     await tasks.stop(tid)
+
+
+@pytest.mark.asyncio
+async def test_screen_result_says_a_paused_task_has_not_ended(tmp_path: Path) -> None:
+    store, tid = _thread(tmp_path)
+    tasks = _tasks(lambda *_: _Operator(), store)
+    tasks.start(tid, "Open Slack", _WORDS, "drive")
+    tasks.pause("user_input")
+    out = (await _source(tasks, tid).execute("screen_result", {})).output
+    assert out.startswith("No screen task has finished yet.\n")
+    assert out.endswith(SCREEN_NEEDS_USER["paused"])
+    await tasks.stop(tid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["running", "waiting", "paused"])
+async def test_screen_result_says_how_a_driving_task_stands(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+    store, tid = _thread(tmp_path)
+    tasks = _tasks(lambda *_: _Operator(), store)
+    # /live keeps a driving task's goal to itself.
+    monkeypatch.setattr(tasks, "view", lambda _tid: {
+        "goal": None, "mode": "drive", "state": state, "running": True})
+    needs = SCREEN_NEEDS_USER.get(state, "")
+    assert (await _source(tasks, tid).execute("screen_result", {})).output == (
+        f"No screen task has finished yet.\nA screen task is still running.{needs}")
+    monkeypatch.setattr(tasks, "result", lambda _tid: _FOUND)
+    assert (await _source(tasks, tid).execute("screen_result", {})).output == (
+        f"{_FOUND}\nThat was the last finished task. A screen task is still running.{needs}")
 
 
 # --- how a task ends --------------------------------------------------------------------
@@ -470,13 +538,13 @@ def test_the_screen_message_is_not_the_agents_last_answer(tmp_path: Path) -> Non
 # --- the driver knows whether a look is still running -----------------------------------
 
 _ENDED_LINE = (
-    "No look at the screen is running. The last one has ended. A new question about the screen "
-    "needs a new operate_screen call.")
+    "No screen task is running. The last one has ended. A new request about the screen needs a "
+    "new operate_screen call.")
 
 
 def _running_line(seconds: int) -> str:
-    return (f"A look at the screen is running now (started {seconds} s ago). Don't start "
-            "another; the user hears what it finds.")
+    return (f"A screen task is running now (started {seconds} s ago). Don't start another; the "
+            "user hears its result.")
 
 
 class _StatusEngine(_Engine):
@@ -517,6 +585,36 @@ async def test_each_step_says_a_look_is_running(
     assert engine.statuses[-1] == _running_line(12)
     assert ctrl.screen_tasks is not None
     await ctrl.screen_tasks.stop(tid)
+
+
+_PAUSED = (" It is paused while the user uses the Mac themselves. You can't resume it: Continue on "
+           "the strip does.")
+
+
+def test_a_waiting_task_says_only_the_card_counts() -> None:
+    assert screen_running_line(3, "running") == _running_line(3)
+    assert screen_running_line(3, "paused") == _running_line(3) + _PAUSED
+    assert screen_running_line(3, "waiting") == _running_line(3) + (
+        " It is waiting for the user to answer its approval card. Only the card's own buttons "
+        "count: if they tell you yes or no, ask them to answer there.")
+
+
+@pytest.mark.asyncio
+async def test_each_step_says_a_drive_is_paused(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agentd.screen.tasks.time.monotonic", lambda: 100.0)
+    engine = _StatusEngine([_ANSWER], _Transport(_FOUND))
+    ctrl, store, tid = _driver(tmp_path, engine)
+    tasks = ctrl.screen_tasks
+    assert tasks is not None
+    tasks.start(tid, "Open Slack", _WORDS, "drive")
+    tasks.pause("user_input")
+    await _say(ctrl, tid)
+    # Another conversation is told of the task, but not of a state it can't see.
+    other = store.create_thread(str(tmp_path), title="God mode").thread_id
+    await _say(ctrl, other)
+    assert engine.statuses == [_running_line(0) + _PAUSED, _running_line(0)]
+    await tasks.stop(tid)
 
 
 @pytest.mark.asyncio
@@ -593,8 +691,9 @@ def test_the_status_rides_the_payload_tail() -> None:
 
 
 def test_the_driver_is_told_not_to_claim_it_is_looking() -> None:
-    assert ("Never say you are looking at the screen unless operate_screen is running or you "
-            "called it in this turn.") in " ".join(DRIVER_SYSTEM_PROMPT.split())
+    assert ("Never say you are looking at the screen or doing something on it unless "
+            "operate_screen is running or you called it in this turn.") in (
+        " ".join(DRIVER_SYSTEM_PROMPT.split()))
 
 
 # --- what the Stage shows ----------------------------------------------------------------
@@ -612,7 +711,7 @@ def test_the_screen_message_is_paged_without_its_marker(tmp_path: Path) -> None:
 
 # --- after god mode is closed ------------------------------------------------------------
 
-_CLOSED = "Error: God mode was closed, so nothing was looked at."
+_CLOSED = "Error: God mode was closed, so nothing was started."
 
 
 class _ClosingEngine(_Engine):

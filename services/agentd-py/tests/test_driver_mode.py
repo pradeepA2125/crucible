@@ -339,13 +339,25 @@ def test_driver_prompt_says_recheck_and_offers_quiet() -> None:
     assert "set_announcements" in DRIVER_SYSTEM_PROMPT
 
 
-def test_driver_prompt_covers_the_screen_and_promises_only_looking() -> None:
+def test_driver_prompt_covers_the_screen_and_its_three_modes() -> None:
     for tool in SCREEN_TOOLS:
         assert tool in DRIVER_SYSTEM_PROMPT
+    # One worked example for each, with "open" as the smallest thing to be done.
+    for words, mode in (("any meetings today?", "read"), ("where do I click to mute?", "guide"),
+                        ("tell Anna I'm late", "drive"), ("open Slack", "drive")):
+        (example,) = [line for line in DRIVER_SYSTEM_PROMPT.splitlines() if f'"{words}"' in line]
+        assert example.endswith(f'"mode": "{mode}"}}')
+    flat = " ".join(DRIVER_SYSTEM_PROMPT.split())
+    assert 'Use "drive" only when their latest message asks for something to be done' in flat
+    assert "Never say that something was sent, deleted or done on the screen" in flat
     assert "never use the screen for\n  terminals or code editors" in DRIVER_SYSTEM_PROMPT
-    assert "cannot click, type or send" in DRIVER_SYSTEM_PROMPT
+    for old_limit in ("only looks", "cannot click"):
+        assert old_limit not in DRIVER_SYSTEM_PROMPT
     # The front-man is not given what was found, so those questions reach the driver.
     assert "on the user's screen" in DRIVER_VOICE_RULES
+    # Nor can it do anything there, or answer a card for the user.
+    assert "do something in an app" in DRIVER_VOICE_RULES
+    assert "approval card" in DRIVER_VOICE_RULES
 
 
 # --- a bounded driver turn (god mode plan 7, task 2) -----------------------------------

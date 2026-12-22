@@ -3271,11 +3271,14 @@ class ChatController:
             self.screen_tasks.reopen()
 
     def _screen_status(self, thread_id: str) -> str:
-        """What a driver step is told about looking at the screen; "" before any look."""
+        """What a driver step is told about screen tasks; "" before the first one."""
         assert self.screen_tasks is not None
         seconds = self.screen_tasks.running_seconds()
         if seconds is not None:
-            return screen_running_line(seconds)
+            # Another conversation's task: this one knows only that it runs.
+            view = self.screen_tasks.view(thread_id)
+            state = str(view["state"]) if view is not None and view["running"] else "running"
+            return screen_running_line(seconds, state)
         return SCREEN_ENDED_LINE if self._has_looked(thread_id) else ""
 
     def _has_looked(self, thread_id: str) -> bool:
@@ -3303,7 +3306,7 @@ class ChatController:
                               gate=gate, on_action=on_action)
 
     def screen_task(self, thread_id: str) -> dict[str, object] | None:
-        """The driver thread's latest look at the screen, for /live."""
+        """The driver thread's latest screen task, for /live."""
         return self.screen_tasks.view(thread_id) if self.screen_tasks is not None else None
 
     def live_agents(self, thread_id: str) -> list[dict[str, object]]:

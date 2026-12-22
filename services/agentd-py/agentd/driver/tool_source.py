@@ -1,7 +1,7 @@
 """The god mode driver's tools (god mode spec, "The chat tools" and Trust rules 2 to 4).
 
-The driver reads and drives chats in every open project, and can have the user's screen
-looked at. None of these tools does the work: a chat tool asks the desktop app through the
+The driver reads and drives chats in every open project, and can start tasks in the apps on
+the user's screen. None of these tools does the work: a chat tool asks the desktop app through the
 request queue, and the app carries it out against the right project's backend; a screen tool
 starts, stops or reads a task of the screen operator (agentd/screen).
 
@@ -17,8 +17,9 @@ from typing import cast, get_args
 
 from agentd.chat.driven import READING_MAX_CHARS
 from agentd.chat_history.tool_source import CHAT_RESULT_MAX_CHARS, fit_rows
+from agentd.driver.prompts import SCREEN_NEEDS_USER
 from agentd.driver.requests import HostRequestError, HostRequests, HostTimeout
-from agentd.screen.prompts import LookMode
+from agentd.screen.prompts import ScreenMode
 from agentd.screen.tasks import ScreenBusy, ScreenClosed, ScreenTasks
 from agentd.tools.registry import ToolDefinition, ToolOutput
 
@@ -32,14 +33,14 @@ CONTENT_READS = frozenset({"search_chats", "chat_summary", "read_chat", "screen_
 ACTIONS = frozenset({"start_chat", "send_to_chat", "stop_chat", "open_chat"})
 
 _LIST_DEFAULT, _SEARCH_DEFAULT, _PAGE_DEFAULT = 20, 8, 10
-SCREEN_STARTED = "Started. I'll tell you what I find."
+SCREEN_STARTED = "Started. Nothing is found or done yet: the user hears the result when it ends."
 _NOT_THE_USERS_TURN = (
     "only the user can start, change, stop or open work. Tell them what you would do and "
     "wait for them to ask.")
 _BAD_READING = (
     f"reading must say what the user asked for, in at most {READING_MAX_CHARS} characters.")
-_SCREEN_CLOSED = "God mode was closed, so nothing was looked at."
-_BAD_GOAL = f"goal must say what to look for, in at most {READING_MAX_CHARS} characters."
+_SCREEN_CLOSED = "God mode was closed, so nothing was started."
+_BAD_GOAL = f"goal must say what the user asked for, in at most {READING_MAX_CHARS} characters."
 _UNREADABLE = "the desktop app sent an answer this tool could not read."
 # After an action with no clear answer the model must not simply repeat it: the app may
 # have delivered the request and only its answer was late or unreadable.
@@ -111,17 +112,20 @@ _DEFINITIONS = [
                 {"on": {"type": "boolean"}}, ["on"]),
 ]
 _SCREEN_DEFINITIONS = [
-    _definition("operate_screen", "Look at the apps on the user's screen to answer a question "
-                "about them (mode \"read\"), or highlight where something is (mode "
-                "\"guide\"). It only looks: it cannot click, type or send. It starts and "
-                "returns at once; the user hears what was found when it finishes.",
+    _definition("operate_screen", "Start a task in the apps on the user's screen. Mode "
+                "\"read\": look, and answer a question about them. \"guide\": highlight where "
+                "something is. \"drive\": do something in an app (open it, click, type), only "
+                "when the user's latest message asks for that; sending, deleting or buying "
+                "shows them an approval card first. It returns at once; the user hears the "
+                "result when it ends.",
                 {"goal": {"type": "string", "description":
-                          "What to find out or point at, complete enough to act on alone. The "
-                          "user's own words are sent with it automatically."},
-                 "mode": {"type": "string", "enum": list(get_args(LookMode))}},
+                          "The user's request restated, complete enough to act on alone. Their "
+                          "own words are sent with it automatically, and count where the two "
+                          "differ."},
+                 "mode": {"type": "string", "enum": list(get_args(ScreenMode))}},
                 ["goal", "mode"]),
-    _definition("stop_screen", "Stop looking at the screen.", {}, []),
-    _definition("screen_result", "What the last finished look at the screen found.", {}, []),
+    _definition("stop_screen", "Stop the running screen task.", {}, []),
+    _definition("screen_result", "What the last finished screen task found or did.", {}, []),
 ]
 
 
@@ -404,11 +408,11 @@ class DriverToolSource:
         goal, mode = args.get("goal"), args.get("mode")
         if not isinstance(goal, str) or not goal.strip() or len(goal) > READING_MAX_CHARS:
             raise _Refused(_BAD_GOAL)
-        if mode not in get_args(LookMode):
-            raise _Refused("mode must be read or guide.")
+        if mode not in get_args(ScreenMode):
+            raise _Refused("mode must be read, guide or drive.")
         try:
             self._screen_tasks().start(
-                self._thread_id, goal.strip(), utterance, cast(LookMode, mode))
+                self._thread_id, goal.strip(), utterance, cast(ScreenMode, mode))
         except ScreenBusy as busy:
             return self._working_on(busy)
         except ScreenClosed:
@@ -427,10 +431,13 @@ class DriverToolSource:
     async def _screen_result(self, _args: dict[str, object]) -> str:
         tasks = self._screen_tasks()
         summary, latest = tasks.result(self._thread_id), tasks.view(self._thread_id)
-        found = _clip(summary or "Nothing has been looked at on the screen yet.",
+        found = _clip(summary or "No screen task has finished yet.",
                       CHAT_RESULT_MAX_CHARS - _ROW_MAX)
-        if latest is None or latest["state"] != "running":
+        if latest is None or not latest["running"]:
             return found
-        lead = "That was the last finished look. Still working on" if summary else (
-            "Still working on")
-        return f"{found}\n{self._working_on(latest['goal'], lead)}"
+        # A driving task keeps its goal to itself.
+        goal = latest["goal"]
+        now = (self._working_on(goal, "Still working on") if isinstance(goal, str)
+               else "A screen task is still running.")
+        lead = "That was the last finished task. " if summary else ""
+        return f"{found}\n{lead}{now}{SCREEN_NEEDS_USER.get(str(latest['state']), '')}"
