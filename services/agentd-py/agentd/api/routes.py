@@ -1835,6 +1835,10 @@ def build_router(
             _driver_step = getattr(_chat_agent, "driver_step", None)
             if _driver_step is not None and live.turn_active:
                 live.driver_step = _driver_step(thread_id)
+            # A screen task outlives the turn that started it: not gated on turn_active.
+            _screen_task = getattr(_chat_agent, "screen_task", None)
+            if _screen_task is not None:
+                live.screen_task = _screen_task(thread_id)
             _provider_access = getattr(_chat_agent, "provider_access", None)
             if _provider_access is not None:
                 live.provider_access = _provider_access(thread_id)

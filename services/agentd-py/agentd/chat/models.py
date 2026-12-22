@@ -80,6 +80,13 @@ def is_voice_message(message: ChatMessage) -> bool:
     return message.metadata.get("voice") in VOICE_MESSAGE_KINDS
 
 
+def is_screen_message(message: ChatMessage) -> bool:
+    """What a screen task found, written for the user to read. The text comes from their
+    screen, so no model may get it as the agent's own words: the driver reads it only
+    through its screen_result tool, framed."""
+    return "screen_task" in message.metadata
+
+
 class AgentRecord(BaseModel):
     """One sub-agent (spec §3.1) — a `chat_agents` row. v2 makes it a durable record that
     can run more than once (activations), so the model history and the definition it was
@@ -350,6 +357,9 @@ class ThreadLiveState(BaseModel):
     # God mode's driver only: the running turn's last tool and the project it names
     # ({tool, project}); the desktop words it for the Stage. None otherwise.
     driver_step: dict[str, str | None] | None = None
+    # God mode's driver only: the thread's latest look at the screen, running or ended
+    # ({id, goal, mode, state, step, summary}). None when there was none.
+    screen_task: dict[str, object] | None = None
     # The transcript's length: a change the host did not stream triggers a reconcile (§6).
     message_count: int = 0
     # Live teams in the thread (spec v2 §9): slow-changing fields only, so the /live dedup

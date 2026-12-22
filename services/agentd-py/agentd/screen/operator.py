@@ -9,7 +9,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal, TypeVar
+from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -17,7 +17,8 @@ from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.providers.availability import find_context_overflow, is_provider_unavailable
 from agentd.providers.contracts import ModelJsonTransport
 from agentd.providers.plan_access import describe_access_stop, find_access_stop
-from agentd.reasoning.react_common import assistant_turn
+from agentd.providers.side_calls import record_usage
+from agentd.reasoning.react_common import accepts_kwarg, assistant_turn
 from agentd.screen.prompts import (
     CLEARED,
     POINTED,
@@ -49,7 +50,7 @@ _HOST_ERROR_MAX = 300
 _OUT_OF_STEPS = "I ran out of steps before finishing."
 _NO_USABLE_REPLY = "The model kept replying in a way I could not use, so I had to stop."
 _PROVIDER_FAILED = "The model provider returned an error, so I had to stop."
-_STOPPED = "I stopped looking at the screen."
+STOPPED = "I stopped looking at the screen."
 _BAD_ANSWER = "The desktop app sent an answer I could not read."
 
 _Answer = TypeVar("_Answer", bound=BaseModel)
@@ -135,6 +136,13 @@ def _untrusted(tool: str, args: dict[str, object], text: str) -> str:
     return frame_tool_output(tool, args, text).content
 
 
+def _usage_callback(transport: ModelJsonTransport) -> dict[str, Any]:
+    """Some transports report tokens only through on_usage, and not every one takes it. Ask
+    the transport itself: the rate limiter around it accepts any keyword."""
+    target = getattr(transport, "wrapped", transport).generate_json
+    return {"on_usage": record_usage} if accepts_kwarg(target, "on_usage") else {}
+
+
 class ScreenOperator:
     def __init__(self, requests: HostRequests, transport: ModelJsonTransport, model: str, *,
                  max_steps: int = 20) -> None:
@@ -156,7 +164,7 @@ class ScreenOperator:
             return ScreenOutcome("failed", str(exc), run.steps)
         except asyncio.CancelledError:
             await self._clear_after_stop()
-            return ScreenOutcome("stopped", _STOPPED, run.steps)
+            return ScreenOutcome("stopped", STOPPED, run.steps)
         return ScreenOutcome("done", summary, run.steps)
 
     async def _work(self, run: _Run) -> str:
@@ -190,7 +198,8 @@ class ScreenOperator:
                 system_instructions=run.system_prompt,
                 user_payload=build_step_payload(
                     run.goal, run.utterance, run.mode, run.history,
-                    step=run.steps, max_steps=self._max_steps))
+                    step=run.steps, max_steps=self._max_steps),
+                **_usage_callback(self._transport))
         except Exception as exc:
             stop = find_access_stop(exc)
             if stop is not None:

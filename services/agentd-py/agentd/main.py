@@ -472,6 +472,10 @@ if _driver_requests is not None:
         _driver_requests, _chat_thread_store, _chat_workspace_path,
         screen_requests=getattr(_chat_agent, "screen_requests", None)))
 
+_screen_tasks = getattr(_chat_agent, "screen_tasks", None)
+if _screen_tasks is not None:
+    app.router.add_event_handler("shutdown", _screen_tasks.shutdown)
+
 # A turn that was running when the last process died is recorded as failed, so its chat
 # does not keep showing the outcome of the turn before it.
 # Chats an older build stored with no workspace would leave project activity unknown,

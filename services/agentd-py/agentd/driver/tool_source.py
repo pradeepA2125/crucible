@@ -1,8 +1,9 @@
 """The god mode driver's tools (god mode spec, "The chat tools" and Trust rules 2 to 4).
 
-The driver reads and drives chats in every open project and can do nothing else. None of
-these tools does the work: each asks the desktop app through the request queue, and the app
-carries it out against the right project's backend.
+The driver reads and drives chats in every open project, and can have the user's screen
+looked at. None of these tools does the work: a chat tool asks the desktop app through the
+request queue, and the app carries it out against the right project's backend; a screen tool
+starts, stops or reads a task of the screen operator (agentd/screen).
 
 Two things are decided here and never by the model. A send carries the user's own latest
 message word for word, so the receiving chat stores what the user said, not a paraphrase.
@@ -12,17 +13,22 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from typing import cast, get_args
 
 from agentd.chat.driven import READING_MAX_CHARS
-from agentd.chat_history.tool_source import fit_rows
+from agentd.chat_history.tool_source import CHAT_RESULT_MAX_CHARS, fit_rows
 from agentd.driver.requests import HostRequestError, HostRequests, HostTimeout
+from agentd.screen.prompts import ScreenMode
+from agentd.screen.tasks import ScreenBusy, ScreenTasks
 from agentd.tools.registry import ToolDefinition, ToolOutput
 
 logger = logging.getLogger(__name__)
 
 DRIVER_TOOLS = ("list_projects", "list_chats", "search_chats", "chat_summary", "read_chat",
                 "start_chat", "send_to_chat", "stop_chat", "open_chat", "set_announcements")
-CONTENT_READS = frozenset({"search_chats", "chat_summary", "read_chat"})
+SCREEN_TOOLS = ("operate_screen", "stop_screen", "screen_result")
+CONTENT_READS = frozenset({"search_chats", "chat_summary", "read_chat", "screen_result"})
+# Carried out by the app, so an unclear answer gets _MAYBE_DONE. The screen tools are not.
 ACTIONS = frozenset({"start_chat", "send_to_chat", "stop_chat", "open_chat"})
 
 _LIST_DEFAULT, _SEARCH_DEFAULT, _PAGE_DEFAULT = 20, 8, 10
@@ -31,6 +37,7 @@ _NOT_THE_USERS_TURN = (
     "wait for them to ask.")
 _BAD_READING = (
     f"reading must say what the user asked for, in at most {READING_MAX_CHARS} characters.")
+_BAD_GOAL = f"goal must say what to look for, in at most {READING_MAX_CHARS} characters."
 _UNREADABLE = "the desktop app sent an answer this tool could not read."
 # After an action with no clear answer the model must not simply repeat it: the app may
 # have delivered the request and only its answer was late or unreadable.
@@ -100,6 +107,19 @@ _DEFINITIONS = [
                 "or waiting off (on=false) or back on (on=true), only when the user asks. Off "
                 "lasts until god mode is next turned on.",
                 {"on": {"type": "boolean"}}, ["on"]),
+]
+_SCREEN_DEFINITIONS = [
+    _definition("operate_screen", "Look at the apps on the user's screen to answer a question "
+                "about them (mode \"read\"), or highlight where something is (mode "
+                "\"guide\"). It only looks: it cannot click, type or send. It starts and "
+                "returns at once; the user hears what was found when it finishes.",
+                {"goal": {"type": "string", "description":
+                          "What to find out or point at, complete enough to act on alone. The "
+                          "user's own words are sent with it automatically."},
+                 "mode": {"type": "string", "enum": list(get_args(ScreenMode))}},
+                ["goal", "mode"]),
+    _definition("stop_screen", "Stop looking at the screen.", {}, []),
+    _definition("screen_result", "What the last finished look at the screen found.", {}, []),
 ]
 
 
@@ -175,28 +195,32 @@ class DriverToolSource:
 
     def __init__(self, requests: HostRequests, *, utterance: Callable[[], str],
                  turn_kind: Callable[[], str],
-                 history_read_content: Callable[[], bool]) -> None:
+                 history_read_content: Callable[[], bool],
+                 screen: ScreenTasks | None = None, thread_id: str = "") -> None:
         self._requests = requests
         self._utterance = utterance
         self._turn_kind = turn_kind
         self._history_read_content = history_read_content
         self._read_content = False
+        self._screen = screen
+        self._thread_id = thread_id
 
     @property
     def marked(self) -> bool:
-        """This conversation has read chat content, now or in the history still replayed.
+        """This conversation has read chat content, or what was found on the screen, now or
+        in the history still replayed.
         Listing projects and chats does not count: routing by titles and status is not
         reading (Pradeep's decision, spec Trust rule 4)."""
         return self._read_content or self._history_read_content()
 
     def definitions(self) -> list[ToolDefinition]:
-        return list(_DEFINITIONS)
+        return _DEFINITIONS + (_SCREEN_DEFINITIONS if self._screen is not None else [])
 
     def owns(self, tool: str) -> bool:
-        return tool in DRIVER_TOOLS
+        return tool in DRIVER_TOOLS or (self._screen is not None and tool in SCREEN_TOOLS)
 
     async def execute(self, tool: str, args: dict[str, object]) -> ToolOutput:
-        handler = getattr(self, f"_{tool}", None) if tool in DRIVER_TOOLS else None
+        handler = getattr(self, f"_{tool}", None) if self.owns(tool) else None
         if handler is None:
             return ToolOutput(output=f"Error: unknown tool '{tool}'", is_error=True)
         unclear = _MAYBE_DONE if tool in ACTIONS else ""
@@ -366,3 +390,43 @@ class DriverToolSource:
             "open_chat", self._targeted(args, self._users_turn()))
         return ("Opened." if _get(result, "opened")
                 else "The app could not open that chat right now.")
+
+    # --- the screen ----------------------------------------------------------------
+
+    def _screen_tasks(self) -> ScreenTasks:
+        assert self._screen is not None  # owns() offers these tools only with one
+        return self._screen
+
+    async def _operate_screen(self, args: dict[str, object]) -> str:
+        utterance = self._users_turn()
+        goal, mode = args.get("goal"), args.get("mode")
+        if not isinstance(goal, str) or not goal.strip() or len(goal) > READING_MAX_CHARS:
+            raise _Refused(_BAD_GOAL)
+        if mode not in get_args(ScreenMode):
+            raise _Refused("mode must be read or guide.")
+        try:
+            self._screen_tasks().start(
+                self._thread_id, goal.strip(), utterance, cast(ScreenMode, mode))
+        except ScreenBusy as busy:
+            return self._working_on(busy)
+        return "Started. I'll tell you what I find."
+
+    @staticmethod
+    def _working_on(goal: object, lead: str = "I'm still working on") -> str:
+        return f"{lead}: {_clip(goal, _ERROR_MAX).rstrip('.')}."
+
+    async def _stop_screen(self, _args: dict[str, object]) -> str:
+        self._users_turn()
+        stopped = await self._screen_tasks().stop(self._thread_id)
+        return "Stopped." if stopped else "Nothing is running on the screen."
+
+    async def _screen_result(self, _args: dict[str, object]) -> str:
+        tasks = self._screen_tasks()
+        summary, latest = tasks.result(self._thread_id), tasks.view(self._thread_id)
+        found = _clip(summary or "Nothing has been looked at on the screen yet.",
+                      CHAT_RESULT_MAX_CHARS - _ROW_MAX)
+        if latest is None or latest["state"] != "running":
+            return found
+        lead = "That was the last finished look. Still working on" if summary else (
+            "Still working on")
+        return f"{found}\n{self._working_on(latest['goal'], lead)}"

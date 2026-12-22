@@ -57,6 +57,7 @@ class _Model:
         image_attachments: object = None, image_assets: object = None,
         on_thinking: Callable[[str], None] | None = None,
         on_retry: Callable[[int, int, str, str], None] | None = None,
+        on_usage: Callable[[int, int], None] | None = None,
     ) -> dict[str, object]:
         self.payloads.append(user_payload)
         self.schemas.append(schema)

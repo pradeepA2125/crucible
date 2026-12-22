@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 from uuid import uuid4
 
 from agentd.approvals.auto_gate import AutoGate, is_control_key
@@ -80,6 +80,7 @@ from agentd.chat.models import (
     NoticeRecord,
     PendingGate,
     TurnOutcome,
+    is_screen_message,
     is_voice_message,
 )
 from agentd.chat.protected_paths import (
@@ -110,6 +111,7 @@ from agentd.memory.models import ObservedPrompt
 from agentd.performance import mark, profile_async, profile_workspace_turn, span
 from agentd.prompting.tagged import RenderContext
 from agentd.providers.availability import ProviderUnavailable
+from agentd.providers.contracts import ModelJsonTransport
 from agentd.providers.plan_access import (
     ProviderAccessStopped,
     access_payload,
@@ -120,6 +122,8 @@ from agentd.providers.rate_limit import CALL_PRIORITY
 from agentd.providers.usage import METER, USAGE_OWNER, Usage
 from agentd.runtime.artifacts import chat_turn_artifacts_root
 from agentd.sandbox.runtime import SandboxRuntime
+from agentd.screen.operator import ScreenOperator
+from agentd.screen.tasks import ScreenTasks
 from agentd.skills.loader import UNTRUSTED_SKILLS_TEXT, SkillCatalogLoader
 from agentd.skills.tool_source import SkillToolSource, cap_skill_body
 from agentd.subagents.agent_files import AgentCatalogLoader
@@ -560,6 +564,9 @@ class ChatController:
         self.driver_requests = driver_requests
         # Driver mode only: a second lane to the app for screen operations.
         self.screen_requests = screen_requests
+        self.screen_tasks = (
+            ScreenTasks(partial(self._screen_operator, screen_requests), thread_store)
+            if screen_requests is not None else None)
         # Driver mode: what the user said most recently when that was an answer to a
         # clarify card, which is stored as a breadcrumb and not as a user message.
         self._driver_utterance: dict[str, str] = {}
@@ -878,7 +885,8 @@ class ChatController:
         thread = self._store.get_thread(thread_id)
         answer_id = next((m.id for m in reversed(thread.messages if thread else [])
                           if m.role == "agent" and m.type == "text" and m.content.strip()
-                          and not m.metadata.get("breadcrumb") and not is_voice_message(m)), None)
+                          and not m.metadata.get("breadcrumb") and not is_voice_message(m)
+                          and not is_screen_message(m)), None)
         self._save_voice_message(thread_id, ChatMessage(
             role="agent", content=spoken, metadata={"voice": "narration", "answer_id": answer_id}))
         return spoken
@@ -984,7 +992,8 @@ class ChatController:
                 self.driver_requests,
                 utterance=partial(self._driver_users_words, thread_id),
                 turn_kind=lambda: self._turn_kinds.get(thread_id, "user"),
-                history_read_content=partial(self._driver_has_read_content, thread_id))])
+                history_read_content=partial(self._driver_has_read_content, thread_id),
+                screen=self.screen_tasks, thread_id=thread_id)])
         sources: list[object] = [BuiltinToolSource(
             shadow_root=Path(self._workspace_path),
             real_workspace_path=Path(self._workspace_path),
@@ -2857,9 +2866,10 @@ class ChatController:
         return ""
 
     def _driver_has_read_content(self, thread_id: str) -> bool:
-        """Earlier in this driver conversation a chat was searched, summarised or read, so
-        its text may still be in context: in the replayed history, or folded into the
-        compaction summary once that history was evicted."""
+        """Earlier in this driver conversation a chat was searched, summarised or read, or
+        what was found on the screen was read, so that text may still be in context: in the
+        replayed history, or folded into the compaction summary once that history was
+        evicted."""
         thread = self._store.get_thread(thread_id)
         history = (thread.controller_conversation_history if thread is not None else None) or []
         if any(entry.get("role") == "tool_result" and entry.get("tool") in CONTENT_READS
@@ -3240,6 +3250,18 @@ class ChatController:
         project = last.arguments.get("project")
         return {"tool": last.tool_name,
                 "project": project[:200] if isinstance(project, str) and project else None}
+
+    def _screen_operator(self, requests: HostRequests) -> ScreenOperator:
+        # Built per task, on the provider configured when it starts.
+        source = self._conversation_transport()
+        if source is None:
+            raise RuntimeError("no provider is configured for the screen operator")
+        transport, model = source
+        return ScreenOperator(requests, cast(ModelJsonTransport, transport), model)
+
+    def screen_task(self, thread_id: str) -> dict[str, object] | None:
+        """The driver thread's latest look at the screen, for /live."""
+        return self.screen_tasks.view(thread_id) if self.screen_tasks is not None else None
 
     def live_agents(self, thread_id: str) -> list[dict[str, object]]:
         """/live's roster (spec §6): agents that are live, or that ended since the user's

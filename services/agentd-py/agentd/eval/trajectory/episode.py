@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from agentd.chat.models import ChatMessage, is_voice_message
+from agentd.chat.models import ChatMessage, is_screen_message, is_voice_message
 from agentd.chat.storage import ChatThreadStore
 from agentd.runtime.artifacts import chat_turn_artifacts_root
 
@@ -112,7 +112,7 @@ def _is_answer(message: ChatMessage) -> bool:
     meta = message.metadata or {}
     return (message.role == "agent" and message.type == "text" and bool(message.content.strip())
             and not meta.get("breadcrumb") and not meta.get("tool_events")
-            and not is_voice_message(message))
+            and not is_voice_message(message) and not is_screen_message(message))
 
 
 def build_episode(store: ChatThreadStore, workspace_path: Path, thread_id: str, *,

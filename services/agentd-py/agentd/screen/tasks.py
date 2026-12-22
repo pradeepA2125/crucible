@@ -1,0 +1,135 @@
+"""Screen tasks: one run of the screen operator at a time, on its own asyncio task, so the
+driver's turn that asked for it ends while it is still looking.
+
+There is one screen, so there is one running task in the whole backend, whichever
+conversation started it. Its summary is text derived from the screen: untrusted. The message
+appended to the transcript is for the user to read (see `is_screen_message`); a model gets
+the summary only through the driver's `screen_result` tool, framed."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
+from typing import Literal
+
+from agentd.chat.models import ChatMessage
+from agentd.chat.storage import ChatThreadStore
+from agentd.providers.usage import METER, USAGE_OWNER
+from agentd.screen.operator import STOPPED, ScreenOperator, ScreenOutcome
+from agentd.screen.prompts import ScreenMode
+
+logger = logging.getLogger(__name__)
+
+_FAILED = "Something went wrong while I was looking at the screen."
+
+
+class ScreenBusy(Exception):
+    """A screen task is already running. str() is its goal."""
+
+
+@dataclass
+class _ScreenTask:
+    id: str
+    thread_id: str
+    goal: str
+    mode: ScreenMode
+    state: Literal["running", "done", "failed", "stopped"] = "running"
+    step: str = ""
+    summary: str = ""
+
+    def note_step(self, text: str) -> None:
+        self.step = text
+
+    def view(self) -> dict[str, object]:
+        return {"id": self.id, "goal": self.goal, "mode": self.mode, "state": self.state,
+                "step": self.step, "summary": self.summary}
+
+
+def _usage_owner(thread_id: str) -> str:
+    return f"screen:{thread_id}"
+
+
+async def _look(operator: ScreenOperator, task: _ScreenTask, utterance: str) -> ScreenOutcome:
+    # Local to this asyncio task: the driver's turn keeps its own owner, and with it its own
+    # counts and prompt-cache stream.
+    USAGE_OWNER.set(_usage_owner(task.thread_id))
+    return await operator.run(task.goal, utterance, task.mode, task.note_step)
+
+
+def _outcome(task: _ScreenTask, ended: asyncio.Task[ScreenOutcome]) -> ScreenOutcome:
+    if ended.cancelled():  # before its first step: the operator never got to say so
+        return ScreenOutcome("stopped", STOPPED, 0)
+    error = ended.exception()
+    if error is not None:
+        # The type only: a message can quote text from the user's screen.
+        logger.error("[screen] task %s failed: %s", task.id, type(error).__name__)
+        return ScreenOutcome("failed", _FAILED, 0)
+    return ended.result()
+
+
+class ScreenTasks:
+    def __init__(self, operator: Callable[[], ScreenOperator], store: ChatThreadStore) -> None:
+        self._operator = operator
+        self._store = store
+        # The running task; holding the asyncio task keeps it from being collected.
+        self._running: tuple[_ScreenTask, asyncio.Task[ScreenOutcome]] | None = None
+        self._latest: dict[str, _ScreenTask] = {}  # by thread, kept after the task ends
+        self._results: dict[str, str] = {}
+
+    def start(self, thread_id: str, goal: str, utterance: str, mode: ScreenMode) -> str:
+        """Start looking and return the task's id. Sync: nothing can start between the
+        check and the start."""
+        if self._running is not None:
+            raise ScreenBusy(self._running[0].goal)
+        operator = self._operator()
+        task = _ScreenTask(f"scr-{uuid.uuid4().hex[:8]}", thread_id, goal, mode)
+        running = asyncio.create_task(_look(operator, task, utterance))
+        self._running = (task, running)
+        self._latest[thread_id] = task
+        # A callback, not code in the coroutine: a task cancelled before its first step
+        # never enters its coroutine, and this still runs.
+        running.add_done_callback(partial(self._finish, task))
+        return task.id
+
+    async def stop(self, thread_id: str) -> bool:
+        """Stop the running task; False when there was none to stop. It is stopped whichever
+        conversation started it: after a reset, the user asks from a new one."""
+        if self._running is None:
+            return False
+        task, running = self._running
+        logger.info("[screen] stopping task %s of %s, asked from %s",
+                    task.id, task.thread_id, thread_id)
+        running.cancel()
+        await asyncio.wait({running})
+        return task.state == "stopped"  # it may have ended by itself just before
+
+    async def shutdown(self) -> None:
+        if self._running is not None:
+            await self.stop(self._running[0].thread_id)
+
+    def view(self, thread_id: str) -> dict[str, object] | None:
+        """The thread's latest task, running or ended."""
+        task = self._latest.get(thread_id)
+        return task.view() if task is not None else None
+
+    def result(self, thread_id: str) -> str | None:
+        """The summary of the thread's last ended task."""
+        return self._results.get(thread_id)
+
+    def _finish(self, task: _ScreenTask, ended: asyncio.Task[ScreenOutcome]) -> None:
+        outcome = _outcome(task, ended)
+        self._running = None
+        task.state, task.summary = outcome.state, outcome.summary
+        self._results[task.thread_id] = outcome.summary
+        try:
+            self._store.add_thread_usage(
+                task.thread_id, METER.take(_usage_owner(task.thread_id)))
+            self._store.append_message(task.thread_id, ChatMessage(
+                role="agent", content=f"🖥 {outcome.summary}",
+                metadata={"screen_task": task.id, "state": outcome.state}))
+        except Exception as exc:  # noqa: BLE001 — the task has ended; only its record is lost
+            logger.error("[screen] could not save the result of task %s: %s",
+                         task.id, type(exc).__name__)

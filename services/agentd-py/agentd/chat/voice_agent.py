@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agentd.chat.conversation import TransportSource
-from agentd.chat.models import ChatMessage, is_voice_message
+from agentd.chat.models import ChatMessage, is_screen_message, is_voice_message
 from agentd.providers.plan_access import PlanUnsupportedCapability, ProviderAccessStopped
 from agentd.providers.reasoning_effort import EFFORT_OVERRIDE
 from agentd.providers.side_calls import low_effort, record_usage, small_plan_model
@@ -188,11 +188,12 @@ def _collapse(text: str, limit: int) -> str:
 
 def voice_history(messages: Sequence[ChatMessage]) -> list[dict[str, str]]:
     """Conversation text the voice agent may see: user and agent text messages, including
-    the saved voice exchanges and narrations (never breadcrumbs, cards or pills-only rows);
-    newest kept. What was spoken aloud is labelled "voice", so the voice agent can tell its
-    own words from the coding agent's written answers."""
+    the saved voice exchanges and narrations (never breadcrumbs, cards, pills-only rows or
+    what a screen task found); newest kept. What was spoken aloud is labelled "voice", so the
+    voice agent can tell its own words from the coding agent's written answers."""
     texts = [m for m in messages
-             if m.type == "text" and not m.metadata.get("breadcrumb") and m.content.strip()]
+             if m.type == "text" and not m.metadata.get("breadcrumb") and m.content.strip()
+             and not is_screen_message(m)]
     latest_answer = next((m for m in reversed(texts)
                           if m.role == "agent" and not is_voice_message(m)), None)
     entries: list[dict[str, str]] = []

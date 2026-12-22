@@ -18,13 +18,14 @@ from agentd.chat.storage import ChatThreadStore
 from agentd.domain.models import ShellPolicy
 from agentd.driver.prompts import DRIVER_SYSTEM_PROMPT, DRIVER_VOICE_RULES, driver_step_hint
 from agentd.driver.requests import HostRequests
-from agentd.driver.tool_source import DRIVER_TOOLS
+from agentd.driver.tool_source import DRIVER_TOOLS, SCREEN_TOOLS
 from agentd.orchestrator.broadcaster import EventBroadcaster
 from agentd.subagents.framing import FRAMING_SENTENCE
 from tests.test_driver_tool_source import _Host
 
 _ANSWER = {"type": "answer", "thought": "t", "answer": "ok"}
 _TYPES = ["tool_calls", "answer", "clarify", "progress"]
+_ALL_TOOLS = sorted(DRIVER_TOOLS + SCREEN_TOOLS)
 
 
 @pytest.fixture(autouse=True)
@@ -54,7 +55,8 @@ def _driver(tmp_path: Path, engine, requests: HostRequests,  # type: ignore[no-u
     ctrl = ChatController(
         workspace_path=str(tmp_path), reasoning_engine=engine, thread_store=store,
         orchestrator=None, broadcaster=EventBroadcaster(), retrieval_client=None,
-        shell_policy=ShellPolicy.ALLOW_ALL, driver_requests=requests)
+        shell_policy=ShellPolicy.ALLOW_ALL, driver_requests=requests,
+        screen_requests=HostRequests())
     return ctrl, store, tid
 
 
@@ -85,7 +87,7 @@ def test_the_driver_registry_is_exactly_the_driver_tools(
         monkeypatch.setenv(flag, "1")
     ctrl, _store, tid = _driver(tmp_path, _Recording([_ANSWER]), HostRequests())
     names = [d.name for d in ctrl._build_registry(thread_id=tid).definitions()]
-    assert sorted(names) == sorted(DRIVER_TOOLS)
+    assert sorted(names) == _ALL_TOOLS
     assert ctrl.driver_requests is not None
 
 
@@ -114,7 +116,7 @@ async def test_a_driver_turn_runs_in_the_driver_phase_with_only_its_tools(tmp_pa
     seen = engine.seen[0]
     assert seen["phase"] == "DRIVER"
     assert list(seen["allowed_types"]) == _TYPES
-    assert sorted(t["name"] for t in seen["tool_definitions"]) == sorted(DRIVER_TOOLS)
+    assert sorted(t["name"] for t in seen["tool_definitions"]) == _ALL_TOOLS
 
 
 @pytest.mark.asyncio
@@ -231,7 +233,7 @@ def test_the_factory_builds_a_driver_that_writes_no_memories(
     assert handler.screen_requests is not handler.driver_requests
     tid = handler._store.create_thread(str(tmp_path), "God mode").thread_id
     assert sorted(d.name for d in handler._build_registry(thread_id=tid).definitions()) == (
-        sorted(DRIVER_TOOLS))
+        _ALL_TOOLS)
     # The driver's conversation is full of other chats' content: none of it is stored or
     # recalled as memory.
     assert handler._memory_harness.memory_tool_source(tid) is None
@@ -255,7 +257,7 @@ def test_an_ordinary_backend_is_untouched(
     tid = handler._store.create_thread(str(tmp_path), "A").thread_id
     names = {d.name for d in handler._build_registry(thread_id=tid).definitions()}
     assert "read_file" in names
-    assert not names & set(DRIVER_TOOLS)
+    assert not names & set(_ALL_TOOLS)
 
 
 @pytest.mark.asyncio
@@ -335,6 +337,15 @@ def test_an_ordinary_backend_front_man_has_no_extra_rules(
 def test_driver_prompt_says_recheck_and_offers_quiet() -> None:
     assert "call list_projects or list_chats again" in DRIVER_SYSTEM_PROMPT
     assert "set_announcements" in DRIVER_SYSTEM_PROMPT
+
+
+def test_driver_prompt_covers_the_screen_and_promises_only_looking() -> None:
+    for tool in SCREEN_TOOLS:
+        assert tool in DRIVER_SYSTEM_PROMPT
+    assert "never use the screen for\n  terminals or code editors" in DRIVER_SYSTEM_PROMPT
+    assert "cannot click, type or send" in DRIVER_SYSTEM_PROMPT
+    # The front-man is not given what was found, so those questions reach the driver.
+    assert "on the user's screen" in DRIVER_VOICE_RULES
 
 
 # --- a bounded driver turn (god mode plan 7, task 2) -----------------------------------

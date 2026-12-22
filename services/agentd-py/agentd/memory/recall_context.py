@@ -32,7 +32,7 @@ def previous_closing(messages: Iterable[Mapping[str, object]]) -> str:
     for message in messages:
         metadata = message.get("metadata")
         if isinstance(metadata, Mapping) and (any(metadata.get(key) for key in (
-            "system_notice", "breadcrumb", "progress", "inflight_turn_id",
+            "system_notice", "breadcrumb", "progress", "inflight_turn_id", "screen_task",
         )) or metadata.get("voice") in VOICE_MESSAGE_KINDS):
             continue
         if message.get("role") == "agent" and message.get("type", "text") == "text":
