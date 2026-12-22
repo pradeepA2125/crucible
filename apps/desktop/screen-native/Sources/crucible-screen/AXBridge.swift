@@ -46,6 +46,9 @@ struct AXElement: RawElement {
         guard let list = attribute(kAXChildrenAttribute) as? [AXUIElement] else { return [] }
         return list.map { AXElement(element: $0, budget: budget) }
     }
+    /// Whether an app says its family's switch is on; nil when it doesn't say.
+    func isSwitchOn(_ family: AppFamily) -> Bool? { attribute(family.switchAttribute) as? Bool }
+
     /// An app's focused window, else its first window.
     var window: AXElement? {
         if let focused = attribute(kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() {
@@ -69,12 +72,31 @@ enum Observer {
         }
     }
 
-    static func parentPid(_ pid: Int32) -> Int32 {
+    private static func processInfo(_ pid: Int32) -> kinfo_proc? {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return 0 }
-        return info.kp_eproc.e_ppid
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        return info
+    }
+
+    static func parentPid(_ pid: Int32) -> Int32 { processInfo(pid)?.kp_eproc.e_ppid ?? 0 }
+
+    static func processStart(_ pid: Int32) -> ProcessStart? {
+        processInfo(pid).map {
+            ProcessStart(seconds: $0.kp_proc.p_starttime.tv_sec, microseconds: $0.kp_proc.p_starttime.tv_usec)
+        }
+    }
+
+    /// From what is in the app's bundle, never its name.
+    private static func family(_ pid: Int32) -> AppFamily? {
+        guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return nil }
+        let frameworks = bundle.appendingPathComponent("Contents/Frameworks").path
+        // A folder that isn't there or can't be read holds nothing that tells a family.
+        func names(in folder: String) -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] }
+        return appFamily(frameworkPaths: names(in: frameworks).filter { $0.hasSuffix(".framework") }.flatMap { framework in
+            [framework] + names(in: "\(frameworks)/\(framework)/Helpers").map { "\(framework)/Helpers/\($0)" }
+        })
     }
 
     static func ancestry(_ pid: Int32) -> [Int32] {
@@ -108,7 +130,7 @@ enum Observer {
         return .apps(id: id, apps: appsFrontToBack(infos, windows: windows, refusals: refusals))
     }
 
-    static func observe(id: String, app query: String?, maxElements: Int, refusals: RefusalList) -> Response {
+    static func observe(id: String, app query: String?, maxElements: Int, refusals: RefusalList, switched: SwitchedApps) -> Response {
         let target: AppRef
         var ownerName: String?
         if let query {
@@ -132,13 +154,34 @@ enum Observer {
             return .error(id: id, error: reason)
         }
         let budget = ReadBudget(seconds: observeBudgetSeconds)
-        let root = AXElement(element: AXUIElementCreateApplication(target.pid), budget: budget).window
+        let application = AXElement(element: AXUIElementCreateApplication(target.pid), budget: budget)
+        let root = application.window
         let info = root.map { WindowInfo(title: $0.label, frame: $0.frame) }
         // Checked first: a window that could not be asked for is not a missing window.
         if budget.isSpent { return .error(id: id, error: "\(target.name) isn't responding.") }
         guard let root, let info else { return .error(id: id, error: "\(target.name) has no open window.") }
-        let (records, truncated) = serialize(root: root, maxElements: maxElements, maxDepth: defaultMaxDepth,
-                                             shouldStop: { budget.isSpent })
-        return .observation(id: id, app: target, window: info, elements: records, truncated: truncated)
+        func look() -> (records: [ElementRecord], truncated: Bool, hasWebContent: Bool) {
+            serialize(root: root, maxElements: maxElements, maxDepth: defaultMaxDepth, shouldStop: { budget.isSpent })
+        }
+        var seen = look()
+        if let family = family(target.pid) {
+            let wait = ContentWait()
+            let isOn = isAlreadyOn(family, attribute: application.isSwitchOn(family), hasWebContent: seen.hasWebContent)
+            // An app that stopped answering didn't say whether it was on, so it is left alone.
+            if !isOn && !budget.isSpent {
+                switched.turnOn(pid: target.pid, family: family)
+            }
+            // The switch takes effect after two seconds. Being asked for its role makes Chromium
+            // start building the tree for web content at once (`accessibilityRole` in its application class).
+            _ = application.role
+            while let pause = wait.pause(hasWebContent: seen.hasWebContent, budget: budget) {
+                Thread.sleep(forTimeInterval: pause)
+                let next = look()
+                // A look the time limit cut short can hold less than the one before it.
+                if !budget.isSpent || next.records.count >= seen.records.count { seen = next }
+            }
+            if !seen.hasWebContent { seen.truncated = true }
+        }
+        return .observation(id: id, app: target, window: info, elements: seen.records, truncated: seen.truncated)
     }
 }

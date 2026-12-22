@@ -44,6 +44,7 @@ public struct ElementRecord: Codable, Equatable {
 }
 
 public let secureSubrole = "AXSecureTextField"
+let webAreaRole = "AXWebArea"
 public let defaultMaxElements = 400
 public let defaultMaxDepth = 30
 /// A text editor's value can be a whole document; one element must not carry megabytes.
@@ -69,26 +70,41 @@ public final class ReadBudget {
     public var isSpent: Bool { isAppHung || now() >= deadline }
 }
 
+/// How deep elements may be nested in all, bare groups included, so a tree that loops still ends.
+let maxNesting = 200
+
 /// Depth-first walk. A secure field is reported but its value and what is inside it are never read,
 /// so a password cannot reach the model whatever the caller does with the result.
+///
+/// A group without name, value or subrole says nothing, and web pages nest dozens of them: it is
+/// left out and counts for neither limit, only for `maxNesting`. The root is always listed.
+/// `hasWebContent` is true when a web area had something listed inside it.
 public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
                       maxTextLength: Int = defaultMaxTextLength,
-                      shouldStop: () -> Bool = { false }) -> (records: [ElementRecord], truncated: Bool) {
+                      shouldStop: () -> Bool = { false }) -> (records: [ElementRecord], truncated: Bool, hasWebContent: Bool) {
     var records: [ElementRecord] = []
     var truncated = false
+    var hasWebContent = false
 
-    func visit(_ element: RawElement, depth: Int) {
+    func visit(_ element: RawElement, depth: Int, nesting: Int, isInWebArea: Bool) {
         if records.count >= maxElements || shouldStop() { truncated = true; return }
-        let isSecure = element.subrole == secureSubrole
+        let role = element.role, subrole = element.subrole
+        let isSecure = subrole == secureSubrole
         let label = clip(element.label, maxLength: maxTextLength)
         let value = clip(isSecure ? nil : element.value, maxLength: maxTextLength)
-        let record = ElementRecord(
-            id: "e\(records.count + 1)", role: element.role, label: label.text,
-            value: value.text, enabled: element.enabled,
-            frame: element.frame, secure: isSecure, clipped: label.clipped || value.clipped)
-        // Stopped part-way through this element: it may be half read, so leave it out.
+        let isBareGroup = nesting > 0 && role == "AXGroup" && subrole == nil && label.text == nil && value.text == nil
+        if !isBareGroup {
+            let record = ElementRecord(
+                id: "e\(records.count + 1)", role: role, label: label.text,
+                value: value.text, enabled: element.enabled,
+                frame: element.frame, secure: isSecure, clipped: label.clipped || value.clipped)
+            // Stopped part-way through this element: it may be half read, so leave it out.
+            if shouldStop() { truncated = true; return }
+            records.append(record)
+            if isInWebArea && role != webAreaRole { hasWebContent = true }
+        }
+        // An unanswered read can also make a group look bare.
         if shouldStop() { truncated = true; return }
-        records.append(record)
         if isSecure { return }
         let children = element.children
         if children.isEmpty {
@@ -96,12 +112,13 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
             if shouldStop() { truncated = true }
             return
         }
-        if depth >= maxDepth { truncated = true; return }
+        if nesting >= maxNesting || (!isBareGroup && depth >= maxDepth) { truncated = true; return }
         for child in children {
             if records.count >= maxElements || shouldStop() { truncated = true; return }
-            visit(child, depth: depth + 1)
+            visit(child, depth: isBareGroup ? depth : depth + 1, nesting: nesting + 1,
+                  isInWebArea: isInWebArea || role == webAreaRole)
         }
     }
-    visit(root, depth: 0)
-    return (records, truncated)
+    visit(root, depth: 0, nesting: 0, isInWebArea: false)
+    return (records, truncated, hasWebContent)
 }

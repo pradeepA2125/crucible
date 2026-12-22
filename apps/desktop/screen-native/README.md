@@ -2,8 +2,9 @@
 
 Native macOS helper (macOS 14+) that lets the desktop app read what is on screen through the
 Accessibility API and highlight a spot on it. **Phase 1 is read-only**: there is no click, type,
-key, set-value or scroll operation. The app starts it and talks JSON lines (one object per line):
-stdin to stdout.
+key, set-value or scroll operation. The one thing it ever sets in another app is the switch that
+makes Electron and Chromium apps describe their content (see below). The app starts it and talks
+JSON lines (one object per line): stdin to stdout.
 
 Build: `bash build.sh <output-dir>` (or `npm run build:screen` in `apps/desktop`). Test: `swift test`.
 
@@ -24,7 +25,8 @@ the first with a window outside Crucible's process tree.
 `app` is a name (case-insensitive) or a bundle id; without it the app owning the front-most ordinary
 window outside Crucible's process tree is used. If that app is refused, so is the request: the next
 app is never read instead.
-Element ids are `e1`, `e2`, … in depth-first order. Caps: 400 elements, depth 30, and
+Element ids are `e1`, `e2`, … in depth-first order. An `AXGroup` without label, value or subrole is
+left out and counts for no cap (nesting has its own, 200). Caps: 400 elements, depth 30, and
 5 seconds, with 1 second for a single read. A read the app doesn't answer in time ends the walk. A
 listing cut short by any of these says `truncated: true`; an app that doesn't even give its window
 is reported as "Calendar isn't responding."
@@ -38,6 +40,29 @@ Frame values an app reports as infinite or NaN are sent as 0.
 
 Any failure answers `{"type":"error","id":"…","error":"<one sentence>"}`; `apps` and `observe`
 answer with the Accessibility-permission error when the permission is missing.
+
+## Electron and Chromium apps
+
+These build their Accessibility tree only when asked. `observe` tells the family from the app's
+bundle, after the refusal checks:
+
+| Family | In `Contents/Frameworks` | Switch on the application element |
+|---|---|---|
+| Electron | `Electron Framework.framework` | `AXManualAccessibility` |
+| Chromium browser | another framework with `Helpers/… Helper (Renderer).app` inside it | `AXEnhancedUserInterface` |
+
+Those two attributes are all it can set, in one function (`setAccessibilitySwitch`). It leaves the
+switch alone when the app says it is on, or, for Electron, when web content can already be read
+(Electron answers false for a mode a screen reader turned on). Apps that embed Chromium another way
+(CEF) are read like any other app.
+
+Both families act on the switch two seconds after it is set. `observe` also reads the application's
+role, which makes them start on the tree for web content at once and keep it until they quit. While
+no web area has content, `observe` looks again every 200 ms for at most 2 seconds, within its 5. If
+there is still none, the listing says `truncated: true`; a later `observe` can find it.
+
+When stdin closes or on SIGTERM (the desktop app sends both), the helper sets the switches it turned
+on back to false, and only in the same process it turned them on in. Killed any other way, it can't.
 
 ## Refusals
 

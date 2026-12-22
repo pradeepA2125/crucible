@@ -13,6 +13,7 @@ var refusals: RefusalList?
 var observed: AppRef?
 let noHello = "The screen helper has not been told which app is Crucible."
 let overlay = Overlay()
+let switched = SwitchedApps(startOf: Observer.processStart, set: setAccessibilitySwitch)
 Observer.limitReadTime()
 
 func send(_ response: Response) {
@@ -35,7 +36,7 @@ func handle(_ request: Request) {
     case let .observe(id, app, maxElements):
         guard let refusals else { return send(.error(id: id, error: noHello)) }
         guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
-        let answer = Observer.observe(id: id, app: app, maxElements: maxElements, refusals: refusals)
+        let answer = Observer.observe(id: id, app: app, maxElements: maxElements, refusals: refusals, switched: switched)
         if case let .observation(_, app, _, _, _) = answer { observed = app }
         send(answer)
     case let .point(id, rect, note):
@@ -59,12 +60,25 @@ func handle(_ request: Request) {
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 
+// The desktop app closes stdin and sends SIGTERM right after. Not handled on the main thread, which
+// can be busy with an observation for longer than the desktop app waits before it kills the helper.
+signal(SIGTERM, SIG_IGN)
+let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
+termination.setEventHandler {
+    switched.restoreAll()
+    _exit(0)
+}
+termination.resume()
+
 Thread.detachNewThread {
     while let line = readLine(strippingNewline: true) {
         if line.isEmpty { continue }
         DispatchQueue.main.async { handle(decodeRequest(line)) }
     }
-    DispatchQueue.main.async { exit(0) }
+    DispatchQueue.main.async {
+        switched.restoreAll()
+        exit(0)
+    }
 }
 
 application.run()

@@ -4,7 +4,7 @@ import XCTest
 final class ElementsTests: XCTestCase {
     func testSecureFieldWithholdsValue() {
         let root = FakeElement(role: "AXWindow", children: [FakeElement(role: "AXTextField", subrole: "AXSecureTextField", value: "hunter2")])
-        let (records, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let (records, _, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
         XCTAssertEqual(records[1].secure, true)
         XCTAssertNil(records[1].value)
     }
@@ -13,34 +13,34 @@ final class ElementsTests: XCTestCase {
         let field = FakeElement(role: "AXTextField", subrole: "AXSecureTextField",
                                 children: [FakeElement(role: "AXStaticText", value: "hunter2")])
         let root = FakeElement(role: "AXWindow", children: [field, FakeElement(role: "AXButton", label: "OK")])
-        let (records, truncated) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
         XCTAssertEqual(records.map(\.role), ["AXWindow", "AXTextField", "AXButton"])
         XCTAssertFalse(truncated)
     }
 
     func testTruncatesAtMaxElements() {
         let root = FakeElement(role: "AXWindow", children: (0..<1000).map { FakeElement(role: "AXStaticText", value: "row \($0)") })
-        let (records, truncated) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
         XCTAssertEqual(records.count, 400)
         XCTAssertTrue(truncated)
         XCTAssertEqual(records[0].id, "e1")
     }
 
     func testDepthLimitTruncates() {
-        let deep = FakeElement(role: "AXGroup", children: [FakeElement(role: "AXGroup", children: [FakeElement(role: "AXButton")])])
-        let (records, truncated) = serialize(root: deep, maxElements: 400, maxDepth: 1)
+        let deep = FakeElement(role: "AXGroup", label: "a", children: [FakeElement(role: "AXGroup", label: "b", children: [FakeElement(role: "AXButton")])])
+        let (records, truncated, _) = serialize(root: deep, maxElements: 400, maxDepth: 1)
         XCTAssertEqual(records.count, 2)
         XCTAssertTrue(truncated)
     }
 
     func testVisitsDepthFirstWithSequentialIds() {
         let root = FakeElement(role: "AXWindow", children: [
-            FakeElement(role: "AXGroup", children: [FakeElement(role: "AXButton", label: "a")]),
+            FakeElement(role: "AXGroup", label: "g", children: [FakeElement(role: "AXButton", label: "a")]),
             FakeElement(role: "AXButton", label: "b"),
         ])
-        let (records, truncated) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
         XCTAssertEqual(records.map { $0.id }, ["e1", "e2", "e3", "e4"])
-        XCTAssertEqual(records.map { $0.label }, [nil, nil, "a", "b"])
+        XCTAssertEqual(records.map { $0.label }, [nil, "g", "a", "b"])
         XCTAssertFalse(truncated)
         XCTAssertEqual(records[0].secure, false)
     }
@@ -48,14 +48,14 @@ final class ElementsTests: XCTestCase {
     func testClipsLongValueAndLabelAndMarksIt() {
         let long = String(repeating: "x", count: 5000)
         let root = FakeElement(role: "AXTextArea", label: long, value: long)
-        let (records, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let (records, _, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
         XCTAssertEqual(records[0].value?.count, defaultMaxTextLength)
         XCTAssertEqual(records[0].label?.count, defaultMaxTextLength)
         XCTAssertTrue(records[0].clipped)
     }
 
     func testShortTextIsNotClipped() {
-        let (records, _) = serialize(root: FakeElement(role: "AXStaticText", value: "hi"), maxElements: 400, maxDepth: 30)
+        let (records, _, _) = serialize(root: FakeElement(role: "AXStaticText", value: "hi"), maxElements: 400, maxDepth: 30)
         XCTAssertEqual(records[0].value, "hi")
         XCTAssertFalse(records[0].clipped)
     }
@@ -63,7 +63,7 @@ final class ElementsTests: XCTestCase {
     func testStopsAndTruncatesWhenTimeBudgetRunsOut() {
         let root = FakeElement(role: "AXWindow", children: (0..<10).map { FakeElement(role: "AXButton", label: "b\($0)") })
         var calls = 0
-        let (records, truncated) = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { calls += 1; return calls > 3 })
+        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { calls += 1; return calls > 3 })
         XCTAssertLessThan(records.count, 11)
         XCTAssertGreaterThan(records.count, 0)
         XCTAssertTrue(truncated)
@@ -83,7 +83,7 @@ final class ElementsTests: XCTestCase {
         let root = FakeElement(role: "AXWindow", children: [
             FakeElement(role: "AXButton", label: "a"), HungElement(budget: budget), FakeElement(role: "AXButton", label: "b"),
         ])
-        let (records, truncated) = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { budget.isSpent })
+        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { budget.isSpent })
         // The half-read element is left out: what it did not say must not look like an answer.
         XCTAssertEqual(records.map(\.label), [nil, "a"])
         XCTAssertTrue(truncated)
@@ -99,5 +99,77 @@ final class ElementsTests: XCTestCase {
         XCTAssertFalse(hung.isSpent)
         hung.appStoppedAnswering()
         XCTAssertTrue(hung.isSpent)
+    }
+
+    private func nested(_ count: Int, _ inner: RawElement) -> RawElement {
+        (0..<count).reduce(inner) { child, _ in FakeElement(role: "AXGroup", children: [child]) }
+    }
+
+    func testReachesPageContentAfterAToolbarAndInsideManyBareGroups() {
+        let toolbar = FakeElement(role: "AXToolbar", children: (0..<60).map { FakeElement(role: "AXButton", label: "t\($0)") })
+        let text = nested(25, FakeElement(role: "AXStaticText", value: "Hello from the page"))
+        let page = nested(6, FakeElement(role: "AXWebArea", label: "Page", children: [text]))
+        let window = FakeElement(role: "AXWindow", children: [toolbar, page])
+        let (records, truncated, hasWebContent) = serialize(root: window, maxElements: 400, maxDepth: 30)
+        XCTAssertEqual(records.last?.value, "Hello from the page")
+        XCTAssertEqual(records.count, 64) // window, toolbar and its 60, web area, text
+        XCTAssertEqual(records.last?.id, "e64")
+        XCTAssertFalse(truncated)
+        XCTAssertTrue(hasWebContent)
+    }
+
+    func testBareGroupsDoNotUseUpTheElementLimit() {
+        let rows = (0..<300).map { nested(3, FakeElement(role: "AXStaticText", value: "row \($0)")) }
+        let (records, truncated, _) = serialize(root: FakeElement(role: "AXWindow", children: rows), maxElements: 400, maxDepth: 30)
+        XCTAssertEqual(records.count, 301)
+        XCTAssertFalse(truncated)
+    }
+
+    func testKeepsGroupsThatSaySomething() {
+        let root = FakeElement(role: "AXWindow", children: [
+            FakeElement(role: "AXGroup", label: "Messages"), FakeElement(role: "AXGroup", value: "3"),
+            FakeElement(role: "AXGroup", subrole: "AXLandmarkMain"), FakeElement(role: "AXGroup"),
+        ])
+        XCTAssertEqual(serialize(root: root, maxElements: 400, maxDepth: 30).records.count, 4)
+    }
+
+    /// A group that contains itself, as a broken app can report.
+    private struct EndlessGroup: RawElement {
+        let role = "AXGroup", subrole: String? = nil, label: String? = nil, value: String? = nil, enabled = true
+        let frame = Rect(x: 0, y: 0, width: 1, height: 1)
+        var children: [RawElement] { [EndlessGroup()] }
+    }
+
+    func testEndlessBareGroupsEndTheWalk() {
+        let (records, truncated, _) = serialize(root: EndlessGroup(), maxElements: 400, maxDepth: 30)
+        XCTAssertEqual(records.count, 1) // the root is always listed
+        XCTAssertTrue(truncated)
+    }
+
+    func testABareGroupWhoseReadsWentUnansweredIsATruncation() {
+        let budget = ReadBudget(seconds: 5)
+        struct HungGroup: RawElement {
+            let budget: ReadBudget
+            let role = "AXGroup", subrole: String? = nil, label: String? = nil, enabled = true
+            let frame = Rect(x: 0, y: 0, width: 1, height: 1)
+            var value: String? { budget.appStoppedAnswering(); return nil }
+            var children: [RawElement] { XCTFail("read children after the app stopped answering"); return [] }
+        }
+        let root = FakeElement(role: "AXWindow", children: [HungGroup(budget: budget)])
+        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { budget.isSpent })
+        XCTAssertEqual(records.count, 1)
+        XCTAssertTrue(truncated)
+    }
+
+    func testAnEmptyWebAreaIsNotWebContent() {
+        func hasContent(_ children: [RawElement]) -> Bool {
+            serialize(root: FakeElement(role: "AXWindow", children: children), maxElements: 400, maxDepth: 30).hasWebContent
+        }
+        XCTAssertFalse(hasContent([FakeElement(role: "AXButton", label: "Back")]))
+        XCTAssertFalse(hasContent([FakeElement(role: "AXWebArea", label: "Page")]))
+        XCTAssertFalse(hasContent([FakeElement(role: "AXWebArea", children: [nested(2, FakeElement(role: "AXWebArea"))])]))
+        XCTAssertTrue(hasContent([FakeElement(role: "AXWebArea", children: [nested(2, FakeElement(role: "AXLink", label: "a"))])]))
+        // What follows the web area is outside it.
+        XCTAssertFalse(hasContent([FakeElement(role: "AXWebArea"), FakeElement(role: "AXButton", label: "a")]))
     }
 }
