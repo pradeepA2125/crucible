@@ -44,3 +44,21 @@ public func pointRefusal(at rect: Rect, windows: [ScreenWindow]?, observed: AppR
     guard let window = shown.last, window.layer <= 0, window.pid == observed.pid else { return covered }
     return nil
 }
+
+private let notificationCenterId = "com.apple.notificationcenterui"
+
+/// `pointRefusal`, and also why a click or the wheel would reach something floating over the app: a
+/// notification, or another app's small window that stays on top. Windows that let clicks through
+/// can't be told from the list, so one filling a display is taken for one of those.
+public func pointerRefusal(at rect: Rect, windows: [ScreenWindow]?, displays: [Rect], observed: AppRef, refusals: RefusalList,
+                           bundleId: (Int32) -> String?, excluding helperPid: Int32) -> String? {
+    if let reason = pointRefusal(at: rect, windows: windows, observed: observed, refusals: refusals,
+                                 bundleId: bundleId, excluding: helperPid) { return reason }
+    let isCovered = windowsShown(atCentreOf: rect, frontToBack: windows ?? [], excluding: helperPid).contains { window in
+        // The Window Server's own are the menu bar and the mouse cursor itself.
+        if window.layer <= 0 || window.pid == observed.pid || window.ownerName == "Window Server" { return false }
+        if bundleId(window.pid) == notificationCenterId { return true }
+        return !displays.contains { visiblePart(of: $0, within: [window.frame]) == $0 }
+    }
+    return isCovered ? "Something floats over that spot in \(observed.name), so nothing was done there." : nil
+}

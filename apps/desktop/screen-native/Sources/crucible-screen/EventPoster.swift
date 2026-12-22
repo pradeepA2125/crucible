@@ -5,7 +5,16 @@ import ScreenCore
 /// Every event the helper posts carries this, so the takeover monitor can tell it from the user's.
 let postedEventTag: Int64 = 0x43525543
 
-/// Posts input events. Its own source: keys the user is holding don't mix into them.
+/// Events that only have to be sent. They are made before the last checks: making them can wait for
+/// the main thread or fail, and nothing may come between the checks and the sending.
+struct ReadyInput {
+    fileprivate let send: () -> Void
+    func post() { send() }
+}
+
+/// Makes input events. Its own source: keys the user is holding don't mix into them.
+///
+/// Nil means macOS didn't make the event, or the keyboard layout has no such key.
 struct EventPoster {
     private let source: CGEventSource
 
@@ -17,56 +26,60 @@ struct EventPoster {
 
     /// Text and keys go to one process, not to whatever has the keyboard: when the user or a
     /// notification brings another app forward at the last moment, nothing reaches that app.
-    func type(_ step: TypingStep, to pid: pid_t) {
+    func typing(_ step: TypingStep, to pid: pid_t) -> ReadyInput? {
         switch step {
-        case let .text(text):
-            key(0, text: text, flags: [], to: pid)
-        case .lineBreak:
-            // Never a plain Return, which sends in most chat boxes.
-            key(CGKeyCode(kVK_Return), text: nil, flags: .maskShift, to: pid)
+        case let .text(text): return key(0, text: text, flags: [], to: pid)
+        // Never a plain Return, which sends in most chat boxes.
+        case .lineBreak: return key(CGKeyCode(kVK_Return), text: nil, flags: .maskShift, to: pid)
         }
     }
 
-    /// False when the user's keyboard layout has no key for it.
-    func press(_ chord: KeyChord, to pid: pid_t) -> Bool {
-        guard let code = keyCode(chord.key) else { return false }
+    func chord(_ chord: KeyChord, to pid: pid_t) -> ReadyInput? {
+        guard let code = keyCode(chord.key) else { return nil }
         var flags: CGEventFlags = []
         if chord.command { flags.insert(.maskCommand) }
         if chord.shift { flags.insert(.maskShift) }
-        key(code, text: nil, flags: flags, to: pid)
-        return true
+        return key(code, text: nil, flags: flags, to: pid)
     }
 
-    private func key(_ code: CGKeyCode, text: String?, flags: CGEventFlags, to pid: pid_t) {
-        for isDown in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: isDown) else { continue }
+    private func key(_ code: CGKeyCode, text: String?, flags: CGEventFlags, to pid: pid_t) -> ReadyInput? {
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return nil }
+        for event in [down, up] {
             // Arrow and paging keys come with these two set.
             event.flags = event.flags.intersection([.maskNumericPad, .maskSecondaryFn]).union(flags)
             if let text {
                 let units = Array(text.utf16)
                 event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
             }
-            event.postToPid(pid)
+        }
+        return ReadyInput {
+            down.postToPid(pid)
+            up.postToPid(pid)
         }
     }
 
     /// The mouse goes through the system: apps ignore clicks and wheel events sent to the process.
-    func click(at point: CGPoint) {
-        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point,
-                                      mouseButton: .left) else { continue }
-            event.flags = []
-            event.setIntegerValueField(.mouseEventClickState, value: 1)
-            event.post(tap: .cghidEventTap)
+    func click(at point: CGPoint) -> ReadyInput? {
+        func button(_ type: CGEventType) -> CGEvent? {
+            let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+            event?.flags = []
+            event?.setIntegerValueField(.mouseEventClickState, value: 1)
+            return event
+        }
+        guard let down = button(.leftMouseDown), let up = button(.leftMouseUp) else { return nil }
+        return ReadyInput {
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
         }
     }
 
-    func scroll(at point: CGPoint, by delta: ScrollDelta) {
+    func scroll(at point: CGPoint, by delta: ScrollDelta) -> ReadyInput? {
         guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
-                                  wheel1: delta.vertical, wheel2: delta.horizontal, wheel3: 0) else { return }
+                                  wheel1: delta.vertical, wheel2: delta.horizontal, wheel3: 0) else { return nil }
         event.flags = []
         event.location = point
-        event.post(tap: .cghidEventTap)
+        return ReadyInput { event.post(tap: .cghidEventTap) }
     }
 }
 

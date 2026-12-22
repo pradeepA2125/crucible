@@ -4,8 +4,8 @@ import ScreenCore
 
 /// Carries out one action in the app that was last looked at. Runs on the worker queue only.
 ///
-/// Everything that can change while it works is checked again right before each event is posted:
-/// the user taking over, a password being entered, another window, the cursor in another field.
+/// Whatever changes something goes through `guarded`, which checks again right before: another
+/// window, the cursor in another field, a password being entered and, last, the user taking over.
 struct Actor {
     let control: DriveControl
     let refusals: RefusalList
@@ -60,6 +60,18 @@ struct Actor {
         if let refusal { throw refusal }
     }
 
+    /// `quickChecks` ask no app anything, so nothing slow lies between them and `post`.
+    private func guarded(_ step: Step, slowChecks: () throws -> Void = {}, quickChecks: () throws -> Void = {},
+                         post: () throws -> Void) throws {
+        try guardedPost(slowChecks: slowChecks, quickChecks: quickChecks, isSecureInputOn: IsSecureEventInputEnabled,
+                        isAllowed: { control.allows(step.permit) }, post: post)
+    }
+
+    private func ready(_ input: ReadyInput?) throws -> ReadyInput {
+        guard let input else { throw impossible("macOS didn't let Crucible send that.") }
+        return input
+    }
+
     /// The front window as Accessibility describes it, or nil when it isn't the very window that was
     /// looked at: two windows of an app can have the same title and place.
     private func frontWindow(_ look: Look) throws -> ScreenWindow? {
@@ -96,7 +108,7 @@ struct Actor {
     /// make sure nothing but Crucible is in front of the app.
     private func bringForward(_ look: Look, _ step: Step) throws {
         if isInFront(look) { return }
-        NSRunningApplication(processIdentifier: look.app.pid)?.activate()
+        try guarded(step) { NSRunningApplication(processIdentifier: look.app.pid)?.activate() }
         guard wait(until: { isInFront(look) }) else { throw impossible("\(look.app.name) couldn't be brought to the front.") }
         try check(step)
     }
@@ -134,8 +146,11 @@ struct Actor {
         let element = try element(id, in: look)
         mark(element.frame)
         guard element.canBePressed else { return try click(element, look, step) }
-        try check(step)
-        switch AXUIElementPerformAction(element.element, kAXPressAction as CFString) {
+        var status = AXError.failure
+        try guarded(step, slowChecks: { try check(step) }) {
+            status = AXUIElementPerformAction(element.element, kAXPressAction as CFString)
+        }
+        switch status {
         case .success, .cannotComplete:
             // Not answering in time is what a button that opens a dialog does: it was pressed, and
             // calling that a failure would get it pressed twice.
@@ -148,12 +163,15 @@ struct Actor {
     }
 
     private func click(_ element: AXElement, _ look: Look, _ step: Step) throws {
-        let point = try reachablePoint(element, look)
-        guard isShown(element, at: point, in: look) else {
-            throw impossible("That control is covered or out of view, so nothing was clicked.")
-        }
-        try check(step)
-        poster.click(at: point)
+        let visible = try visibleFrame(element, look)
+        let point = centre(visible)
+        let click = try ready(poster.click(at: point))
+        try guarded(step, slowChecks: {
+            guard isShown(element, at: point, in: look) else {
+                throw impossible("That control is covered or out of view, so nothing was clicked.")
+            }
+            try check(step)
+        }, quickChecks: { try checkPointer(at: visible, look) }, post: click.post)
     }
 
     private func scroll(_ id: String, _ direction: ScrollDirection, _ look: Look, _ step: Step) throws {
@@ -161,9 +179,8 @@ struct Actor {
         try bringForward(look, step)
         let element = try element(id, in: look)
         let visible = try visibleFrame(element, look)
-        let point = try reachablePoint(element, look)
-        try check(step)
-        poster.scroll(at: point, by: scrollDelta(direction, over: visible))
+        let wheel = try ready(poster.scroll(at: centre(visible), by: scrollDelta(direction, over: visible)))
+        try guarded(step, slowChecks: { try check(step) }, quickChecks: { try checkPointer(at: visible, look) }, post: wheel.post)
     }
 
     private func visibleFrame(_ element: AXElement, _ look: Look) throws -> Rect {
@@ -184,14 +201,14 @@ struct Actor {
         return visible
     }
 
-    /// The middle of what shows of the element, when it is the app's own window that shows there.
-    private func reachablePoint(_ element: AXElement, _ look: Look) throws -> CGPoint {
-        let visible = try visibleFrame(element, look)
-        if let reason = pointRefusal(at: visible, windows: WindowList.onScreen(), observed: look.app, refusals: refusals,
-                                     bundleId: Observer.bundleId, excluding: getpid()) {
+    private func centre(_ rect: Rect) -> CGPoint { CGPoint(x: rect.x + rect.width / 2, y: rect.y + rect.height / 2) }
+
+    /// Clicks and the wheel go to whatever shows at the point: throws when that isn't the app.
+    private func checkPointer(at visible: Rect, _ look: Look) throws {
+        if let reason = pointerRefusal(at: visible, windows: WindowList.onScreen(), displays: WindowList.displays(),
+                                       observed: look.app, refusals: refusals, bundleId: Observer.bundleId, excluding: getpid()) {
             throw impossible(reason)
         }
-        return CGPoint(x: visible.x + visible.width / 2, y: visible.y + visible.height / 2)
     }
 
     /// Whether the app itself says the element is what is at `point`, and not a dialog over it.
@@ -215,8 +232,16 @@ struct Actor {
     // MARK: Keyboard
 
     private func send(_ chord: KeyChord, _ look: Look, _ step: Step) throws {
+        guard let keys = poster.chord(chord, to: look.app.pid) else { throw impossible("That key isn't on this keyboard layout.") }
         try bringForward(look, step)
-        // What a key does depends on where the cursor is, and that was judged from the look.
+        try guarded(step, slowChecks: {
+            try checkFocus(look)
+            try check(step)
+        }, post: keys.post)
+    }
+
+    /// What a key does depends on where the cursor is, and that was judged from the look.
+    private func checkFocus(_ look: Look) throws {
         let application = AXElement(element: AXUIElementCreateApplication(look.app.pid), budget: newBudget())
         let focused = application.focusedElement
         if let focused, AXElement(element: focused, budget: application.budget).subrole == secureSubrole {
@@ -226,8 +251,6 @@ struct Actor {
         guard isSame(focused, look.focused) else {
             throw ActionRefusal(reason: .windowChanged, sentence: "The cursor moved since Crucible looked, so it did nothing.")
         }
-        try check(step)
-        guard poster.press(chord, to: look.app.pid) else { throw impossible("That key isn't on this keyboard layout.") }
     }
 
     private func isSame(_ one: AXUIElement?, _ other: AXUIElement?) -> Bool {
@@ -241,19 +264,22 @@ struct Actor {
         let field = try element(id, in: look)
         try refuseTyping(text, into: field)
         mark(field.frame)
-        try check(step)
-        AXUIElementSetAttributeValue(field.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        try guarded(step, slowChecks: { try check(step) }) {
+            AXUIElementSetAttributeValue(field.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        }
         guard wait(until: { hasCursor(field, look) }) else {
             throw impossible("The cursor couldn't be put in that field, so nothing was typed.")
         }
-        try placeCursor(in: field, selectAll: replace, look, step)
+        let hadText = try placeCursor(in: field, selectAll: replace, look, step)
         if text.isEmpty {
-            if replace, let clear = KeyChord.parse("delete") { _ = poster.press(clear, to: look.app.pid) }
-            return
+            // Emptying a field that already is empty needs no key.
+            guard replace, hadText else { return }
+            let clear = try ready(KeyChord.parse("delete").flatMap { poster.chord($0, to: look.app.pid) })
+            return try guarded(step, slowChecks: { try checkCursor(in: field, look) }, post: clear.post)
         }
         for part in typingSteps(text) {
-            try checkCursor(in: field, look, step)
-            poster.type(part, to: look.app.pid)
+            let input = try ready(poster.typing(part, to: look.app.pid))
+            try guarded(step, slowChecks: { try checkCursor(in: field, look) }, post: input.post)
             Thread.sleep(forTimeInterval: Actor.chunkPauseSeconds)
         }
     }
@@ -271,32 +297,29 @@ struct Actor {
 
     /// Cheaper than `check`, for between two parts of a text. The events go to the app's process, so
     /// what matters is where its own cursor is.
-    private func checkCursor(in field: AXElement, _ look: Look, _ step: Step) throws {
-        if !control.allows(step.permit) {
-            throw ActionRefusal(reason: .paused, sentence: "Crucible stopped before the end of the text.")
-        }
-        if IsSecureEventInputEnabled() {
-            throw ActionRefusal(reason: .secureInput, sentence: "A password is being entered, so Crucible stopped typing.")
-        }
+    private func checkCursor(in field: AXElement, _ look: Look) throws {
         guard isInFront(look), hasCursor(field, look) else {
-            throw ActionRefusal(reason: .windowChanged, sentence: "The cursor moved, so Crucible stopped typing.")
+            throw ActionRefusal(reason: .windowChanged, sentence: "The cursor moved, so Crucible didn't type on.")
         }
     }
 
     /// Focusing a one-line field selects its text, so typing right away would replace what the user
     /// wrote there. Either all of it is selected on purpose, or the cursor goes to its end.
-    private func placeCursor(in field: AXElement, selectAll: Bool, _ look: Look, _ step: Step) throws {
+    /// False when the field is empty.
+    private func placeCursor(in field: AXElement, selectAll: Bool, _ look: Look, _ step: Step) throws -> Bool {
         let field = AXElement(element: field.element, budget: newBudget())
         guard let length = field.textLength else { throw impossible("That field's text couldn't be read, so nothing was typed.") }
-        if length == 0 { return }
+        if length == 0 { return false }
         var wanted = selectAll ? CFRange(location: 0, length: length) : CFRange(location: length, length: 0)
         guard let value = AXValueCreate(.cfRange, &wanted) else { throw impossible("Crucible couldn't do that.") }
-        try checkCursor(in: field, look, step)
-        AXUIElementSetAttributeValue(field.element, kAXSelectedTextRangeAttribute as CFString, value)
+        try guarded(step, slowChecks: { try checkCursor(in: field, look) }) {
+            AXUIElementSetAttributeValue(field.element, kAXSelectedTextRangeAttribute as CFString, value)
+        }
         let isPlaced = wait(until: {
             field.selection.map { $0.location == wanted.location && $0.length == wanted.length } ?? false
         })
         if !isPlaced { throw impossible("The cursor couldn't be placed in that field, so nothing was typed.") }
+        return true
     }
 
     // MARK: Opening
@@ -318,10 +341,10 @@ struct Actor {
         // Every process of that app: opening it brings up whichever the system picks.
         let pids = NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == found.bundleId }.map(\.processIdentifier)
         if let refusal = openingRefusal(bundleId: found.bundleId, runningPids: pids, refusals: refusals) { throw refusal }
-        try launch(found)
+        try launch(found, step)
     }
 
-    private func launch(_ app: InstalledApp) throws {
+    private func launch(_ app: InstalledApp, _ step: Step) throws {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         configuration.addsToRecentItems = false
@@ -329,9 +352,11 @@ struct Actor {
         configuration.promptsUserIfNeeded = false
         let finished = DispatchSemaphore(value: 0)
         let opened = OpenedApp()
-        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app.path), configuration: configuration) { running, _ in
-            opened.pid = running?.processIdentifier
-            finished.signal()
+        try guarded(step) {
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app.path), configuration: configuration) { running, _ in
+                opened.pid = running?.processIdentifier
+                finished.signal()
+            }
         }
         guard finished.wait(timeout: .now() + Actor.launchSeconds) == .success, let pid = opened.pid else {
             throw impossible("\(app.name) didn't open.")

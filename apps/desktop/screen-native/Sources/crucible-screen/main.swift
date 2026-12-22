@@ -131,7 +131,9 @@ func receive(_ request: Request) {
 }
 
 func drive(_ id: String, _ state: DriveState) {
-    if state == .on {
+    // For `resting` too: Esc must be seen while a card waits, and `resume` goes on to acting from there.
+    // So whenever the state isn't `off`, the monitor runs.
+    if state != .off {
         guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
         // Watching first: nothing may be done that the user couldn't interrupt.
         guard DispatchQueue.main.sync(execute: { monitor.start() }) else {

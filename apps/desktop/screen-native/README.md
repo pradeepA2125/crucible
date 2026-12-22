@@ -74,7 +74,10 @@ Everything but `open` names the `observation` it was chosen from. `reason` is on
   within a second is `ok`, since a button that opens a dialog does that.
 - **Text and keys go to the app's process** (`CGEvent.postToPid`), so if another app comes to the
   front in the last moment nothing reaches it. Clicks and wheel events sent that way are ignored by
-  apps; they go through the system, right after a check that the app's window is what shows there.
+  apps; they go through the system, right after a check that the app's window is what shows there and
+  that no notification or other small window floats over it.
+- **Every event is posted through `guardedPost`:** first the checks that ask the app, which can take a
+  second each, then the window list, then secure input, and last whether the user took over.
 - Text goes in parts of at most 20 UTF-16 units, 30 ms apart. Before each part it checks that nobody
   took over, no password is being entered, and the cursor is still in that field. A line break is ⇧Return.
   When the typing stops half-way, what was typed stays.
@@ -84,7 +87,7 @@ Everything but `open` names the `observation` it was chosen from. `reason` is on
 ## Taking over
 
 `drive` says what the user's input means. `on`: Crucible is acting. `resting`: a card waits or the task
-is paused; nothing is acted on. `off`: the task is over and nothing is watched. Send `off` at the end of every
+is paused; nothing is acted on, but Esc is watched, so it needs the permission as `on` does. `off`: the task is over and nothing is watched. Send `off` at the end of every
 task: it also clears a stop. Between `on` and `off` these lines can come at any time:
 
 | Line | When |

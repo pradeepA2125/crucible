@@ -21,6 +21,14 @@ enum WindowList {
         }
         return windows
     }
+
+    /// In the window frames' coordinates.
+    static func displays() -> [Rect] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [] }
+        return ids.prefix(Int(count)).map(CGDisplayBounds).map { Rect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) }
+    }
 }
 
 private let accent = NSColor(srgbRed: 0xa8 / 255, green: 0x98 / 255, blue: 0xf0 / 255, alpha: 1)
