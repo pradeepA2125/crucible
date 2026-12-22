@@ -15,6 +15,8 @@ from agentd.subagents.framing import FRAMING_SENTENCE
 ScreenMode = Literal["read", "guide"]
 
 MAX_OBSERVATION_CHARS = 12_000
+# The helper sends up to 4,000 characters of a text field, for the approval card.
+MAX_LISTED_VALUE_CHARS = 1_500
 _TRUNCATED = "…(truncated)"
 
 POINT_IN_READ_MODE = "Pointing is only available in guide mode."
@@ -222,6 +224,7 @@ class Element(BaseModel):
     frame: dict[str, object]
     secure: bool = False
     clipped: bool = False
+    selected: bool = False
 
 
 class Observation(BaseModel):
@@ -229,6 +232,10 @@ class Observation(BaseModel):
     window: Window = Field(default_factory=Window)
     elements: list[Element]
     truncated: bool = False
+    # The id of the element with the keyboard; None when it isn't known.
+    focused: str | None = None
+    # Rises with every look; an action names the look it was chosen from.
+    observation: int | None = None
 
 
 def one_line(text: str, limit: int | None = None) -> str:
@@ -250,16 +257,17 @@ def _capped(lines: list[str]) -> str:
 
 
 def _element_line(element: Element) -> str:
+    value = element.value or ""
     parts = [one_line(element.id), one_line(element.role)]
     if element.label:
         parts.append(_quoted(element.label))
     if element.secure:
         parts.append("(secure field, contents hidden)")
-    elif element.value:
-        parts.append(f"value {_quoted(element.value)}")
+    elif value:
+        parts.append(f"value {_quoted(value[:MAX_LISTED_VALUE_CHARS])}")
     if not element.enabled:
         parts.append("(disabled)")
-    if element.clipped:
+    if element.clipped or len(value) > MAX_LISTED_VALUE_CHARS:
         parts.append("(text cut short)")
     return " ".join(parts)
 

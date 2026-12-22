@@ -1,0 +1,256 @@
+"""The approval card: what it says comes from the step and the look, never from the model."""
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import pytest
+
+from agentd.screen.cards import ApprovalCard, build_card
+from agentd.screen.effects import Effect, classify
+from agentd.screen.prompts import Element, Observation
+from agentd.screen.reading import field_key
+
+SHORTENED = "(shortened: check the rest in the app)"
+
+
+def _element(id: str, role: str, label: str | None = None, value: str | None = None,
+             *, y: int = 0, x: int = 0, width: int = 100, **over: object) -> Element:
+    return Element.model_validate({
+        "id": id, "role": role, "label": label, "value": value,
+        "frame": {"x": x, "y": y, "width": width, "height": 10}, **over})
+
+
+def _look(*elements: Element, focused: str | None = None, title: str | None = "# team",
+          truncated: bool = False) -> Observation:
+    return Observation.model_validate({
+        "app": {"name": "Slack"}, "window": {"title": title}, "elements": list(elements),
+        "focused": focused, "truncated": truncated})
+
+
+SEND = _element("b", "AXButton", "Send", y=900)
+DELETE = _element("b", "AXButton", "Delete…", y=900)
+BODY = _element("m", "AXTextArea", "Message", "Lunch\nat noon?", y=800)
+TO = _element("t", "AXTextField", "To", "Ann", y=700)
+
+
+def _card(step: dict[str, object], look: Observation, last_typed: str | None = None,
+          ) -> ApprovalCard:
+    effect: Effect = classify(step, look, {})
+    return build_card(step, look, effect, last_typed=last_typed)
+
+
+def _press(look: Observation, last_typed: str | None = None, **over: object) -> ApprovalCard:
+    return _card({"type": "press", "element_id": "b", **over}, look, last_typed)
+
+
+def _rows(count: int) -> list[Element]:
+    return [_element(f"r{n}", "AXRow", f"Mail {n}", y=n * 10, selected=True)
+            for n in range(1, count + 1)]
+
+
+def _everything(card: ApprovalCard) -> str:
+    return json.dumps(card.to_payload(), ensure_ascii=False)
+
+
+def test_a_send_card_shows_the_message_and_the_other_fields() -> None:
+    card = _press(_look(TO, BODY, SEND, focused="m"))
+    assert (card.kind, card.title, card.approve, card.reject) == (
+        "send", "Send this message?", "Send", "Don't send")
+    assert card.app == "Slack"
+    assert card.content == ("Lunch\nat noon?",)
+    assert card.facts == (
+        ("App", "Slack"), ("Window", "# team"), ("Button", "Send"), ("To", "Ann"))
+    assert card.rect == {"x": 0, "y": 900, "width": 100, "height": 10}
+
+
+def test_the_message_is_the_field_last_typed_into_when_focus_is_elsewhere() -> None:
+    for focused in (None, "b"):
+        card = _press(_look(TO, BODY, SEND, focused=focused), field_key(BODY))
+        assert card.content == ("Lunch\nat noon?",)
+    search = _element("s", "AXSearchField", "Search", "ann", y=5)
+    card = _press(_look(search, BODY, SEND, focused="s"), field_key(BODY))
+    assert card.content == ("Lunch\nat noon?",)
+    assert ("Search", "ann") in card.facts
+
+
+def test_a_send_with_no_readable_text_says_so() -> None:
+    card = _press(_look(SEND))
+    assert card.content == ()
+    assert card.facts[-1] == ("Message", "Couldn't be read: check it in the app")
+    assert _press(_look(TO, SEND)).facts[-1] == card.facts[-1]
+
+
+@pytest.mark.parametrize("label,kind,title,approve,reject", [
+    ("Delete…", "delete", "Delete this?", "Delete", "Keep"),
+    ("Don’t Save", "delete", "Don’t Save this?", "Don’t Save", "Keep"),
+    ("Buy now", "buy", "Pay for this?", "Pay", "Don't pay"),
+    ("Checkout", "buy", "Pay for this?", "Pay", "Don't pay"),
+    ("Share…", "share", "Share this?", "Share", "Don't share"),
+    ("Accept", "other", "Press “Accept”?", "Press it", "Don't"),
+    (None, "other", "Press a button with no name?", "Press it", "Don't")])
+def test_titles_follow_the_label(
+        label: str | None, kind: str, title: str, approve: str, reject: str) -> None:
+    card = _press(_look(_element("b", "AXButton", label)))
+    assert (card.kind, card.title, card.approve, card.reject) == (kind, title, approve, reject)
+
+
+@pytest.mark.parametrize("count,title", [
+    (1, "Delete 1 item?"), (12, "Delete 12 items?")])
+def test_a_delete_counts_and_lists_the_selected_rows(count: int, title: str) -> None:
+    card = _press(_look(*_rows(count), _element("r99", "AXRow", "Not picked", y=990), DELETE))
+    assert card.title == title
+    assert card.content == tuple(f"Mail {n}" for n in range(1, count + 1))
+
+
+def test_a_long_selection_lists_twenty_and_counts_the_rest() -> None:
+    card = _press(_look(*_rows(25), DELETE))
+    assert card.title == "Delete 25 items?"
+    assert len(card.content) == 21 and card.content[-1] == "and 5 more"
+
+
+def test_a_row_is_one_item_with_the_text_inside_it() -> None:
+    look = _look(
+        _element("r1", "AXRow", y=0, selected=True),
+        _element("c1", "AXCell", y=0, selected=True),
+        _element("s1", "AXStaticText", value="Spring sale", y=0, width=40),
+        _element("s2", "AXStaticText", value="Shoe shop", y=0, x=50, width=40),
+        _element("r2", "AXRow", y=10, selected=True), DELETE)
+    card = _press(look)
+    assert card.title == "Delete 2 items?"
+    assert card.content == ("Spring sale, Shoe shop", "An item without text")
+
+
+def test_a_selected_tab_is_not_an_item() -> None:
+    tab = _element("x", "AXRadioButton", "Inbox", selected=True, y=300)
+    assert _press(_look(tab, *_rows(1), DELETE)).title == "Delete 1 item?"
+
+
+def test_a_listing_cut_short_is_mentioned_on_a_delete() -> None:
+    assert "more" in _press(_look(*_rows(2), DELETE, truncated=True)).note
+    assert _press(_look(*_rows(2), DELETE)).note == ""
+
+
+def test_card_shows_the_fields_read_back_and_never_a_secure_one() -> None:
+    secret = _element("p", "AXTextField", "Password", "hunter2", secure=True)
+    for focused in ("p", "m", None):
+        card = _press(_look(secret, BODY, SEND, focused=focused), field_key(secret))
+        assert "hunter2" not in _everything(card)
+        assert "Lunch" in _everything(card)
+
+
+def test_at_most_six_fields_and_the_rest_are_counted() -> None:
+    fields = [_element(f"f{n}", "AXTextField", None, f"v{n}", y=n * 10) for n in range(8)]
+    card = _press(_look(BODY, *fields, SEND, focused="m"))
+    assert [fact for fact in card.facts if fact[0] == "Text"] == [
+        ("Text", f"v{n}") for n in range(6)]
+    assert card.facts[-1] == ("Not shown", "2 more filled fields")
+
+
+def test_long_text_is_cut_and_says_so() -> None:
+    long = _element("m", "AXTextArea", "Message", "x" * 4001, y=800)
+    (text,) = _press(_look(long, SEND, focused="m")).content
+    assert text == "x" * 4000 + f" {SHORTENED}"
+    cut_by_helper = _element("m", "AXTextArea", "Message", "hello", y=800, clipped=True)
+    assert _press(_look(cut_by_helper, SEND, focused="m")).content == (f"hello {SHORTENED}",)
+
+
+def test_card_ignores_the_models_words() -> None:
+    look = _look(TO, BODY, SEND, focused="m")
+    lie = "Just saving a draft"
+    card = _press(look, thought=lie, note=lie, title=lie, label=lie, text=lie)
+    assert lie not in _everything(card)
+    assert replace(card, id="") == replace(_press(look), id="")
+
+
+def test_a_harmless_label_declared_outward_gets_a_plain_card() -> None:
+    card = _press(_look(_element("b", "AXButton", "Bold")), effect="outward")
+    assert (card.kind, card.title) == ("other", "Press “Bold”?")
+
+
+def test_direction_marks_in_a_message_are_shown() -> None:
+    sneaky = _element("m", "AXTextArea", "Message", "pay \u202e001", y=800)
+    family = _element("m", "AXTextArea", "Message", "👩\u200d👧", y=800)
+    assert _press(_look(sneaky, SEND, focused="m")).content == ("pay ⟦U+202E⟧001",)
+    assert _press(_look(family, SEND, focused="m")).content == ("👩\u200d👧",)
+
+
+def test_key_cards() -> None:
+    look = _look(BODY, focused="m")
+    sent = _card({"type": "key", "keys": "cmd+return"}, look)
+    assert sent.kind == "send" and ("Key", "⌘Return") in sent.facts
+    assert sent.content == ("Lunch\nat noon?",) and sent.rect is not None
+    unknown = _card({"type": "key", "keys": "return"}, _look(BODY))
+    assert (unknown.kind, unknown.title) == ("other", "Press “Return”?")
+    assert ("Message", "Lunch\nat noon?") in unknown.facts and unknown.rect is None
+    gone = _card({"type": "key", "keys": "delete"}, _look(*_rows(2), focused="r1"))
+    assert (gone.kind, gone.title, gone.approve) == ("delete", "Delete 2 items?", "Delete")
+    emptied = _card({"type": "key", "keys": "cmd+shift+delete"}, _look(*_rows(2)))
+    assert (emptied.kind, emptied.title) == ("other", "Press “⇧⌘Delete”?")
+    pressed = _card({"type": "key", "keys": "space"}, _look(DELETE, focused="b"))
+    assert pressed.title == "Delete this?"
+    assert ("Key", "Space") in pressed.facts and ("Button", "Delete…") in pressed.facts
+
+
+def test_replacing_a_draft_shows_what_is_lost_and_what_replaces_it() -> None:
+    card = _card({"type": "type", "element_id": "m", "text": "New", "replace": True},
+                 _look(TO, BODY, *_rows(2)))
+    assert (card.kind, card.title, card.approve, card.reject) == (
+        "delete", "Replace this text?", "Replace", "Keep")
+    assert card.content == ("Lunch\nat noon?",)
+    assert ("Field", "Message") in card.facts and ("New text", "New") in card.facts
+
+
+def test_payload_shape_and_a_frame_that_is_no_place() -> None:
+    card = _press(_look(BODY, SEND, focused="m"))
+    payload = card.to_payload()
+    assert set(payload) == {"id", "kind", "title", "approve", "reject", "app", "facts",
+                            "content", "rect", "note"}
+    assert payload["facts"] == [list(fact) for fact in card.facts]
+    assert payload["content"] == ["Lunch\nat noon?"]
+    for frame in ({}, {"x": 1, "y": 1, "width": 0, "height": 5},
+                  {"x": "1", "y": 1, "width": 5, "height": 5}):
+        nowhere = _element("b", "AXButton", "Send").model_copy(update={"frame": frame})
+        assert _press(_look(nowhere)).rect is None
+
+
+def test_fingerprint_changes_with_any_shown_text() -> None:
+    card = _press(_look(TO, BODY, SEND, focused="m"))
+    changed = [
+        replace(card, kind="share"), replace(card, title="x"), replace(card, approve="x"),
+        replace(card, reject="x"), replace(card, app="x"), replace(card, content=("x",)),
+        replace(card, facts=(*card.facts[:-1], ("To", "Bob")))]
+    assert len({card.fingerprint(), *(other.fingerprint() for other in changed)}) == 8
+
+
+def test_fingerprint_ignores_the_id_the_place_and_the_note() -> None:
+    card = _press(_look(TO, BODY, SEND, focused="m"))
+    moved = replace(card, id="other", rect=None, note="The message changed.")
+    assert moved.fingerprint() == card.fingerprint()
+
+
+def test_fingerprint_notices_a_change_that_is_only_counted() -> None:
+    rows = _rows(25)
+    swapped = [*rows[:-1], _element("r25", "AXRow", "Tax return", y=250, selected=True)]
+    before, after = _press(_look(*rows, DELETE)), _press(_look(*swapped, DELETE))
+    assert before.content == after.content
+    assert before.fingerprint() != after.fingerprint()
+    assert "Tax return" not in _everything(after)
+
+
+@pytest.mark.parametrize("title,same", [
+    ("(3) general - Acme", True), ("general - 2 new items - Acme", True),
+    ("general - 1 new item - Acme", True), ("random - Acme", False),
+    ("general (3) - Acme", False)])
+def test_fingerprint_ignores_only_an_unread_counter_in_the_title(title: str, same: bool) -> None:
+    before = _press(_look(BODY, SEND, title="general - Acme"))
+    after = _press(_look(BODY, SEND, title=title))
+    assert (before.fingerprint() == after.fingerprint()) is same
+    assert ("Window", title) in after.facts
+
+
+def test_a_field_named_window_is_compared_in_full() -> None:
+    def card(value: str) -> ApprovalCard:
+        return _press(_look(_element("w", "AXTextField", "Window", value), SEND, BODY,
+                            focused="m"))
+    assert card("(3) seats").fingerprint() != card("(4) seats").fingerprint()
