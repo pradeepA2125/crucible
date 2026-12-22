@@ -34,15 +34,37 @@ class Shown:
     at: int
     next_to: str  # with the row's text first, where the card has one
     counts_after: tuple[str, ...]  # the changes that leave the approval valid
-    is_unclear: bool = False  # the card says it could be another one's
 
 
 ALL = CHANGES
 NOT_SWAPPED = ("inserted", "moved", "unrelated")
-NOT_ITS_PLACE = ("swapped", "inserted", "unrelated")
 SURE = "This can't be undone., Remove Ben Holt from the team?"
 
+# What each row or card says, the text on the line of the button first.
+ROWS = {
+    "rows_2_top": ("Anna Berg, Taxi, Monday", "Ben Holt, Laptop, Tuesday",
+                   "Cora Lind, Hotel, Sunday"),
+    "rows_2_middle": ("Taxi, Monday, Anna Berg", "Laptop, Tuesday, Ben Holt",
+                      "Hotel, Sunday, Cora Lind"),
+    "rows_3_top": ("Anna Berg, $40, Taxi, Monday", "Ben Holt, $1,200, Laptop, Tuesday",
+                   "Cora Lind, $310, Hotel, Sunday"),
+    "rows_3_middle": ("Taxi, Monday, $40, Anna Berg", "Laptop, Tuesday, $1,200, Ben Holt",
+                      "Hotel, Sunday, $310, Cora Lind"),
+    "rows_4_top": ("Anna Berg, Sent Friday, $40, Taxi, Monday",
+                   "Ben Holt, Sent Monday, $1,200, Laptop, Tuesday",
+                   "Cora Lind, Sent Tuesday, $310, Hotel, Sunday"),
+    "rows_4_middle": ("$40, Taxi, Monday, Sent Friday, Anna Berg",
+                      "$1,200, Laptop, Tuesday, Sent Monday, Ben Holt",
+                      "$310, Hotel, Sunday, Sent Tuesday, Cora Lind"),
+}
 SHOWN = [
+    *(Shown(page, "Approve", at, f"{said}, Requests", NOT_SWAPPED if at == 1 else ALL)
+      for page, rows in ROWS.items() for at, said in enumerate(rows)),
+    *(Shown("grid", "Remove", at, f"{name}, People", NOT_SWAPPED if at == 1 else ALL)
+      for at, name in enumerate(("Anna Berg", "Ben Holt", "Cora Lind", "Dan Moss"))),
+    *(Shown("products", "Buy", at, f"{said}, Shop", NOT_SWAPPED if at == 1 else ALL)
+      for at, said in enumerate(("$20, In stock, Lamp", "$50, Two left, Chair",
+                                 "$90, Sent by post, Table"))),
     Shown("members_divs", "Remove", 0, "Anna Berg, anna@example.test, Members", ALL),
     Shown("members_divs", "Remove", 1, "Ben Holt, ben@example.test, Members", NOT_SWAPPED),
     Shown("members_divs", "Remove", 2, "Cora Lind, cora@example.test, Members", ALL),
@@ -66,20 +88,17 @@ SHOWN = [
     # The heading is above the first request only, so one that comes in above it counts.
     *(Shown("requests_nested", name, at, shown, counts) for name in ("Deny", "Approve")
       for at, (shown, counts) in enumerate((
-          ("3 days off, Anna Berg, Requests", ("swapped", "unrelated")),
-          ("Sent on Monday, Laptop, $1,200, Team West, Ben Holt", NOT_SWAPPED),
-          ("5 days off, Cora Lind", NOT_ITS_PLACE)))),
+          ("3 days off, Anna Berg, Requests", ALL),
+          ("Sent on Monday, Laptop, $1,200, Team West, Ben Holt, Requests", NOT_SWAPPED),
+          ("5 days off, Cora Lind, Requests", ALL)))),
     Shown("one_person_twice", "Approve", 0, "May, 3 days off, Anna Berg, Requests", NOT_SWAPPED),
     Shown("one_person_twice", "Approve", 1, "June, Laptop, $1,200, Anna Berg, Requests",
           NOT_SWAPPED),
     Shown("payment", "Pay", 0, "$20.00, To Anna Berg, Payments", ALL),
     Shown("payment", "Pay", 1, "$50.00, To Ben Holt, Payments", NOT_SWAPPED),
     Shown("pay_alone", "Pay", 0, "Fee $1, Total $51, To Ben Holt, $50, Invoice", ("unrelated",)),
-    # The name between the two could be either one's, so it is not shown.
-    Shown("pay_twice", "Pay", 0, "Fee $2, Total $22 (below it)", ("beside", "below", "unrelated"),
-          is_unclear=True),
-    Shown("pay_twice", "Pay", 1, "Fee $1, Total $51 (below it)", ("unrelated",),
-          is_unclear=True),
+    Shown("pay_twice", "Pay", 0, "Fee $2, Total $22, To Anna Berg, $20, Invoices", BILL_CHANGES),
+    Shown("pay_twice", "Pay", 1, "Fee $1, Total $51, To Ben Holt, $50, Invoices", ("unrelated",)),
     Shown("pay_under", "Pay", 0, "To Anna Berg, Total $22, Invoices", BILL_CHANGES),
     Shown("pay_under", "Pay", 1, "To Ben Holt, Total $51, Invoices", ("beside", "unrelated")),
     Shown("chat", "Send", 0, "The transfer is $50, Hi there, Trip, Ben Holt, Anna Berg",
@@ -122,7 +141,7 @@ def test_a_recorded_button(shown: Shown) -> None:
     button = _buttons(looks["plain"], shown.button)[shown.at]
     card = _card(shown.page, looks["plain"], button)
     assert _said(card) == shown.next_to
-    assert ("Note" in dict(card.facts)) is shown.is_unclear
+    assert "Note" not in dict(card.facts)
 
     run = ScreenRun("", "", "drive", lambda _: None, system_prompt="")
     run.last_typed = SEND_FIELDS.get(shown.page)

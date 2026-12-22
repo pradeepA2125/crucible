@@ -949,6 +949,9 @@ def test_the_models_denial_goes_when_the_records_say_otherwise(
     ("Messages says “Was not sent”.", "I can't tell whether it was sent."),  # not in the look
     ("“Lunch” was not sent.", "I can't tell whether it was sent."),
     ("The message wasn't delivered.", "I can't tell whether it was sent."),
+    ("The message failed to send.", "I can't tell whether it was sent."),
+    ("Delivery failed.", "I can't tell whether it was sent."),
+    ("It was unable to be delivered.", "I can't tell whether it was sent."),
     ("I sent it. It wasn't delivered. It is still unsent.", "I can't tell whether it was sent.")])
 def test_a_report_that_a_send_failed_is_not_left_out(said: str, heard: str) -> None:
     look = Observation.model_validate({

@@ -600,7 +600,8 @@ def test_what_is_shown_already_or_belongs_to_the_window_is_not_next_to_it() -> N
     group = _element("g", "AXGroup", parent="s")
     look = _look(WINDOW, _element("s", "AXScrollArea", "Chat", parent="w"),
                  _element("x", "AXStaticText", value="Hello", parent="s"), group, body, send,
-                 _element("k", "AXButton", "Emoji", parent="g"), focused="m")
+                 _element("k", "AXButton", "Emoji", parent="g").model_copy(
+                     update={"frame": SEND.frame}), focused="m")
     assert _next_to(_press(look)) is None
 
     row = _element("r", "AXRow", "Mail 1", parent="w")

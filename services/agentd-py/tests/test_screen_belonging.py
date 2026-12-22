@@ -1,5 +1,5 @@
 """What a button belongs to, in one table: a layout, a change while the card is open, whether
-the approval still counts, and what the card showed. A change to the rule in reading.py shows
+the approval still counts, and what the card showed. A change to the rule in belonging.py shows
 here for every layout at once."""
 from __future__ import annotations
 
@@ -212,6 +212,11 @@ def two_flat(name: str) -> Nodes:
     return group("", text(name), *flat("3 days off", "5 days off")),
 
 
+def rows_under(name: str, *, gap: int) -> Nodes:
+    """Two rows that are 28 apart, below a name."""
+    return (text(name), text("3 days off", gap=gap), button(), text("5 days off"), button())
+
+
 def two_flat_in(name: str) -> Nodes:
     return group(name, *flat("3 days off", "5 days off")),
 
@@ -325,7 +330,10 @@ ROUND_3 = [
         ("name on the group", two_of, "5 days off, Anna"),
         ("name on the group, no inner groups", two_flat_in, "5 days off, Anna"),
         ("name at the top", two_under, "5 days off, Anna"),
-        ("name at the top, no inner groups", two_flat, "5 days off, Anna"),
+        ("name at the top, no inner groups", lambda name: rows_under(name, gap=28),
+         "5 days off, Anna"),
+        # It may be a line more of the first one: the card has the note.
+        ("name close to the first, no inner groups", two_flat, "5 days off"),
         ("name beside the group", two_beside, "5 days off, Anna"))),
     Case("a second name between the entries", sections("Mallory"), sections("Bob"), None,
          "1 day off, Mallory", "b3"),
@@ -418,8 +426,6 @@ ADDED = [case for where, layout, shown in (
 ]
 
 
-
-
 def after(detail: str, *more: str) -> Nodes:
     """A button with its text to the right, and further texts below."""
     return (Node("AXButton", "Remove", is_beside=False, gap=28), text(detail, is_beside=True),
@@ -463,7 +469,7 @@ ROUND_4 = [
          under("Anna", "Mallory", inside=8, between=8), None, "Bob", "b2"),
     Case("cards side by side",
          (text("Anna"), button(), text("Bob", is_beside=True), button()),
-         (text("Anna"), button(), text("Mallory", is_beside=True), button()), None, None, "b2"),
+         (text("Anna"), button(), text("Mallory", is_beside=True), button()), None, "Bob", "b2"),
     Case("a name on the line, before another command",
          (text("Anna"), button("Edit"), text("3 days", is_beside=True), button()),
          (text("Mallory"), button("Edit"), text("3 days", is_beside=True), button()), None,
@@ -514,7 +520,7 @@ ROUND_4B = [
       for where in ("above", "beside", "below")),
     *(Case(f"two bills, the amount {where} changes", (*bill("$20", "Fee $2", "Total $22"), *bill()),
            (*bill("$20", "Fee $2", "Total $22"), *bill(**{where: "$5,000"})), None,
-           "Fee $1, Total $51 (below it)", "b2") for where in ("above", "beside", "below")),
+           "Fee $1, Total $51, $50", "b2") for where in ("above", "beside", "below")),
     Case("two bills with the name on the line, the total changes",
          (*with_total("Anna", "$20"), *with_total("Bob", "$50")),
          (*with_total("Anna", "$20"), *with_total("Bob", "$5,000")), None, "Bob, $50", "b2"),
@@ -567,10 +573,11 @@ def _press_card(look: Look, button_id: str) -> ApprovalCard:
     ((text("Members"), *stacked("Anna", "Bob", inside=8, between=8)), True),
     ((text("Members"), *stacked("Anna", "Bob", inside=4, between=20)), False),
     ((*stacked("Anna", "Bob", inside=8, between=8), text("Only admins see this")), False),
-    ((text("Members"), *under("Anna", "Bob", inside=8, between=8), text("Page 1")), True),
+    ((text("Members"), *under("Anna", "Bob", inside=8, between=8), text("Page 1", gap=8)), True),
+    ((text("Members"), *under("Anna", "Bob", inside=8, between=8), text("Page 1", gap=28)), False),
     ((text("Anna"), text("$20", gap=40), button("Remove"), text("Bob"), text("$50", gap=40),
       button("Remove")), True),
-    ((text("Anna"), button("Remove"), text("Bob", is_beside=True), button("Remove")), True),
+    ((text("Anna"), button("Remove"), text("Bob", is_beside=True), button("Remove")), False),
     ((group("Team", button("Remove"), button("Remove")),), True),
     ((MEMBERS, *after("Bob"), *after("Bob")), True),
     ((MEMBERS, *after("Anna"), *after("Bob")), False),
@@ -582,6 +589,12 @@ def test_the_card_says_when_the_button_could_be_another_ones(
     card = _press_card(look, last)
     assert (SEVERAL in card.facts) is is_unclear
     assert "Anna" not in dict(card.facts).get("Next to it", "")
+
+
+def test_a_name_that_could_be_the_first_ones_alone_gives_the_note() -> None:
+    card = _press_card(page(*two_flat("Anna")), "b2")
+    assert [value for name, value in card.facts if name == "Note"] == [
+        "There are several “Approve” buttons here and I can't tell which one this is."]
 
 
 def test_a_text_that_could_be_anothers_is_only_shown_below_it() -> None:

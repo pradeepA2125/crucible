@@ -70,7 +70,11 @@ _DENIED = re.compile(
 # A sentence that says something wasn't sent.
 _DENIES_SENDING = re.compile(
     rf"(?:\b(?:not|never|nothing)|n['’]t)\s+(?:\w+\s+){{0,3}}?(?:{_SENDING_WORDS}|send|post|"
-    r"reply|forward|submit|share|publish|deliver)\b|\bunsent\b", re.IGNORECASE)
+    r"reply|forward|submit|share|publish|deliver)\b|\bunsent\b"
+    rf"|\b(?:fail(?:ed|s|ure)?|unable)\s+to\s+(?:be\s+)?(?:{_SENDING_WORDS}|send|post|reply|"
+    r"forward|submit|share|publish|deliver)\b"
+    r"|\b(?:delivery|sending|posting|message|mail|email|reply)\s+(?:has\s+|have\s+)?failed\b",
+    re.IGNORECASE)
 
 _QUOTED = re.compile(r"[“\"]([^“”\"]+)[”\"]")
 
