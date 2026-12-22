@@ -17,18 +17,20 @@ from agentd.screen.effects import (
     Chord,
     Effect,
     control_names,
-    label_rule,
     parse_chord,
+    press_target,
 )
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     SEARCH_FIELD_ROLE,
+    FieldText,
+    Item,
     element_by_id,
     field_key,
-    field_text,
     focused_element,
     is_editable,
     place_of,
+    read_field,
     selected_items,
 )
 from agentd.trust.invisible import render_visible
@@ -38,14 +40,19 @@ MAX_LISTED_ITEMS = 20
 MAX_TEXT_CHARS = 4_000
 _MAX_NAME_CHARS = 60
 _SHORTENED = " (shortened: check the rest in the app)"
+_MAYBE_INCOMPLETE = " (may be incomplete: check it in the app)"
+_UNREADABLE = "Couldn't be read: check it in the app"
+_NOT_SURE = "Not sure which text it is: check it in the app"
+_UNKNOWN_CURSOR = ("Cursor", "It isn't known where the cursor is")
 _NO_TEXT = "An item without text"
 _MAY_BE_MORE = "The window couldn't be read completely, so there may be more than this."
-_NO_MESSAGE = ("Message", "Couldn't be read: check it in the app")
 
 Fact = tuple[str, str]
 _JOINERS = re.compile("([\u200c\u200d])")
 _LEADING_UNREAD = re.compile(r"^\(\d+\) ")
 _NEW_ITEMS = re.compile(r" - \d+ new items?(?= - |$)")
+_COUNTER_LINE = re.compile(r"and \d+ more", re.IGNORECASE)
+_DOUBLE_QUOTES = str.maketrans(dict.fromkeys("“”„‟", "'"))
 _KEY_NAMES = {"pageup": "Page Up", "pagedown": "Page Down"}
 
 
@@ -66,9 +73,8 @@ class ApprovalCard:
 
     def fingerprint(self) -> str:
         """The same for two cards that ask the user the same thing."""
-        # By its place too: an app can name one of its fields "Window".
-        facts = [(label, _without_unread_count(value) if (at, label) == (1, "Window") else value)
-                 for at, (label, value) in enumerate(self.facts)]
+        facts = [(label, _without_unread_count(value) if label == "Window" else value)
+                 for label, value in self.facts]
         asked = [self.kind, self.title, self.approve, self.reject, self.app, facts,
                  self.content, self.unlisted]
         return hashlib.sha256(json.dumps(asked).encode()).hexdigest()
@@ -100,8 +106,18 @@ def _shown(text: str, *, was_cut: bool = False) -> str:
 
 
 def _name(text: str) -> str:
-    """A label as it stands in a title or on a button: one line, without a closing ellipsis."""
-    return one_line(_visible(text), _MAX_NAME_CHARS).rstrip(" .…:") or one_line(_visible(text))
+    """A label as it stands in a title or on a button: one line, without its own closing
+    ellipsis or curly quotes. An ellipsis at the end says that it was cut."""
+    line = one_line(_visible(text).translate(_DOUBLE_QUOTES))
+    return one_line(line.rstrip(" .…:") or line, _MAX_NAME_CHARS)
+
+
+def _shown_field(field: Element, content: FieldText) -> str:
+    if not content.text.strip():
+        return _UNREADABLE
+    if content.is_complete or field.clipped:
+        return _shown(content.text, was_cut=field.clipped)
+    return _shown(content.text) + _MAYBE_INCOMPLETE
 
 
 # ---------------------------------------------------------------- what the step acts on
@@ -118,16 +134,18 @@ class _Subject:
     lost_field: Element | None = None  # the field whose text can be lost
 
 
-def _press_subject(element: Element) -> _Subject:
-    rule = label_rule(element)
-    names = control_names(element)
-    label = _name(names[0]) if names else ""
+def _press_subject(observation: Observation, element: Element) -> _Subject:
+    target = press_target(observation, element)
+    label = _name(target.name) if target.name else ""
+    names = control_names(target.element) or ([target.name] if target.name else [])
+    facts: list[Fact] = [("Button", _shown(", ".join(names)) if names else "No name")]
+    own_names = control_names(element)
+    if target.element.id != element.id and own_names:
+        facts.append(("Pressed on", _shown(", ".join(own_names))))
     return _Subject(
-        kind=rule.kind if rule else "other",
-        title=f"Press “{label}”?" if names else "Press a button with no name?",
-        label=label,
-        facts=(("Button", _shown(", ".join(names)) if names else "No name"),),
-        element=element)
+        kind=target.rule.kind if target.rule else "other",
+        title=f"Press “{label}”?" if label else "Press a button with no name?",
+        label=label, facts=tuple(facts), element=target.element)
 
 
 def _chord_name(chord: Chord | None) -> str:
@@ -152,22 +170,30 @@ def _key_kind(chord: Chord | None, focused: Element | None, has_typed: bool) -> 
 
 
 def _key_subject(
-    keys: object, focused: Element | None, last_typed: str | None,
+    keys: object, observation: Observation, last_typed: str | None,
 ) -> _Subject:
+    focused = focused_element(observation)
     chord = parse_chord(keys)
     name = _visible(_chord_name(chord))
     fact = ("Key", name)
-    if chord == Chord("space", frozenset()) and focused is not None and not is_editable(focused):
-        pressed = _press_subject(focused)
-        return replace(pressed, facts=(fact, *pressed.facts))
-    can_wipe = chord is not None and (
-        (chord.key == "delete" and chord.modifiers <= {"cmd"})
-        or chord == Chord("space", frozenset()))
+    title = f"Press “{name}”?"
+    is_space = chord == Chord("space", frozenset())
+    is_delete = chord is not None and chord.key == "delete" and chord.modifiers <= {"cmd"}
+    is_return = chord is not None and chord.key == "return"
     is_in_field = focused is not None and is_editable(focused)
+    if focused is not None and not is_in_field and (is_space or is_return):
+        pressed = _press_subject(observation, focused)
+        facts = (fact, *pressed.facts)
+        if is_space:
+            return replace(pressed, facts=facts)
+        # Return may press the window's default button instead, so the card names the key.
+        return _Subject("other", title, "", facts, focused)
+    if is_delete and focused is None:
+        return _Subject("other", title, "", (fact, _UNKNOWN_CURSOR), None)
     return _Subject(
-        kind=_key_kind(chord, focused, last_typed is not None), title=f"Press “{name}”?",
+        kind=_key_kind(chord, focused, last_typed is not None), title=title,
         label="Delete", facts=(fact,), element=focused,
-        lost_field=focused if can_wipe and is_in_field else None)
+        lost_field=focused if is_in_field and (is_space or is_delete) else None)
 
 
 def _type_subject(step: Mapping[str, object], field: Element) -> _Subject:
@@ -186,10 +212,10 @@ def _subject(
 ) -> _Subject:
     kind = step.get("type")
     if kind == "key":
-        return _key_subject(step.get("keys"), focused_element(observation), last_typed)
+        return _key_subject(step.get("keys"), observation, last_typed)
     element = element_by_id(observation, step.get("element_id"))
     if kind == "press" and element is not None:
-        return _press_subject(element)
+        return _press_subject(observation, element)
     if kind == "type" and element is not None:
         return _type_subject(step, element)
     app = step.get("app")
@@ -201,34 +227,58 @@ def _subject(
 # ---------------------------------------------------------------- content and facts
 
 
-def _filled_fields(observation: Observation) -> list[tuple[Element, str]]:
-    fields = [(element, field_text(observation, element))
-              for element in observation.elements if is_editable(element)]
-    return [(element, text) for element, text in fields if text.strip()]
+_Fields = list[tuple[Element, FieldText]]
 
 
-def _message_field(
-    observation: Observation, fields: list[tuple[Element, str]], last_typed: str | None,
-) -> Element | None:
-    """The field with the cursor, else the one last typed into. A search is never a message."""
-    candidates = [element for element, _ in fields if element.role != SEARCH_FIELD_ROLE]
-    focused = next((element for element in candidates if element.id == observation.focused), None)
-    return focused or next(
-        (element for element in candidates if field_key(element) == last_typed), None)
+def _filled_fields(observation: Observation) -> _Fields:
+    """The fields with text. One that couldn't be read is among them, except in a look that was
+    cut short: there every empty field is one, and the card's note says so."""
+    fields = [(element, read_field(observation, element))
+              for element in observation.elements if is_editable(element) and not element.secure]
+    return [(element, content) for element, content in fields
+            if content.text.strip() or not (content.is_complete or observation.truncated)]
 
 
-def _field_facts(fields: list[tuple[Element, str]]) -> tuple[Fact, ...]:
-    facts = [(_name(element.label) if element.label else "Text",
-              _shown(text, was_cut=element.clipped))
-             for element, text in fields[:MAX_FACT_FIELDS]]
+def _message_candidates(
+    observation: Observation, fields: _Fields, last_typed: str | None, typed: Mapping[str, str],
+) -> list[Element]:
+    """The field with the cursor, else the one last typed into: several when they can't be told
+    apart. A search is never a message."""
+    messages = [(element, content) for element, content in fields
+                if element.role != SEARCH_FIELD_ROLE]
+    focused = [element for element, _ in messages if element.id == observation.focused]
+    if focused:
+        return focused
+    same_name = [(element, content) for element, content in messages
+                 if field_key(element) == last_typed]
+    if len(same_name) > 1 and last_typed is not None:
+        text = typed.get(last_typed, "").strip()
+        same_text = [element for element, content in same_name if content.text.strip() == text]
+        if len(same_text) == 1:
+            return same_text
+    return [element for element, _ in same_name]
+
+
+def _field_facts(fields: _Fields) -> tuple[Fact, ...]:
+    # Marked as a field, since an app can call one "App" or "Button".
+    facts = [(f"Field “{_name(element.label)}”" if element.label else "Text",
+              _shown_field(element, content))
+             for element, content in fields[:MAX_FACT_FIELDS]]
     more = len(fields) - MAX_FACT_FIELDS
     if more > 0:
         facts.append(("Not shown", f"{more} more filled field{'s' if more > 1 else ''}"))
     return tuple(facts)
 
 
-def _listed(items: list[str]) -> tuple[str, ...]:
-    listed = [_shown(item) if item else _NO_TEXT for item in items[:MAX_LISTED_ITEMS]]
+def _shown_item(item: Item) -> str:
+    if not item.text:
+        return _NO_TEXT
+    text = _shown(item.text, was_cut=item.was_cut)
+    return f"“{text}”" if _COUNTER_LINE.fullmatch(text) else text
+
+
+def _listed(items: list[Item]) -> tuple[str, ...]:
+    listed = [_shown_item(item) for item in items[:MAX_LISTED_ITEMS]]
     more = len(items) - MAX_LISTED_ITEMS
     return (*listed, f"and {more} more") if more > 0 else tuple(listed)
 
@@ -253,7 +303,9 @@ def _wording(subject: _Subject, item_count: int) -> tuple[str, str, str]:
             what = "this"
         is_one_word = len(subject.label.split()) == 1
         title = f"{subject.label} {what}?" if is_one_word else f"“{subject.label}” for {what}?"
-        return title, subject.label, "Keep"
+        # Cut short, a label can lose the very word that matters ("Keep … or delete them").
+        is_clear = not subject.label.endswith("…") and subject.label.casefold() != "keep"
+        return title, subject.label if is_clear else "Press it", "Keep"
     approve = {"Press": "Press it", "Type": "Type it", "Open": "Open it"}.get(
         subject.title.split()[0], "Go on")
     return subject.title, approve, "Don't"
@@ -261,29 +313,36 @@ def _wording(subject: _Subject, item_count: int) -> tuple[str, str, str]:
 
 def build_card(
     step: Mapping[str, object], observation: Observation, effect: Effect, *,
-    last_typed: str | None = None,
+    last_typed: str | None = None, typed: Mapping[str, str] | None = None,
 ) -> ApprovalCard:
-    """`last_typed` is the `field_key` of the field the operator typed into last."""
+    """`last_typed` is the `field_key` of the field the operator typed into last. `typed`, as
+    for `classify`, tells apart two fields with that key."""
     subject = _subject(step, observation, last_typed)
     fields = _filled_fields(observation)
-    is_about_items = (effect == "destructive" and subject.kind != "send"
-                      and subject.lost_field is None)
+    lost = subject.lost_field
+    is_about_items = effect == "destructive" and subject.kind != "send" and lost is None
     items = selected_items(observation) if is_about_items else []
-    quoted = subject.lost_field
-    if quoted is None and not is_about_items:
-        quoted = _message_field(observation, fields, last_typed)
+    candidates = [lost] if lost else []
+    if lost is None and not is_about_items:
+        candidates = _message_candidates(observation, fields, last_typed, typed or {})
+    quoted = candidates[0] if len(candidates) == 1 else None
+    quoted_text = read_field(observation, quoted) if quoted else FieldText("", True)
     content = _listed(items)
-    quoted_text = field_text(observation, quoted) if quoted else ""
-    if quoted is not None and quoted_text:
-        content = (_shown(quoted_text, was_cut=quoted.clipped),)
+    if quoted is not None and quoted_text.text.strip():
+        content = (_shown_field(quoted, quoted_text),)
 
-    others = [(element, text) for element, text in fields if element is not quoted]
+    others = [(element, text) for element, text in fields
+              if quoted is None or element.id != quoted.id]
     facts: list[Fact] = [("App", _name(observation.app.name))]
     if observation.window.title:
         facts.append(("Window", _shown(one_line(observation.window.title))))
     facts += [*subject.facts, *_field_facts(others)]
-    if subject.kind == "send" and not content:
-        facts.append(_NO_MESSAGE)
+    if lost is not None and not content and not quoted_text.is_complete:
+        facts.append(("Text", _UNREADABLE))
+    elif len(candidates) > 1:
+        facts.append(("Message", _NOT_SURE))
+    elif subject.kind == "send" and not content:
+        facts.append(("Message", _UNREADABLE))
 
     title, approve, reject = _wording(subject, len(items))
     place = place_of(subject.element) if subject.element else None
@@ -291,6 +350,6 @@ def build_card(
         id=uuid4().hex, kind=subject.kind, title=title, approve=approve, reject=reject,
         app=_name(observation.app.name), facts=tuple(facts), content=content,
         rect=place.to_payload() if place else None,
-        note=_MAY_BE_MORE if is_about_items and observation.truncated else "",
-        unlisted=(*items[MAX_LISTED_ITEMS:],
-                  *(text for _, text in others[MAX_FACT_FIELDS:])))
+        note=_MAY_BE_MORE if observation.truncated else "",
+        unlisted=(*(item.text for item in items[MAX_LISTED_ITEMS:]),
+                  *(content.text for _, content in others[MAX_FACT_FIELDS:])))
