@@ -29,6 +29,7 @@ from agentd.screen.reading import (
     FieldText,
     Item,
     element_by_id,
+    equal_controls,
     field_key,
     focused_element,
     has_same_text,
@@ -38,12 +39,14 @@ from agentd.screen.reading import (
     read_field,
     row_of,
     selected_items,
+    surroundings_of,
 )
 from agentd.trust.invisible import render_visible
 
 MAX_FACT_FIELDS = 6
 MAX_LISTED_ITEMS = 20
 MAX_TEXT_CHARS = 4_000
+MAX_NEXT_TO_CHARS = 300
 _MAX_NAME_CHARS = 60
 _SHORTENED = " (shortened: check the rest in the app)"
 _MAYBE_INCOMPLETE = " (may be incomplete: check it in the app)"
@@ -143,6 +146,7 @@ class _Subject:
     lost_field: Element | None = None  # the field whose text can be lost
     can_send_message: bool = False
     can_act_on_items: bool = True  # on the selected rows
+    unlisted: tuple[str, ...] = ()  # what it belongs to, as far as no fact says it
 
 
 def _press_subject(observation: Observation, element: Element) -> _Subject:
@@ -159,11 +163,19 @@ def _press_subject(observation: Observation, element: Element) -> _Subject:
     item = item_of(observation, row) if row else Item("", was_cut=False)
     if item.text:
         facts.append(("Row", _shown(item.text, was_cut=item.was_cut)))
+    equals = equal_controls(observation, target.element, observation)
+    around = surroundings_of(observation, equals)[target.element.id]
+    is_shown = bool(around.text) and not item.text and not around.is_own
+    if is_shown:
+        facts.append(("Next to it", _shown(
+            around.text[:MAX_NEXT_TO_CHARS],
+            was_cut=around.was_cut or len(around.text) > MAX_NEXT_TO_CHARS)))
+    is_all_shown = not around.text or (is_shown and len(around.text) <= MAX_NEXT_TO_CHARS)
     return _Subject(
         kind=target.kind,
         title=f"Press “{label}”?" if label else "Press a button with no name?",
         label=label, facts=tuple(facts), element=target.element,
-        can_send_message=target.kind == "send")
+        can_send_message=target.kind == "send", unlisted=() if is_all_shown else (around.text,))
 
 
 def _chord_name(chord: Chord | None) -> str:
@@ -212,7 +224,8 @@ def _key_subject(
         if is_space:
             return replace(pressed, facts=facts)
         # Return may press the window's default button instead, so the card names the key.
-        return _Subject("other", title, "", facts, focused, can_send_message=True)
+        return _Subject("other", title, "", facts, focused, can_send_message=True,
+                        unlisted=pressed.unlisted)
     if is_delete and focused is None:
         return _Subject("other", title, "", (fact, _UNKNOWN_CURSOR), None)
     can_lose_text = is_in_field and (is_space or is_delete)
@@ -374,6 +387,8 @@ def build_card(
 
     others = [(element, text) for element, text in fields
               if quoted is None or element.id != quoted.id]
+    if subject.kind != "send":  # there the text with the cursor may be what the step acts on
+        others.sort(key=lambda field: field[0].id != observation.focused)
     facts: list[Fact] = [("App", _name(observation.app.name))]
     if observation.window.title:
         facts.append(("Window", _shown(one_line(observation.window.title))))
@@ -392,7 +407,7 @@ def build_card(
         app=_name(observation.app.name), facts=tuple(facts), content=content,
         rect=place.to_payload() if place else None,
         note=_MAY_BE_MORE if observation.truncated else "",
-        unlisted=(*(item.text for item in items[MAX_LISTED_ITEMS:]),
+        unlisted=(*subject.unlisted, *(item.text for item in items[MAX_LISTED_ITEMS:]),
                   *(content.text for _, content in others[MAX_FACT_FIELDS:]),
                   *(content.text[MAX_TEXT_CHARS:] for _, content in fields
                     if len(content.text) > MAX_TEXT_CHARS)))

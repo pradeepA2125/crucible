@@ -13,7 +13,6 @@ from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.reasoning.react_common import assistant_turn
 from agentd.screen.effects import Effect
 from agentd.screen.prompts import Observation, ScreenMode, one_line
-from agentd.screen.reading import SEARCH_FIELD_ROLE
 from agentd.trust.config import is_injection_defense_enabled
 from agentd.trust.tool_output import frame_tool_output
 
@@ -93,16 +92,13 @@ class ScreenRun:
     typed: dict[str, str] = field(default_factory=dict)  # by field_key
     last_typed: str | None = None
     typed_texts: list[str] = field(default_factory=list)
+    # The step that last typed something that could be sent, not just a search.
+    drafted_at: int | None = None
     unchanged: int = 0  # acting steps in a row
     refusals: int = 0  # in a row
     was_claim_corrected: bool = False
     # The history entries that hold a listing, with what is left of them without it.
     _listings: list[tuple[dict[str, object], str]] = field(default_factory=list)
-
-    @property
-    def has_draft(self) -> bool:
-        """It typed something that could be sent, not just a search."""
-        return any(not key.startswith(f"{SEARCH_FIELD_ROLE}|") for key in self.typed)
 
     def announce(self, text: str) -> None:
         self.on_step(one_line(text, _STEP_TEXT_MAX))

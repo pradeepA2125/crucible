@@ -21,6 +21,13 @@ _CONTROL_ROLES = frozenset({
 _TEXT_PARTS = frozenset({"AXStaticText", "AXLink", "AXImage"})
 _LIST_ROW_ROLES = frozenset({"AXRow", "AXOutlineRow"})
 _CLIPPING_ROLES = frozenset({"AXScrollArea", "AXWindow"})
+# One item of a page or a list, as opposed to a whole page or list.
+_ITEM_ROLES = _LIST_ROW_ROLES | {"AXGroup", "AXCell"}
+_PAGE_ROLES = frozenset({"AXWindow", "AXWebArea", "AXScrollArea"})
+# What these say is a control's state or its own name, not what stands next to it.
+_SAYS_NOTHING_ABOUT_AN_ITEM = (_CONTROL_ROLES - {"AXImage"}) | _PAGE_ROLES | {
+    "AXSlider", "AXSwitch", "AXIncrementor", "AXDisclosureTriangle", "AXScrollBar",
+    "AXSplitter", "AXValueIndicator", "AXProgressIndicator", "AXBusyIndicator"}
 _ATTACHMENT = "\ufffc"  # stands in a value for something that isn't text
 _TAKEN = "\0"
 _EDGE = 1.0  # points neighbours may overlap, or an element stick out of the one it is in
@@ -300,6 +307,94 @@ def row_of(observation: Observation, element: Element) -> Element | None:
     rows = [other for other in chain if other.role in _LIST_ROW_ROLES]
     cells = [other for other in chain if other.role == "AXCell"]
     return next(iter(rows + cells), None)
+
+
+def _named_as(observation: Observation, element: Element) -> tuple[object, ...]:
+    return (element.role, element.label, element.value, *texts_inside(observation, element))
+
+
+def equal_controls(observation: Observation, element: Element, look: Observation) -> list[Element]:
+    """Those in `look` that nothing about themselves tells apart from `element`."""
+    alike = [other for other in look.elements if (other.role, other.label, other.value) == (
+        element.role, element.label, element.value)]
+    name = _named_as(observation, element)
+    return [other for other in alike if _named_as(look, other) == name]
+
+
+def _items_around(observation: Observation, element: Element) -> list[Element]:
+    """The groups, rows and cells it is or lies in, up to the page or list, nearest first."""
+    items: list[Element] = []
+    for holder in (element, *reversed(elements_around(observation, element))):
+        if holder.role in _PAGE_ROLES:
+            break
+        if holder.role in _ITEM_ROLES:
+            items.append(holder)
+    return items
+
+
+def _text_beside(observation: Observation, item: Element, element: Element) -> Item:
+    """What an item says besides the control and the fields in it, and other controls."""
+    parts = [item, *elements_inside(observation, item)]
+    left_out: set[str] = set()
+    if item.id != element.id:
+        left_out = {element.id, *(part.id for part in elements_inside(observation, element))}
+    texts: list[str] = []
+    was_cut = False
+    for part in parts:  # a parent comes before what it holds
+        is_other = part.role in _SAYS_NOTHING_ABOUT_AN_ITEM or part.secure or is_editable(part)
+        if part.id in left_out:
+            continue
+        if part.parent in left_out or is_other:
+            if part.role not in _PAGE_ROLES:
+                left_out.add(part.id)
+            continue
+        was_cut = was_cut or part.clipped
+        text = one_line(_part_text(part))
+        if text and text not in texts:
+            texts.append(text)
+    return Item(", ".join(texts), was_cut)
+
+
+@dataclass(frozen=True)
+class Surroundings:
+    text: str  # empty when nothing around it says anything
+    was_cut: bool = False
+    is_own: bool = False  # it is the text of the element itself
+
+
+def _texts_around(observation: Observation, element: Element) -> dict[str, Surroundings]:
+    """By the id of the item that says it, nearest first."""
+    texts: dict[str, Surroundings] = {}
+    for item in _items_around(observation, element):
+        beside = _text_beside(observation, item, element)
+        if beside.text:
+            texts[item.id] = Surroundings(beside.text, beside.was_cut, item.id == element.id)
+    return texts
+
+
+def _nearest_of_its_own(
+    around: dict[str, Surroundings], others: list[dict[str, Surroundings]],
+) -> Surroundings:
+    nearest = Surroundings("")
+    for item_id, nearest in around.items():
+        others = [other for other in others if any(
+            other_id != item_id and text.text == nearest.text
+            for other_id, text in other.items())]
+        if not others:
+            break
+    return nearest
+
+
+def surroundings_of(
+    observation: Observation, controls: list[Element],
+) -> dict[str, Surroundings]:
+    """For each of several equal controls (all there are, see `equal_controls`), by its id: the
+    text of the nearest item it belongs to. Where another one has the same text next to it, that
+    of the item around that, until they differ."""
+    around = {control.id: _texts_around(observation, control) for control in controls}
+    return {control_id: _nearest_of_its_own(
+        texts, [other for other_id, other in around.items() if other_id != control_id])
+        for control_id, texts in around.items()}
 
 
 def selected_items(observation: Observation) -> list[Item]:

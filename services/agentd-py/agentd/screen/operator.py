@@ -149,7 +149,7 @@ class ScreenOperator:
             state, sentence = "stopped", STOPPED_WHILE_ACTING
         else:
             return ScreenOutcome("done", finished_summary(
-                summary, run.actions, has_draft=run.has_draft), run.steps)
+                summary, run.actions, drafted_at=run.drafted_at), run.steps)
         finally:
             await self._driver.switch_off()
         return ScreenOutcome(state, ended_summary(sentence, run.actions), run.steps)
@@ -177,11 +177,12 @@ class ScreenOperator:
         raise RunFailed(_OUT_OF_STEPS)
 
     def _is_accepted(self, run: ScreenRun, reply: dict[str, object]) -> bool:
-        """A summary that claims a step nobody carried out is sent back once: the model may
+        """A summary that claims something no step did is sent back once: the model may
         have forgotten to do it. After that the claim is left out (`finished_summary`)."""
         if (run.mode != "drive" or run.was_claim_corrected
                 or run.steps >= self._steps_allowed(run)
-                or not is_unbacked_claim(str(reply["summary"]), run.actions)):
+                or not is_unbacked_claim(
+                    str(reply["summary"]), run.actions, drafted_at=run.drafted_at)):
             return True
         run.was_claim_corrected = True
         run.record(reply, "done", CLAIM_CORRECTION)

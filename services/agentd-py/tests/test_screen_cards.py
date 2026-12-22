@@ -560,3 +560,62 @@ def test_reloading_shows_a_draft_without_the_cursor() -> None:
     assert ("Cursor", "It isn't known where the cursor is") in unknown.facts
     area = _element("a", "AXWebArea", "message body", "Dear Ann", y=500)
     assert _card(step, _look(area, focused="a")).content == ("Dear Ann",)
+
+
+def _entry(name: str, text: str, *, at: int = 0, **over: object) -> list[Element]:
+    """A group on a page with a text and a button."""
+    return [_element(f"g{name}", "AXGroup", parent="w", y=at, width=400),
+            _element(f"t{name}", "AXStaticText", value=text, parent=f"g{name}", y=at),
+            _element(name, "AXButton", "Approve", parent=f"g{name}", y=at, x=200, **over)]
+
+
+WINDOW = _element("w", "AXWindow", "Requests")
+
+
+def _next_to(card: ApprovalCard) -> str | None:
+    return dict(card.facts).get("Next to it")
+
+
+def test_a_press_card_shows_what_the_button_belongs_to() -> None:
+    look = _look(WINDOW, *_entry("a", "Anna: 2 days off"), *_entry("b", "Mallory", at=50))
+    anna, mallory = _press(look, element_id="a"), _press(look)
+    assert (_next_to(anna), _next_to(mallory)) == ("Anna: 2 days off", "Mallory")
+    assert anna.fingerprint() != mallory.fingerprint()
+
+
+def test_equal_texts_next_to_equal_buttons_are_told_apart_by_what_is_around_them() -> None:
+    def person(name: str) -> list[Element]:
+        entry = _entry(name, "3 days off")
+        return [_element(f"p{name}", "AXGroup", name, parent="w"),
+                entry[0].model_copy(update={"parent": f"p{name}"}), *entry[1:]]
+    look = _look(WINDOW, *person("Anna"), *person("Mallory"))
+    assert _next_to(_press(look, element_id="Anna")) == "Anna, 3 days off"
+    assert _next_to(_press(look, element_id="Mallory")) == "Mallory, 3 days off"
+
+
+def test_what_is_shown_already_or_belongs_to_the_window_is_not_next_to_it() -> None:
+    body = BODY.model_copy(update={"parent": "g"})
+    send = SEND.model_copy(update={"parent": "g"})
+    group = _element("g", "AXGroup", parent="s")
+    look = _look(WINDOW, _element("s", "AXScrollArea", "Chat", parent="w"),
+                 _element("x", "AXStaticText", value="Hello", parent="s"), group, body, send,
+                 _element("k", "AXButton", "Emoji", parent="g"), focused="m")
+    assert _next_to(_press(look)) is None
+
+    row = _element("r", "AXRow", "Mail 1", parent="w")
+    card = _press(_look(WINDOW, row, DELETE.model_copy(update={"parent": "r"})))
+    assert ("Row", "Mail 1") in card.facts and _next_to(card) is None
+
+
+def test_a_long_text_next_to_it_is_cut_and_still_counts() -> None:
+    def card(end: str, **over: object) -> ApprovalCard:
+        return _press(_look(WINDOW, *_entry("b", "x" * 400 + end)))
+    assert _next_to(card("one")) == "x" * 300 + f" {SHORTENED}"
+    assert card("one").fingerprint() != card("two").fingerprint()
+
+
+def test_the_field_with_the_cursor_comes_first_unless_the_card_sends() -> None:
+    fields = [_element(f"f{n}", "AXTextField", f"F{n}", "x", y=n * 10) for n in range(7)]
+    look = _look(*fields, BODY, _element("b", "AXButton", "Accept"), focused="m")
+    names = [name for name, _ in _press(look).facts if name.startswith("Field")]
+    assert names[:2] == ["Field “Message”", "Field “F0”"] and len(names) == 6

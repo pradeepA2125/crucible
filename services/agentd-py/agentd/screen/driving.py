@@ -26,13 +26,17 @@ from agentd.screen.prompts import (
 )
 from agentd.screen.reading import (
     PRESSABLE_ROLES,
+    SEARCH_FIELD_ROLE,
     Rect,
     element_by_id,
+    equal_controls,
     field_key,
     focused_element,
+    has_same_text,
     is_editable,
     place_of,
     read_field,
+    surroundings_of,
     texts_inside,
 )
 from agentd.screen.run import (
@@ -47,7 +51,7 @@ from agentd.screen.run import (
     raise_if_stopped,
     untrusted,
 )
-from agentd.screen.summary import NEEDS_APPROVAL
+from agentd.screen.summary import NEEDS_APPROVAL, sent_steps
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +63,9 @@ SETTLE_SEC = (0.0, 0.4, 1.0)
 _MAX_UNCHANGED = 2
 _MAX_REFUSALS = 2
 _MAX_TARGET_CHARS = 60
-_MAX_LABEL_WORDS = 3
+# This much of a typed text in a label is taken for an excerpt of it.
+_TELLING_WORDS = 3
+_TELLING_CHARS = 8
 
 SECURE_FIELD = "I can't type into password fields."
 NO_EFFECT = "That didn't work, so I stopped."
@@ -67,7 +73,10 @@ NOT_SENT = "I didn't send it. The draft is still there."
 LEFT_ALONE = "I left it as it was."
 _MESSAGE_CHANGED = "The message changed after you approved, so nothing was sent."
 _CHANGED = "This changed after you approved, so nothing was done."
-_MAY_BE_DONE = "An earlier try was cut off, so this may already have happened. Check the app."
+_EARLIER_TRY = {
+    "uncertain": "An earlier try was cut off, so this may already have happened. Check the app.",
+    "no_change": ("An earlier try went out, but nothing visible changed, so this may already "
+                  "have happened. Check the app.")}
 
 _LOOK_FIRST = "Observe the app first: an action needs a listing to refer to."
 _NOT_A_FIELD = ("Only a text field can be typed into: AXTextField, AXTextArea, AXComboBox or "
@@ -89,6 +98,7 @@ _NOT_FOUND = ("Not carried out: after the user approved, that control was no lon
 _ASKED_TO_CHANGE = ("Not carried out: the user saw this step and wants something changed first. "
                     "Their words are the last entry of user_changes.")
 
+_SENDING_ACTIONS = frozenset({"press", "key"})
 _PAUSES = frozenset({"paused", "secure_input"})
 # The window isn't the one the step was chosen from.
 _STALE = frozenset({"window_changed", "gone"})
@@ -152,15 +162,22 @@ def _is_same_place(one: Rect | None, other: Rect | None) -> bool:
         (one.height, other.height)))
 
 
-def find_again(element: Element, look: Observation) -> Element | None:
-    """The same control in a later look, where its id can be another one's. None when it is gone
-    or can't be told apart."""
-    same = [other for other in look.elements
-            if (other.role, other.label, other.value) == (
-                element.role, element.label, element.value)]
-    is_named = bool((element.label or "").strip() or (element.value or "").strip())
-    if len(same) == 1 and is_named:
+def find_again(element: Element, before: Observation, after: Observation) -> Element | None:
+    """The same control in a later look, where its id can be another one's. None when it is
+    gone, belongs to something else, or can't be told apart."""
+    texts_before = surroundings_of(before, equal_controls(before, element, before))
+    around = texts_before[element.id].text
+    was_one_of = [text for text in texts_before.values() if text.text == around]
+    equals = equal_controls(before, element, after)
+    texts_after = surroundings_of(after, equals)
+    same = [other for other in equals if texts_after[other.id].text == around]
+    has_equals = len(was_one_of) > 1 or len(same) > 1
+    is_named = bool((element.label or "").strip() or (element.value or "").strip()
+                    or texts_inside(before, element))
+    if len(same) == 1 and is_named and not has_equals:
         return same[0]
+    if has_equals and not around and is_changed(before, after, with_places=True):
+        return None  # an entry may have moved up or down into its place
     there = [other for other in same if _is_same_place(place_of(other), place_of(element))]
     return there[0] if len(there) == 1 else None
 
@@ -174,21 +191,37 @@ def _moved_to(
         old, new = focused_element(before), focused_element(after)
         if old is None or new is None:
             return step if old is new else None
+        if not is_editable(old):  # Return and Space press it
+            found = find_again(old, before, after)
+            return step if found is not None and found.id == new.id else None
         return step if field_key(old) == field_key(new) else None
     element = element_by_id(before, step["element_id"])
-    found = find_again(element, after) if element else None
+    found = find_again(element, before, after) if element else None
     return {**step, "element_id": found.id} if found else None
 
 
 # ---------------------------------------------------------------- what is recorded
 
 
-def _holds_one_of(text: str, typed: Iterable[str]) -> bool:
+def _runs_of_words(text: str) -> set[tuple[str, ...]]:
+    words = re.findall(r"\w+", text)
+    return {tuple(words[at:at + _TELLING_WORDS])
+            for at in range(len(words) - _TELLING_WORDS + 1)}
+
+
+def _holds_part_of(text: str, typed: Iterable[str]) -> bool:
+    """Whether a text repeats something that was typed, or an excerpt of it: a list of chats
+    shows how the latest message begins."""
     name = one_line(text).casefold()
-    is_sentence = len(name.split()) > _MAX_LABEL_WORDS  # may show a part of a longer text
-    return any(re.search(rf"(?<!\w){re.escape(part)}(?!\w)", name) is not None
-               or (is_sentence and name in part)
-               for typed_text in typed if (part := one_line(typed_text).casefold()))
+    runs = _runs_of_words(name)
+    for part in (one_line(typed_text).casefold() for typed_text in typed):
+        if part and re.search(rf"(?<!\w){re.escape(part)}(?!\w)", name):
+            return True
+        if len(part) > _TELLING_CHARS and part[:_TELLING_CHARS] in name:
+            return True
+        if runs & _runs_of_words(part):
+            return True
+    return False
 
 
 def _target_name(look: Observation, element: Element, typed: Iterable[str]) -> str:
@@ -197,7 +230,7 @@ def _target_name(look: Observation, element: Element, typed: Iterable[str]) -> s
     name = element.label or ""
     if not name.strip() and element.role in PRESSABLE_ROLES:
         name = " ".join(texts_inside(look, element))
-    return "" if _holds_one_of(name, typed) else one_line(name, _MAX_TARGET_CHARS)
+    return "" if _holds_part_of(name, typed) else one_line(name, _MAX_TARGET_CHARS)
 
 
 def _doing(attempt: _Attempt) -> str:
@@ -336,10 +369,13 @@ class Driver:
     def _card(run: ScreenRun, attempt: _Attempt, look: Observation) -> ApprovalCard:
         card = build_card(attempt.step, look, attempt.effect,
                           last_typed=run.last_typed, typed=run.typed)
-        tries = [action.result for action in run.actions
-                 if (action.action, action.app, action.target) == (
-                     attempt.kind, attempt.app, attempt.target)]
-        return _with_note(card, _MAY_BE_DONE) if tries[-1:] == ["uncertain"] else card
+        if attempt.kind not in _SENDING_ACTIONS:
+            return card
+        # Any approved press or key in this app: Return after an unanswered Send sends too.
+        went_out = [action.result for action in sent_steps(run.actions)
+                    if action.app == attempt.app and action.action in _SENDING_ACTIONS]
+        note = _EARLIER_TRY.get(went_out[-1]) if went_out else None
+        return _with_note(card, note) if note else card
 
     # ------------------------------------------------------------ acting
 
@@ -391,7 +427,7 @@ class Driver:
             return _Result(said, await self._look_once(run))
         if reason not in _STALE:
             self._count_unchanged(run)
-            return _Result(said, has_looked=False)
+            return _Result(said, await self._look_once(run))
         before = run.look
         after = await self._look_once(run)
         if before is not None and after is not None and not is_changed(before, after):
@@ -507,7 +543,10 @@ def _note_typing(run: ScreenRun, attempt: _Attempt) -> None:
     _, field = _typed_field(attempt)
     run.last_typed = field_key(field)
     run.typed.setdefault(run.last_typed, "")
-    run.typed_texts.append(str(attempt.step["text"]))
+    text = str(attempt.step["text"])
+    run.typed_texts.append(text)
+    if text.strip() and field.role != SEARCH_FIELD_ROLE:
+        run.drafted_at = run.steps
 
 
 def _note_typed(run: ScreenRun, attempt: _Attempt) -> None:
@@ -517,7 +556,7 @@ def _note_typed(run: ScreenRun, attempt: _Attempt) -> None:
     key, text = field_key(field), str(attempt.step["text"])
     present = read_field(look, field)
     is_empty = present.is_complete and not present.text.strip()
-    is_own = present.text.strip() == run.typed[key].strip()
+    is_own = has_same_text(present.text, run.typed[key])
     if not attempt.step.get("replace") and not is_empty:
         text = run.typed[key] + text if is_own else ""
     run.typed[key] = text

@@ -2,7 +2,7 @@
 
 A model can claim it sent something it didn't. In drive mode the summary is therefore checked
 against the records of what was carried out: code names every approved step itself, and a claim
-that no record backs is never repeated."""
+that no step can have brought about is never repeated."""
 from __future__ import annotations
 
 import re
@@ -18,19 +18,28 @@ _MAX_NAMED_STEPS = 3
 NEEDS_APPROVAL: frozenset[Effect] = frozenset({"outward", "destructive"})
 # Hedged: in an app in another language a button that sends can look like any other.
 NOTHING_SENT = "As far as I can tell, nothing was sent or deleted."
+_DRAFT_AFTER = "The text I typed after that was not sent, as far as I can tell."
+_DRAFT_ITSELF = "That text was not sent, as far as I can tell."
+_DRAFT_BEFORE = "The text I typed was not sent, as far as I can tell."
+_NOT_SENT = "As far as I can tell, nothing was sent."
 CLAIM_CORRECTION = (
-    "Not finished yet: no step that sends, posts, shares, deletes or buys was carried out in "
-    "this run, and your summary can be heard as if one was. If it still has to be done, do it "
-    "now. Otherwise finish with a summary that says plainly what was done and what wasn't. "
-    "For something you only saw, use other words.")
+    "Not finished yet: your summary can be heard as if something was sent, posted, shared, "
+    "deleted or bought, but no step that sends or does that was carried out. A step that opens "
+    "a reply, or types a text, sends nothing. If it still has to be done, do it now. Otherwise "
+    "finish with a summary that says plainly what was done and what wasn't. For something you "
+    "only saw, use other words.")
 
-_CLAIM_WORDS = (
-    r"(?:sent|resent|posted|reposted|tweeted|replied|answered|responded|forwarded|submitted|"
-    r"shared|invited|published|delivered|messaged|emailed|deleted|removed|archived|erased|"
-    r"discarded|trashed|emptied|uninstalled|bought|purchased|paid|ordered|transferred|donated|"
-    r"withdrawn|booked|subscribed|unsubscribed|confirmed|accepted|declined|joined|"
-    r"on (?:its|their) way)")
+_SENDING_WORDS = (
+    "sent|resent|posted|reposted|tweeted|replied|answered|responded|forwarded|submitted|"
+    "shared|invited|published|delivered|messaged|emailed|on (?:its|their) way")
+_REMOVING_WORDS = "deleted|removed|erased|discarded|emptied"
+_OTHER_WORDS = (
+    "archived|trashed|uninstalled|bought|purchased|paid|ordered|transferred|donated|withdrawn|"
+    "booked|subscribed|unsubscribed|confirmed|accepted|declined|joined")
+_CLAIM_WORDS = f"(?:{_SENDING_WORDS}|{_REMOVING_WORDS}|{_OTHER_WORDS})"
 _CLAIM = re.compile(rf"\b{_CLAIM_WORDS}\b", re.IGNORECASE)
+_SENDS = re.compile(_SENDING_WORDS, re.IGNORECASE)
+_REMOVES = re.compile(_REMOVING_WORDS, re.IGNORECASE)
 # Directly before the verb, so "I sent it, no problem" stays a claim. Other such verbs may stand
 # between: "nothing was sent or deleted".
 _DENIED = re.compile(
@@ -56,10 +65,15 @@ def spoken(summary: str) -> str:
     return kept.rstrip() + "…"
 
 
+def _claims(text: str) -> list[str]:
+    text = text.replace("’", "'")
+    return [match.group() for match in _CLAIM.finditer(text)
+            if _DENIED.search(text[:match.start()]) is None]
+
+
 def claims_effect(text: str) -> bool:
     """Whether a text says that something was sent, deleted or the like."""
-    text = text.replace("’", "'")
-    return any(_DENIED.search(text[:match.start()]) is None for match in _CLAIM.finditer(text))
+    return bool(_claims(text))
 
 
 def _sentences(text: str) -> list[str]:
@@ -79,8 +93,8 @@ _DOUBTS = {"done": "", "no_change": ", but I saw nothing change",
            "uncertain": ", but I can't tell whether it worked"}
 
 
-def _approved_steps(actions: Sequence[ActionRecord]) -> list[ActionRecord]:
-    """Those that were carried out, or may have been."""
+def sent_steps(actions: Sequence[ActionRecord]) -> list[ActionRecord]:
+    """The approved ones that were carried out, or may have been."""
     return [action for action in actions
             if action.effect in NEEDS_APPROVAL and action.result in _DOUBTS]
 
@@ -94,26 +108,61 @@ def _approved_sentence(steps: Sequence[ActionRecord]) -> str:
     return " ".join(["With your approval " + named[0], *named[1:]])
 
 
-def is_unbacked_claim(summary: str, actions: Sequence[ActionRecord]) -> bool:
-    return not _approved_steps(actions) and claims_effect(summary)
+def _may_have_sent(step: ActionRecord, drafted_at: int | None) -> bool:
+    """A press before the latest text was typed at most opened the draft."""
+    return (step.action != "type" and step.effect == "outward"
+            and (drafted_at is None or step.step > drafted_at))
+
+
+def _is_backed(claim: str, steps: Sequence[ActionRecord], drafted_at: int | None) -> bool:
+    if _SENDS.fullmatch(claim):
+        return any(_may_have_sent(step, drafted_at) for step in steps)
+    # Typing can only have replaced a text.
+    return any(step.action != "type" for step in steps) or (
+        bool(steps) and _REMOVES.fullmatch(claim) is not None)
+
+
+def is_unbacked_claim(
+    summary: str, actions: Sequence[ActionRecord], *, drafted_at: int | None,
+) -> bool:
+    """Whether a text claims something that no approved step can have done. `drafted_at` is the
+    step that last typed a text that could be sent."""
+    steps = sent_steps(actions)
+    return any(not _is_backed(claim, steps, drafted_at) for claim in _claims(summary))
+
+
+def _unsent_draft(steps: Sequence[ActionRecord], drafted_at: int | None) -> str:
+    if drafted_at is None or any(_may_have_sent(step, drafted_at) for step in steps):
+        return ""
+    last = steps[-1].step
+    if drafted_at == last:
+        return _DRAFT_ITSELF
+    return _DRAFT_AFTER if drafted_at > last else _DRAFT_BEFORE
 
 
 def finished_summary(
-    summary: str, actions: Sequence[ActionRecord], *, has_draft: bool,
+    summary: str, actions: Sequence[ActionRecord], *, drafted_at: int | None,
 ) -> str:
-    """For a run that ended with `done`: what the records show, then the model's own words."""
-    steps = _approved_steps(actions)
-    if steps:
-        return spoken(f"{_approved_sentence(steps)} {summary.strip()}")
-    kept = [sentence for sentence in _sentences(summary) if not claims_effect(sentence)]
-    if has_draft or is_unbacked_claim(summary, actions):
-        kept.insert(0, NOTHING_SENT)
-    return spoken(" ".join(kept))
+    """For a run that ended with `done`: what the records show, then those of the model's own
+    words that they don't contradict."""
+    steps = sent_steps(actions)
+    parts = _sentences(summary)
+    kept = [part for part in parts if not is_unbacked_claim(part, actions, drafted_at=drafted_at)]
+    if not steps:
+        has_claimed = len(kept) < len(parts)
+        return spoken(" ".join(
+            [NOTHING_SENT, *kept] if has_claimed or drafted_at is not None else kept))
+    hedge = _unsent_draft(steps, drafted_at)
+    dropped = [claim for part in parts if part not in kept for claim in _claims(part)]
+    if not hedge and any(_SENDS.fullmatch(claim) and not _is_backed(claim, steps, drafted_at)
+                         for claim in dropped):
+        hedge = _NOT_SENT
+    return spoken(" ".join(part for part in (_approved_sentence(steps), hedge, *kept) if part))
 
 
 def ended_summary(sentence: str, actions: Sequence[ActionRecord]) -> str:
     """For a run that failed or was stopped, which may already have sent something."""
-    steps = _approved_steps(actions)
+    steps = sent_steps(actions)
     if not steps:
         return sentence
     approved = _approved_sentence(steps)
