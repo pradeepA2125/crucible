@@ -1,0 +1,86 @@
+import XCTest
+@testable import ScreenCore
+
+final class TakeoverTests: XCTestCase {
+    private func driving() -> TakeoverDetector {
+        var detector = TakeoverDetector()
+        detector.began(at: 0)
+        return detector
+    }
+    private let escape = UserInput.key(isEscape: true)
+    private let letter = UserInput.key(isEscape: false)
+
+    func testAnyKeyClickOrScrollIsTakeover() {
+        for input in [letter, escape, .click, .scroll] {
+            var detector = driving()
+            XCTAssertEqual(detector.note(input, at: 5), .userInput)
+        }
+    }
+
+    func testMouseJitterIsNotTakeover() {
+        var short = driving()
+        XCTAssertNil(short.note(.mouseMoved(dx: 6, dy: 0), at: 5))
+        XCTAssertNil(short.note(.mouseMoved(dx: 5, dy: 0), at: 5.5))
+        var enough = driving()
+        XCTAssertNil(enough.note(.mouseMoved(dx: 6, dy: 0), at: 5))
+        XCTAssertEqual(enough.note(.mouseMoved(dx: 6, dy: 0), at: 5.5), .userInput)
+        var slow = driving()
+        XCTAssertNil(slow.note(.mouseMoved(dx: 11, dy: 0), at: 5))
+        XCTAssertNil(slow.note(.mouseMoved(dx: 11, dy: 0), at: 5.6))
+        var shaking = driving()
+        for step in 0..<20 {
+            XCTAssertNil(shaking.note(.mouseMoved(dx: step.isMultiple(of: 2) ? 6 : -6, dy: 0), at: 5 + Double(step) * 0.02))
+        }
+        var diagonal = driving()
+        XCTAssertEqual(diagonal.note(.mouseMoved(dx: 9, dy: 9), at: 5), .userInput)
+    }
+
+    func testAMoveAfterJitterStillCounts() {
+        var detector = driving()
+        XCTAssertNil(detector.note(.mouseMoved(dx: -8, dy: 0), at: 5))
+        XCTAssertEqual(detector.note(.mouseMoved(dx: 12, dy: 0), at: 5.1), .userInput)
+    }
+
+    func testNothingInTheFirstSecondOrAtRest() {
+        var detector = driving()
+        XCTAssertNil(detector.note(letter, at: 0.9))
+        XCTAssertNil(detector.note(.click, at: 0.9))
+        XCTAssertNil(detector.note(.mouseMoved(dx: 50, dy: 0), at: 0.9))
+        // What moved during the grace second isn't added to a later move.
+        XCTAssertNil(detector.note(.mouseMoved(dx: 1, dy: 0), at: 1.1))
+        XCTAssertEqual(detector.note(.click, at: 1), .userInput)
+        detector.rested()
+        XCTAssertNil(detector.note(letter, at: 5))
+        XCTAssertNil(detector.note(.scroll, at: 5))
+        XCTAssertNil(detector.note(.mouseMoved(dx: 50, dy: 0), at: 5))
+        detector.began(at: 10)
+        XCTAssertNil(detector.note(.click, at: 10.5))
+        XCTAssertEqual(detector.note(.click, at: 11.5), .userInput)
+    }
+
+    func testEscTwiceStopsEvenAtRest() {
+        var quick = driving()
+        quick.rested()
+        XCTAssertNil(quick.note(escape, at: 5))
+        XCTAssertEqual(quick.note(escape, at: 5.9), .stop)
+        var slow = driving()
+        slow.rested()
+        XCTAssertNil(slow.note(escape, at: 5))
+        XCTAssertNil(slow.note(escape, at: 6.1))
+        XCTAssertEqual(slow.note(escape, at: 6.5), .stop)
+    }
+
+    func testEscTwiceStopsInTheFirstSecondAndAfterThePause() {
+        var early = driving()
+        XCTAssertNil(early.note(escape, at: 0.1))
+        XCTAssertEqual(early.note(escape, at: 0.5), .stop)
+        var paused = driving()
+        XCTAssertEqual(paused.note(escape, at: 5), .userInput)
+        XCTAssertEqual(paused.note(escape, at: 5.3), .stop)
+    }
+
+    func testEventNames() {
+        XCTAssertEqual(TakeoverEvent.userInput.rawValue, "user_input")
+        XCTAssertEqual(TakeoverEvent.stop.rawValue, "esc_twice")
+    }
+}

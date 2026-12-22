@@ -7,9 +7,10 @@ public func appKitRect(fromAX rect: Rect, primaryScreenHeight: Double) -> Rect {
 
 /// One on-screen window, its frame in Accessibility coordinates.
 public struct ScreenWindow: Equatable {
-    public var pid: Int32, ownerName: String?, frame: Rect, layer: Int, alpha: Double
-    public init(pid: Int32, ownerName: String? = nil, frame: Rect, layer: Int, alpha: Double) {
-        self.pid = pid; self.ownerName = ownerName; self.frame = frame; self.layer = layer; self.alpha = alpha
+    /// `title` is what Accessibility says, and is filled only for the front window before acting.
+    public var pid: Int32, ownerName: String?, title: String?, frame: Rect, layer: Int, alpha: Double
+    public init(pid: Int32, ownerName: String? = nil, title: String? = nil, frame: Rect, layer: Int, alpha: Double) {
+        self.pid = pid; self.ownerName = ownerName; self.title = title; self.frame = frame; self.layer = layer; self.alpha = alpha
     }
 }
 

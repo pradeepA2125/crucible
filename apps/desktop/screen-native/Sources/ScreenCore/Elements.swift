@@ -23,6 +23,7 @@ public protocol RawElement {
     var label: String? { get }
     var value: String? { get }
     var enabled: Bool { get }
+    var selected: Bool { get }
     var frame: Rect { get }
     var children: [RawElement] { get }
 }
@@ -37,9 +38,11 @@ public struct ElementRecord: Codable, Equatable {
     public var secure: Bool
     /// True when `label` or `value` was cut to `defaultMaxTextLength` characters.
     public var clipped: Bool
-    public init(id: String, role: String, label: String?, value: String?, enabled: Bool, frame: Rect, secure: Bool, clipped: Bool = false) {
+    public var selected: Bool
+    public init(id: String, role: String, label: String?, value: String?, enabled: Bool, frame: Rect, secure: Bool, clipped: Bool = false,
+                selected: Bool = false) {
         self.id = id; self.role = role; self.label = label; self.value = value
-        self.enabled = enabled; self.frame = frame; self.secure = secure; self.clipped = clipped
+        self.enabled = enabled; self.frame = frame; self.secure = secure; self.clipped = clipped; self.selected = selected
     }
 }
 
@@ -49,6 +52,11 @@ public let defaultMaxElements = 400
 public let defaultMaxDepth = 30
 /// A text editor's value can be a whole document; one element must not carry megabytes.
 public let defaultMaxTextLength = 1500
+/// What is typed is shown for approval and checked again, so more of a field is kept.
+public let defaultMaxEditableTextLength = 4000
+/// Lists, tables and outlines say on these which item is selected.
+private let selectableRoles: Set<String> = ["AXRow", "AXCell", "AXOutlineRow"]
+private let staticTextRole = "AXStaticText"
 
 public func clip(_ text: String?, maxLength: Int) -> (text: String?, clipped: Bool) {
     guard let text, text.count > maxLength else { return (text, false) }
@@ -78,29 +86,46 @@ let maxNesting = 200
 ///
 /// A group without name, value or subrole says nothing, and web pages nest dozens of them: it is
 /// left out and counts for neither limit, only for `maxNesting`. The root is always listed.
-/// `hasWebContent` is true when a web area had something listed inside it.
+/// `hasWebContent` is true when a web area had something listed inside it. `onListed` is called for
+/// each element as it is listed, so the caller can find it again by its id.
 public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
                       maxTextLength: Int = defaultMaxTextLength,
-                      shouldStop: () -> Bool = { false }) -> (records: [ElementRecord], truncated: Bool, hasWebContent: Bool) {
+                      shouldStop: () -> Bool = { false },
+                      onListed: (ElementRecord, RawElement) -> Void = { _, _ in })
+    -> (records: [ElementRecord], truncated: Bool, hasWebContent: Bool) {
     var records: [ElementRecord] = []
     var truncated = false
     var hasWebContent = false
+    /// Records whose selection the app was already asked for: each read is a call into the app.
+    var askedSelection: Set<Int> = []
 
-    func visit(_ element: RawElement, depth: Int, nesting: Int, isInWebArea: Bool) {
+    /// `parent` is the listed element this one is directly inside, with its place in `records`.
+    func visit(_ element: RawElement, depth: Int, nesting: Int, isInWebArea: Bool, parent: (RawElement, Int)?) {
         if records.count >= maxElements || shouldStop() { truncated = true; return }
-        let role = element.role, subrole = element.subrole
+        let subrole = element.subrole
+        let role = subrole == searchFieldSubrole ? searchFieldSubrole : element.role
         let isSecure = subrole == secureSubrole
         let label = clip(element.label, maxLength: maxTextLength)
-        let value = clip(isSecure ? nil : element.value, maxLength: maxTextLength)
+        let valueLength = editableRoles.contains(role) ? defaultMaxEditableTextLength : maxTextLength
+        let value = clip(isSecure ? nil : element.value, maxLength: valueLength)
         let isBareGroup = nesting > 0 && role == "AXGroup" && subrole == nil && label.text == nil && value.text == nil
+        var listed: (RawElement, Int)?
         if !isBareGroup {
             let record = ElementRecord(
                 id: "e\(records.count + 1)", role: role, label: label.text,
                 value: value.text, enabled: element.enabled,
-                frame: element.frame, secure: isSecure, clipped: label.clipped || value.clipped)
+                frame: element.frame, secure: isSecure, clipped: label.clipped || value.clipped,
+                selected: selectableRoles.contains(role) && element.selected)
             // Stopped part-way through this element: it may be half read, so leave it out.
             if shouldStop() { truncated = true; return }
             records.append(record)
+            listed = (element, records.count - 1)
+            if selectableRoles.contains(role) { askedSelection.insert(records.count - 1) }
+            onListed(record, element)
+            // A list made of other elements marks the selected item on what holds its text.
+            if role == staticTextRole, let (holder, index) = parent, askedSelection.insert(index).inserted {
+                records[index].selected = holder.selected
+            }
             if isInWebArea && role != webAreaRole { hasWebContent = true }
         }
         // An unanswered read can also make a group look bare.
@@ -116,9 +141,9 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
         for child in children {
             if records.count >= maxElements || shouldStop() { truncated = true; return }
             visit(child, depth: isBareGroup ? depth : depth + 1, nesting: nesting + 1,
-                  isInWebArea: isInWebArea || role == webAreaRole)
+                  isInWebArea: isInWebArea || role == webAreaRole, parent: listed)
         }
     }
-    visit(root, depth: 0, nesting: 0, isInWebArea: false)
+    visit(root, depth: 0, nesting: 0, isInWebArea: false, parent: nil)
     return (records, truncated, hasWebContent)
 }

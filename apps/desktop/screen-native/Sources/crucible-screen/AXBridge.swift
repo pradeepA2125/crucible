@@ -32,6 +32,7 @@ struct AXElement: RawElement {
         return string(kAXValueAttribute)
     }
     var enabled: Bool { (attribute(kAXEnabledAttribute) as? Bool) ?? true }
+    var selected: Bool { (attribute(kAXSelectedAttribute) as? Bool) ?? false }
     var frame: Rect {
         var point = CGPoint.zero, size = CGSize.zero
         if let p = attribute(kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID() {
@@ -45,6 +46,12 @@ struct AXElement: RawElement {
     var children: [RawElement] {
         guard let list = attribute(kAXChildrenAttribute) as? [AXUIElement] else { return [] }
         return list.map { AXElement(element: $0, budget: budget) }
+    }
+    /// An app's element that has the keyboard.
+    var focusedElement: AXUIElement? {
+        guard let focused = attribute(kAXFocusedUIElementAttribute),
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        return (focused as! AXUIElement)
     }
     /// Whether an app says its family's switch is on; nil when it doesn't say.
     func isSwitchOn(_ family: AppFamily) -> Bool? { attribute(family.switchAttribute) as? Bool }
@@ -130,7 +137,8 @@ enum Observer {
         return .apps(id: id, apps: appsFrontToBack(infos, windows: windows, refusals: refusals))
     }
 
-    static func observe(id: String, app query: String?, maxElements: Int, refusals: RefusalList, switched: SwitchedApps) -> Response {
+    static func observe(id: String, app query: String?, maxElements: Int, observation: Int, refusals: RefusalList,
+                        switched: SwitchedApps) -> Response {
         let target: AppRef
         var ownerName: String?
         if let query {
@@ -160,8 +168,16 @@ enum Observer {
         // Checked first: a window that could not be asked for is not a missing window.
         if budget.isSpent { return .error(id: id, error: "\(target.name) isn't responding.") }
         guard let root, let info else { return .error(id: id, error: "\(target.name) has no open window.") }
-        func look() -> (records: [ElementRecord], truncated: Bool, hasWebContent: Bool) {
-            serialize(root: root, maxElements: maxElements, maxDepth: defaultMaxDepth, shouldStop: { budget.isSpent })
+        func look() -> (records: [ElementRecord], truncated: Bool, hasWebContent: Bool, focused: String?) {
+            // Asked for on every look: a web page's focused element appears with the rest of its tree.
+            let focused = application.focusedElement
+            var focusedId: String?
+            let listing = serialize(root: root, maxElements: maxElements, maxDepth: defaultMaxDepth,
+                                    shouldStop: { budget.isSpent }, onListed: { record, element in
+                guard let focused, let element = element as? AXElement else { return }
+                if CFEqual(element.element, focused) { focusedId = record.id }
+            })
+            return (listing.records, listing.truncated, listing.hasWebContent, focusedId)
         }
         var seen = look()
         if let family = family(target.pid) {
@@ -179,6 +195,7 @@ enum Observer {
             }
             if !seen.hasWebContent { seen.truncated = true }
         }
-        return .observation(id: id, app: target, window: info, elements: seen.records, truncated: seen.truncated)
+        return .observation(id: id, app: target, window: info, elements: seen.records, truncated: seen.truncated,
+                            focused: seen.focused, observation: observation)
     }
 }

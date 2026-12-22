@@ -47,7 +47,7 @@ final class ElementsTests: XCTestCase {
 
     func testClipsLongValueAndLabelAndMarksIt() {
         let long = String(repeating: "x", count: 5000)
-        let root = FakeElement(role: "AXTextArea", label: long, value: long)
+        let root = FakeElement(role: "AXStaticText", label: long, value: long)
         let (records, _, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
         XCTAssertEqual(records[0].value?.count, defaultMaxTextLength)
         XCTAssertEqual(records[0].label?.count, defaultMaxTextLength)
@@ -72,7 +72,7 @@ final class ElementsTests: XCTestCase {
     /// An element whose app stops answering while its label is read.
     private struct HungElement: RawElement {
         let budget: ReadBudget
-        let role = "AXButton", subrole: String? = nil, value: String? = nil, enabled = true
+        let role = "AXButton", subrole: String? = nil, value: String? = nil, enabled = true, selected = false
         let frame = Rect(x: 0, y: 0, width: 1, height: 1)
         var label: String? { budget.appStoppedAnswering(); return nil }
         var children: [RawElement] { XCTFail("read a child after the app stopped answering"); return [] }
@@ -135,7 +135,7 @@ final class ElementsTests: XCTestCase {
 
     /// A group that contains itself, as a broken app can report.
     private struct EndlessGroup: RawElement {
-        let role = "AXGroup", subrole: String? = nil, label: String? = nil, value: String? = nil, enabled = true
+        let role = "AXGroup", subrole: String? = nil, label: String? = nil, value: String? = nil, enabled = true, selected = false
         let frame = Rect(x: 0, y: 0, width: 1, height: 1)
         var children: [RawElement] { [EndlessGroup()] }
     }
@@ -150,7 +150,7 @@ final class ElementsTests: XCTestCase {
         let budget = ReadBudget(seconds: 5)
         struct HungGroup: RawElement {
             let budget: ReadBudget
-            let role = "AXGroup", subrole: String? = nil, label: String? = nil, enabled = true
+            let role = "AXGroup", subrole: String? = nil, label: String? = nil, enabled = true, selected = false
             let frame = Rect(x: 0, y: 0, width: 1, height: 1)
             var value: String? { budget.appStoppedAnswering(); return nil }
             var children: [RawElement] { XCTFail("read children after the app stopped answering"); return [] }
@@ -171,5 +171,69 @@ final class ElementsTests: XCTestCase {
         XCTAssertTrue(hasContent([FakeElement(role: "AXWebArea", children: [nested(2, FakeElement(role: "AXLink", label: "a"))])]))
         // What follows the web area is outside it.
         XCTAssertFalse(hasContent([FakeElement(role: "AXWebArea"), FakeElement(role: "AXButton", label: "a")]))
+    }
+
+    private func records(_ children: [RawElement],
+                         onListed: (ElementRecord, RawElement) -> Void = { _, _ in }) -> [ElementRecord] {
+        serialize(root: FakeElement(role: "AXWindow", children: children), maxElements: 400, maxDepth: 30,
+                  onListed: onListed).records
+    }
+
+    func testSelectionIsReadForRowsCellsAndParentsOfText() {
+        let text = FakeElement(role: "AXStaticText", value: "Hello", selected: true)
+        let listed = records([
+            FakeElement(role: "AXRow", selected: true),
+            FakeElement(role: "AXCell", selected: true),
+            FakeElement(role: "AXOutlineRow", selected: true),
+            FakeElement(role: "AXGroup", label: "Item", selected: true, children: [text]),
+            FakeElement(role: "AXButton", label: "Bold", selected: true),
+            FakeElement(role: "AXRow"),
+        ])
+        XCTAssertEqual(listed.map { "\($0.role) \($0.selected)" }, [
+            "AXWindow false", "AXRow true", "AXCell true", "AXOutlineRow true",
+            "AXGroup true", "AXStaticText false", "AXButton false", "AXRow false",
+        ])
+    }
+
+    func testEveryListedElementIsReportedWithItsId() {
+        var reported: [String] = []
+        let bare = FakeElement(role: "AXGroup", children: [FakeElement(role: "AXTextField", label: "B")])
+        _ = records([FakeElement(role: "AXButton", label: "A"), bare],
+                    onListed: { record, element in reported.append("\(record.id) \(element.label ?? "-")") })
+        XCTAssertEqual(reported, ["e1 -", "e2 A", "e3 B"])
+    }
+
+    func testASearchFieldIsReportedByItsSubrole() {
+        let field = FakeElement(role: "AXTextField", subrole: "AXSearchField")
+        XCTAssertEqual(records([field]).last?.role, "AXSearchField")
+    }
+
+    func testAnEditableValueIsKeptLonger() {
+        let long = String(repeating: "a", count: 4001)
+        for role in ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"] {
+            let record = records([FakeElement(role: role, value: long)]).last!
+            XCTAssertEqual(record.value?.count, 4000, role)
+            XCTAssertTrue(record.clipped, role)
+            let whole = records([FakeElement(role: role, value: String(long.prefix(4000)))]).last!
+            XCTAssertFalse(whole.clipped, role)
+        }
+        let text = records([FakeElement(role: "AXStaticText", label: long, value: long)]).last!
+        XCTAssertEqual(text.value?.count, 1500)
+        XCTAssertEqual(records([FakeElement(role: "AXTextArea", label: long)]).last?.label?.count, 1500)
+    }
+
+    /// Counts how often the app is asked whether this is selected.
+    private struct CountingElement: RawElement {
+        let count: () -> Void
+        let role = "AXGroup", subrole: String? = nil, label: String? = "Item", value: String? = nil, enabled = true
+        let frame = Rect(x: 0, y: 0, width: 1, height: 1)
+        var selected: Bool { count(); return false }
+        var children: [RawElement] { (0..<3).map { _ in FakeElement(role: "AXStaticText", value: "a") } }
+    }
+
+    func testAParentOfSeveralTextsIsAskedOnce() {
+        var reads = 0
+        _ = records([CountingElement(count: { reads += 1 })])
+        XCTAssertEqual(reads, 1)
     }
 }

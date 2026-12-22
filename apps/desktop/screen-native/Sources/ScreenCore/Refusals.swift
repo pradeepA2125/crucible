@@ -70,6 +70,38 @@ public struct RefusalList {
         return name.map { "Crucible never looks at or controls \($0)." }
     }
 
+    /// Apps that run whatever is typed into them, and the system's settings. They may be read.
+    private static let readOnly: [String: String] = Dictionary(uniqueKeysWithValues: [
+        ("com.apple.Terminal", "Terminal"),
+        ("com.googlecode.iterm2", "iTerm"),
+        ("dev.warp.Warp-Stable", "Warp"),
+        ("com.mitchellh.ghostty", "Ghostty"),
+        ("net.kovidgoyal.kitty", "kitty"),
+        ("org.alacritty", "Alacritty"),
+        ("com.github.wez.wezterm", "WezTerm"),
+        ("com.microsoft.VSCode", "Visual Studio Code"),
+        ("com.microsoft.VSCodeInsiders", "Visual Studio Code"),
+        ("com.todesktop.230313mzl4w4u92", "Cursor"),
+        ("com.exafunction.windsurf", "Windsurf"),
+        ("dev.zed.Zed", "Zed"),
+        ("com.sublimetext.3", "Sublime Text"),
+        ("com.sublimetext.4", "Sublime Text"),
+        ("com.apple.dt.Xcode", "Xcode"),
+        ("com.apple.ScriptEditor2", "Script Editor"),
+        ("com.apple.Automator", "Automator"),
+        ("com.apple.systempreferences", "System Settings"),
+    ].map { ($0.0.lowercased(), $0.1) })
+
+    /// Why the app may not be acted in, or nil: the reason it may not even be looked at, else that
+    /// it is one Crucible only reads.
+    public func actingReason(bundleId: String?, pid: Int32, ownerName: String? = nil) -> String? {
+        if let reason = reason(bundleId: bundleId, pid: pid, ownerName: ownerName) { return reason }
+        let id = bundleId?.lowercased()
+        let name = id.flatMap { RefusalList.readOnly[$0] }
+            ?? (id?.hasPrefix("com.jetbrains.") == true ? "JetBrains apps" : nil)
+        return name.map { "Crucible only reads \($0). It never clicks or types there." }
+    }
+
     /// This Crucible: the desktop app that said hello, or a process it started.
     func isOwnProcess(_ pid: Int32) -> Bool { ancestry(pid).contains(ownPid) }
 

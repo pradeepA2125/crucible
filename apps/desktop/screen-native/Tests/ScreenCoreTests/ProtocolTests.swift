@@ -65,12 +65,12 @@ final class ProtocolTests: XCTestCase {
         let line = try object(.observation(
             id: "o1", app: AppRef(name: "Calendar", bundleId: "com.apple.iCal", pid: 7),
             window: WindowInfo(title: "December", frame: Rect(x: .nan, y: 1, width: 3, height: 4)),
-            elements: [record], truncated: true))
+            elements: [record], truncated: true, focused: "e1", observation: 7))
         XCTAssertEqual(line, [
-            "type": "observation", "id": "o1", "truncated": true,
+            "type": "observation", "id": "o1", "truncated": true, "focused": "e1", "observation": 7,
             "app": ["name": "Calendar", "bundleId": "com.apple.iCal", "pid": 7] as NSDictionary,
             "window": ["title": "December", "frame": ["x": 0, "y": 1, "width": 3, "height": 4]] as NSDictionary,
-            "elements": [["id": "e1", "role": "AXButton", "label": "OK", "enabled": true, "secure": false, "clipped": false,
+            "elements": [["id": "e1", "role": "AXButton", "label": "OK", "enabled": true, "secure": false, "clipped": false, "selected": false,
                           "frame": ["x": 0, "y": 2, "width": 0, "height": 0]] as NSDictionary],
         ])
     }
@@ -87,5 +87,62 @@ final class ProtocolTests: XCTestCase {
             XCTAssertEqual(decodeRequest(#"{"type":"hello","ownPid":\#(pid)}"#),
                            .invalid(id: nil, error: "The hello request has no usable ownPid."), pid)
         }
+    }
+
+    func testDecodesActRequests() {
+        func act(_ fields: String) -> Request { decodeRequest(#"{"type":"act","id":"a1","observation":7,\#(fields)}"#) }
+        XCTAssertEqual(act(#""action":"press","element":"e3""#), .act(id: "a1", observation: 7, action: .press(element: "e3")))
+        XCTAssertEqual(act(#""action":"type","element":"e3","text":"hi","replace":true"#),
+                       .act(id: "a1", observation: 7, action: .type(element: "e3", text: "hi", replace: true)))
+        XCTAssertEqual(act(#""action":"type","element":"e3","text":"hi""#),
+                       .act(id: "a1", observation: 7, action: .type(element: "e3", text: "hi", replace: false)))
+        XCTAssertEqual(act(#""action":"key","key":"cmd+shift+d""#),
+                       .act(id: "a1", observation: 7, action: .key(KeyChord.parse("cmd+shift+d")!)))
+        XCTAssertEqual(act(#""action":"scroll","element":"e3","direction":"up""#),
+                       .act(id: "a1", observation: 7, action: .scroll(element: "e3", direction: .up)))
+        XCTAssertEqual(act(#""action":"open","app":"Mail""#), .act(id: "a1", observation: 7, action: .open(app: "Mail")))
+    }
+
+    func testAnUnusableActRequestIsInvalid() {
+        for fields in [#""action":"click","element":"e1""#, #""action":"press""#, #""action":"type","element":"e1""#,
+                       #""action":"type","element":"e1","text":"a","replace":"yes""#,
+                       #""action":"key","key":"cmd+v""#, #""action":"scroll","element":"e1","direction":"sideways""#,
+                       #""action":"open","app":"""#, #""element":"e1""#] {
+            guard case .invalid(id: "a1", _) = decodeRequest(#"{"type":"act","id":"a1","observation":7,\#(fields)}"#) else {
+                XCTFail(fields); continue
+            }
+        }
+        XCTAssertEqual(decodeRequest(#"{"type":"act","id":"a1","action":"press","element":"e1"}"#),
+                       .invalid(id: "a1", error: "The act request has no observation."))
+    }
+
+    func testDecodesDriveResumeAndHalt() {
+        for (name, state) in [("on", DriveState.on), ("resting", .resting), ("off", .off)] {
+            XCTAssertEqual(decodeRequest(#"{"type":"drive","id":"d","state":"\#(name)"}"#), .drive(id: "d", state: state))
+        }
+        for fields in ["", #","on":true"#, #","state":"paused""#] {
+            XCTAssertEqual(decodeRequest(#"{"type":"drive","id":"d"\#(fields)}"#),
+                           .invalid(id: "d", error: "The drive request has no usable state."), fields)
+        }
+        XCTAssertEqual(decodeRequest(#"{"type":"resume","id":"r"}"#), .resume(id: "r"))
+        XCTAssertEqual(decodeRequest(#"{"type":"halt","id":"h"}"#), .halt(id: "h"))
+    }
+
+    func testActingAnswersAndEvents() throws {
+        XCTAssertEqual(try object(.acted(id: "a1", refusal: nil)), ["type": "acted", "id": "a1", "ok": true])
+        let refusal = ActionRefusal(reason: .windowChanged, sentence: "No.")
+        XCTAssertEqual(try object(.acted(id: "a1", refusal: refusal)),
+                       ["type": "acted", "id": "a1", "ok": false, "reason": "window_changed", "sentence": "No."])
+        XCTAssertEqual(ActionRefusal.Reason.secureInput.rawValue, "secure_input")
+        XCTAssertEqual(ActionRefusal.Reason.notPossible.rawValue, "not_possible")
+        for (response, type) in [(Response.driving(id: "x"), "driving"), (.resumed(id: "x"), "resumed"), (.halted(id: "x"), "halted")] {
+            XCTAssertEqual(try object(response), ["type": type, "id": "x"])
+        }
+        for (event, name) in [(HelperEvent.userInput, "user_input"), (.escTwice, "esc_twice"),
+                              (.secureInput, "secure_input"), (.secureInputEnded, "secure_input_ended")] {
+            XCTAssertEqual(try object(.event(event)), ["type": "event", "event": name])
+        }
+        XCTAssertEqual(TakeoverEvent.userInput.helperEvent, .userInput)
+        XCTAssertEqual(TakeoverEvent.stop.helperEvent, .escTwice)
     }
 }

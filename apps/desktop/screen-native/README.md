@@ -15,7 +15,7 @@ Build: `bash build.sh <output-dir>` (or `npm run build:screen` in `apps/desktop`
 | `{"type":"hello","ownPid":123}` | `{"type":"ready","version":1}` |
 | `{"type":"permissions","id":"…"}` | `{"type":"permissions","id":"…","accessibility":true}` |
 | `{"type":"apps","id":"…"}` | `{"type":"apps","id":"…","apps":[{"name","bundleId","pid","frontmost","refused"}]}` (regular apps only) |
-| `{"type":"observe","id":"…","app":"Calendar","maxElements":400}` | `{"type":"observation","id":"…","app":{"name","bundleId","pid"},"window":{"title","frame"},"elements":[{"id","role","label","value","enabled","frame","secure"}],"truncated":false}` |
+| `{"type":"observe","id":"…","app":"Calendar","maxElements":400}` | `{"type":"observation","id":"…","app":{"name","bundleId","pid"},"window":{"title","frame"},"elements":[{"id","role","label","value","enabled","frame","secure","clipped","selected"}],"truncated":false,"focused":"e3","observation":1}` |
 | `{"type":"point","id":"…","rect":{"x":0,"y":0,"w":120,"h":24},"note":"Here"}` | `{"type":"pointed","id":"…"}` |
 | `{"type":"clear","id":"…"}` | `{"type":"cleared","id":"…"}` |
 
@@ -25,6 +25,11 @@ the first with a window outside Crucible's process tree.
 `app` is a name (case-insensitive) or a bundle id; without it the app owning the front-most ordinary
 window outside Crucible's process tree is used. If that app is refused, so is the request: the next
 app is never read instead.
+`observation` rises with every look; `focused` is the id of the element with the keyboard, left out
+when it isn't known or isn't listed. `selected` is read for rows, cells, outline rows and elements
+holding static text. A search field's `role` is `AXSearchField`. A value is cut at 1,500 characters,
+4,000 in a text field, text area, combo box or search field.
+The `act`, `drive`, `resume` and `halt` requests are recognised but answer "Not available yet.".
 Element ids are `e1`, `e2`, … in depth-first order. An `AXGroup` without label, value or subrole is
 left out and counts for no cap (nesting has its own, 200). Caps: 400 elements, depth 30, and
 5 seconds, with 1 second for a single read. A read the app doesn't answer in time ends the walk. A

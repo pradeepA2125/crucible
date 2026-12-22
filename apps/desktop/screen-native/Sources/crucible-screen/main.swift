@@ -14,6 +14,8 @@ setvbuf(stdout, nil, _IOLBF, 0)
 var refusals: RefusalList?
 /// The app of the last observation: the frames a point uses come from it.
 var observed: AppRef?
+/// The number of the last look that was answered with an observation.
+var lookCount = 0
 let noHello = "The screen helper has not been told which app is Crucible."
 let overlay = Overlay()
 let switched = SwitchedApps(startOf: Observer.processStart, set: setAccessibilitySwitch)
@@ -39,8 +41,12 @@ func handle(_ request: Request) {
     case let .observe(id, app, maxElements):
         guard let refusals else { return send(.error(id: id, error: noHello)) }
         guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
-        let answer = Observer.observe(id: id, app: app, maxElements: maxElements, refusals: refusals, switched: switched)
-        if case let .observation(_, app, _, _, _) = answer { observed = app }
+        let answer = Observer.observe(id: id, app: app, maxElements: maxElements, observation: lookCount + 1,
+                                      refusals: refusals, switched: switched)
+        if case let .observation(_, app, _, _, _, _, number) = answer {
+            observed = app
+            lookCount = number
+        }
         send(answer)
     case let .point(id, rect, note):
         guard let refusals else { return send(.error(id: id, error: noHello)) }
@@ -55,6 +61,8 @@ func handle(_ request: Request) {
     case let .clear(id):
         overlay.clear()
         send(.cleared(id: id))
+    case let .act(id, _, _), let .drive(id, _), let .resume(id), let .halt(id):
+        send(.error(id: id, error: "Not available yet."))
     case let .invalid(id, error):
         send(.error(id: id, error: error))
     }

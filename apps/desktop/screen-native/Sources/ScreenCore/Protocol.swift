@@ -7,7 +7,29 @@ public enum Request: Equatable {
     case observe(id: String, app: String?, maxElements: Int)
     case point(id: String, rect: Rect, note: String)
     case clear(id: String)
+    case act(id: String, observation: Int, action: ScreenAction)
+    case drive(id: String, state: DriveState)
+    case resume(id: String)
+    case halt(id: String)
     case invalid(id: String?, error: String)
+}
+
+/// `resting`: a card is waiting or the task is paused.
+public enum DriveState: String, Equatable { case on, resting, off }
+
+/// What the helper says without being asked.
+public enum HelperEvent: String, Equatable {
+    case userInput = "user_input", escTwice = "esc_twice", secureInput = "secure_input",
+         secureInputEnded = "secure_input_ended"
+}
+
+extension TakeoverEvent {
+    public var helperEvent: HelperEvent {
+        switch self {
+        case .userInput: return .userInput
+        case .stop: return .escTwice
+        }
+    }
 }
 
 public func decodeRequest(_ line: String) -> Request {
@@ -28,13 +50,22 @@ public func decodeRequest(_ line: String) -> Request {
             return .invalid(id: id, error: "The hello request has no usable ownPid.")
         }
         return .hello(ownPid: pid)
-    case "permissions", "apps", "observe", "point", "clear":
+    case "permissions", "apps", "observe", "point", "clear", "act", "drive", "resume", "halt":
         guard let id = requireId() else {
             return .invalid(id: nil, error: "The \(type) request has no id.")
         }
         if type == "permissions" { return .permissions(id: id) }
         if type == "apps" { return .apps(id: id) }
         if type == "clear" { return .clear(id: id) }
+        if type == "resume" { return .resume(id: id) }
+        if type == "halt" { return .halt(id: id) }
+        if type == "act" { return decodeAct(object, id: id) }
+        if type == "drive" {
+            guard let state = (object["state"] as? String).flatMap(DriveState.init(rawValue:)) else {
+                return .invalid(id: id, error: "The drive request has no usable state.")
+            }
+            return .drive(id: id, state: state)
+        }
         if type == "point" {
             guard let rect = decodeRect(object["rect"]) else {
                 return .invalid(id: id, error: "The point request has no usable rect.")
@@ -49,6 +80,39 @@ public func decodeRequest(_ line: String) -> Request {
         return .observe(id: id, app: app, maxElements: cap)
     default:
         return .invalid(id: id, error: "Unknown request type: \(type).")
+    }
+}
+
+private func decodeAct(_ object: [String: Any], id: String) -> Request {
+    guard let observation = object["observation"] as? Int else {
+        return .invalid(id: id, error: "The act request has no observation.")
+    }
+    guard let action = decodeAction(object) else {
+        return .invalid(id: id, error: "The act request has no usable action.")
+    }
+    return .act(id: id, observation: observation, action: action)
+}
+
+private func decodeAction(_ object: [String: Any]) -> ScreenAction? {
+    func text(_ key: String) -> String? { object[key] as? String }
+    let element = text("element").flatMap { $0.isEmpty ? nil : $0 }
+    switch text("action") {
+    case "press":
+        return element.map { .press(element: $0) }
+    case "type":
+        // Appending is the harmless reading of a request that doesn't say.
+        let replace = object["replace"] == nil ? false : object["replace"] as? Bool
+        guard let element, let typed = text("text"), let replace else { return nil }
+        return .type(element: element, text: typed, replace: replace)
+    case "key":
+        return text("key").flatMap(KeyChord.parse).map { .key($0) }
+    case "scroll":
+        guard let element, let direction = text("direction").flatMap(ScrollDirection.init(rawValue:)) else { return nil }
+        return .scroll(element: element, direction: direction)
+    case "open":
+        return text("app").flatMap { $0.isEmpty ? nil : .open(app: $0) }
+    default:
+        return nil
     }
 }
 
@@ -82,12 +146,19 @@ public enum Response: Encodable {
     case ready
     case permissions(id: String, accessibility: Bool)
     case apps(id: String, apps: [AppInfo])
-    case observation(id: String, app: AppRef, window: WindowInfo, elements: [ElementRecord], truncated: Bool)
+    /// `observation` rises with every look, so an action can say which look it was chosen from.
+    case observation(id: String, app: AppRef, window: WindowInfo, elements: [ElementRecord], truncated: Bool,
+                     focused: String?, observation: Int)
     case pointed(id: String)
     case cleared(id: String)
+    case acted(id: String, refusal: ActionRefusal?)
+    case driving(id: String)
+    case resumed(id: String)
+    case halted(id: String)
+    case event(HelperEvent)
     case error(id: String?, error: String)
 
-    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, truncated, error }
+    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, truncated, focused, observation, ok, reason, sentence, event, error }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
@@ -99,14 +170,28 @@ public enum Response: Encodable {
             try c.encode(accessibility, forKey: .accessibility)
         case let .apps(id, apps):
             try c.encode("apps", forKey: .type); try c.encode(id, forKey: .id); try c.encode(apps, forKey: .apps)
-        case let .observation(id, app, window, elements, truncated):
+        case let .observation(id, app, window, elements, truncated, focused, observation):
             try c.encode("observation", forKey: .type); try c.encode(id, forKey: .id)
             try c.encode(app, forKey: .app); try c.encode(window, forKey: .window)
             try c.encode(elements, forKey: .elements); try c.encode(truncated, forKey: .truncated)
+            try c.encodeIfPresent(focused, forKey: .focused); try c.encode(observation, forKey: .observation)
         case let .pointed(id):
             try c.encode("pointed", forKey: .type); try c.encode(id, forKey: .id)
         case let .cleared(id):
             try c.encode("cleared", forKey: .type); try c.encode(id, forKey: .id)
+        case let .acted(id, refusal):
+            try c.encode("acted", forKey: .type); try c.encode(id, forKey: .id)
+            try c.encode(refusal == nil, forKey: .ok)
+            try c.encodeIfPresent(refusal?.reason.rawValue, forKey: .reason)
+            try c.encodeIfPresent(refusal?.sentence, forKey: .sentence)
+        case let .driving(id):
+            try c.encode("driving", forKey: .type); try c.encode(id, forKey: .id)
+        case let .resumed(id):
+            try c.encode("resumed", forKey: .type); try c.encode(id, forKey: .id)
+        case let .halted(id):
+            try c.encode("halted", forKey: .type); try c.encode(id, forKey: .id)
+        case let .event(event):
+            try c.encode("event", forKey: .type); try c.encode(event.rawValue, forKey: .event)
         case let .error(id, error):
             try c.encode("error", forKey: .type); try c.encodeIfPresent(id, forKey: .id)
             try c.encode(error, forKey: .error)
@@ -115,9 +200,10 @@ public enum Response: Encodable {
 
     private var id: String? {
         switch self {
-        case .ready: return nil
-        case let .permissions(id, _), let .apps(id, _), let .observation(id, _, _, _, _),
-             let .pointed(id), let .cleared(id): return id
+        case .ready, .event: return nil
+        case let .permissions(id, _), let .apps(id, _), let .observation(id, _, _, _, _, _, _),
+             let .pointed(id), let .cleared(id), let .acted(id, _), let .driving(id), let .resumed(id),
+             let .halted(id): return id
         case let .error(id, _): return id
         }
     }
