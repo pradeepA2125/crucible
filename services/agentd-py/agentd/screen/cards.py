@@ -68,7 +68,8 @@ class ApprovalCard:
     content: tuple[str, ...]
     rect: dict[str, object] | None
     note: str = ""
-    # Affected but only counted on the card. Never sent; a change in it still asks again.
+    # Affected but only counted on the card, or past the part of a text it shows. Never sent; a
+    # change in it still asks again.
     unlisted: tuple[str, ...] = ()
 
     def fingerprint(self) -> str:
@@ -352,4 +353,6 @@ def build_card(
         rect=place.to_payload() if place else None,
         note=_MAY_BE_MORE if observation.truncated else "",
         unlisted=(*(item.text for item in items[MAX_LISTED_ITEMS:]),
-                  *(content.text for _, content in others[MAX_FACT_FIELDS:])))
+                  *(content.text for _, content in others[MAX_FACT_FIELDS:]),
+                  *(content.text[MAX_TEXT_CHARS:] for _, content in fields
+                    if len(content.text) > MAX_TEXT_CHARS)))

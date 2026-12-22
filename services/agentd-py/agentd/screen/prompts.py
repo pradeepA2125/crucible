@@ -216,6 +216,8 @@ class Window(BaseModel):
 
 class Element(BaseModel):
     id: str
+    # The element that holds this one; None for the window itself, or when it isn't known.
+    parent: str | None = None
     role: str
     label: str | None = None
     value: str | None = None

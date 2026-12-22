@@ -222,7 +222,7 @@ def test_ordinary_words_in_a_long_text_do_not_ask(role: str, label: str) -> None
     assert _press(_element(role, label)) == "write"
 
 
-# ---------------------------------------------------------------- what a press hits (R26)
+# ---------------------------------------------------------------- what a press hits (R26, R33)
 
 
 def _at(id: str, role: str, x: float, y: float, width: float, height: float,
@@ -231,120 +231,201 @@ def _at(id: str, role: str, x: float, y: float, width: float, height: float,
                     frame={"x": x, "y": y, "width": width, "height": height}, **over)
 
 
+def _window(*elements: Element, truncated: bool = False) -> Observation:
+    """A look as the helper sends it: what names no parent is held by the window."""
+    held = [element if element.parent else element.model_copy(update={"parent": "w"})
+            for element in elements]
+    return _look(_at("w", "AXWindow", 0, 0, 1000, 1000), *held, truncated=truncated)
+
+
+def _flat(look: Observation) -> Observation:
+    """The same look without parents, where nesting has to be told from the frames."""
+    return look.model_copy(update={
+        "elements": [element.model_copy(update={"parent": None}) for element in look.elements]})
+
+
 def _press_in(look: Observation, id: str = "t") -> str:
     return classify({"type": "press", "element_id": id}, look, {})
 
 
-def _keyed(look: Observation, id: str) -> str:
+def _keyed(look: Observation, keys: str = "space", id: str = "t") -> str:
     keyed = look.model_copy(update={"focused": id})
-    return classify({"type": "key", "keys": "space"}, keyed, {})
+    return classify({"type": "key", "keys": keys}, keyed, {})
 
 
 @pytest.mark.parametrize("elements,effect", [
     # An unlabelled cell holding a Send button.
-    ([_at("t", "AXCell", 0, 0, 100, 20), _at("b", "AXButton", 40, 2, 20, 16, "Send")],
-     "outward"),
-    # An unlabelled row holding the text of an action.
+    ([_at("t", "AXCell", 0, 0, 100, 20),
+      _at("b", "AXButton", 40, 2, 20, 16, "Send", parent="t")], "outward"),
+    # An unlabelled row holding the text of an action, alone or with a description.
     ([_at("t", "AXRow", 0, 0, 100, 20),
-      _at("s", "AXStaticText", 5, 2, 60, 16, value="Delete account")], "destructive"),
+      _at("s", "AXStaticText", 5, 2, 60, 16, value="Delete account", parent="t")],
+     "destructive"),
+    ([_at("t", "AXRow", 0, 0, 100, 40),
+      _at("s", "AXStaticText", 5, 2, 60, 16, value="Delete account", parent="t"),
+      _at("d", "AXStaticText", 5, 20, 90, 16, value="This can't be undone later on",
+          parent="t")], "destructive"),
     # A named group holding a Send button at its edge.
     ([_at("t", "AXGroup", 0, 0, 100, 20, "Composer"),
-      _at("b", "AXButton", 80, 2, 20, 16, "Send")], "outward"),
+      _at("b", "AXButton", 80, 2, 20, 16, "Send", parent="t")], "outward"),
     # A long text that is a button's caption, with the name on the button or only in the text.
     ([_at("b", "AXButton", 0, 0, 100, 20, "Send the report to everyone now"),
-      _at("t", "AXStaticText", 5, 2, 90, 16, value="Send the report to everyone now")],
-     "outward"),
+      _at("t", "AXStaticText", 5, 2, 90, 16, value="Send the report to everyone now",
+          parent="b")], "outward"),
     ([_at("b", "AXButton", 0, 0, 100, 20),
-      _at("t", "AXStaticText", 5, 2, 90, 16, value="Delete the report for everyone now")],
-     "destructive"),
+      _at("t", "AXStaticText", 5, 2, 90, 16, value="Delete the report for everyone now",
+          parent="b")], "destructive"),
     # A text that is only an icon.
     ([_at("t", "AXStaticText", 0, 0, 20, 20, value="➤")], "outward"),
     # Unnamed controls inside or around it.
-    ([_at("t", "AXCell", 0, 0, 100, 20), _at("b", "AXButton", 80, 2, 16, 16)], "outward"),
-    ([_at("l", "AXLink", 0, 0, 100, 20), _at("t", "AXImage", 5, 2, 9, 9, "Logo")], "outward"),
+    ([_at("t", "AXCell", 0, 0, 100, 20), _at("b", "AXButton", 80, 2, 16, 16, parent="t")],
+     "outward"),
+    ([_at("l", "AXLink", 0, 0, 100, 20), _at("t", "AXImage", 5, 2, 9, 9, "Logo", parent="l")],
+     "outward"),
     # A named row with a control where the click lands.
     ([_at("t", "AXRow", 0, 0, 100, 20, "Ann: lunch at noon today"),
-      _at("b", "AXButton", 45, 2, 10, 16, "Delete")], "destructive"),
+      _at("b", "AXButton", 45, 2, 10, 16, "Delete", parent="t")], "destructive"),
 ])
 def test_a_press_is_judged_by_what_it_hits(elements: list[Element], effect: str) -> None:
-    look = _look(*elements)
-    assert _press_in(look) == effect
-    assert _keyed(look, "t") == effect
+    look = _window(*elements)
+    assert _press_in(look) == _keyed(look) == effect
+    assert _press_in(_flat(look)) == effect
+
+
+def _mail_row(subject: str) -> Observation:
+    return _window(
+        _at("t", "AXRow", 0, 0, 300, 40),
+        _at("c", "AXCell", 0, 0, 300, 40, parent="t"),
+        _at("s1", "AXStaticText", 5, 2, 90, 16, value="Ann Lee", parent="c"),
+        _at("s2", "AXStaticText", 5, 20, 250, 16, value=subject, parent="c"),
+        _at("s3", "AXStaticText", 200, 2, 40, 16, value="10:30", parent="c"),
+        _at("star", "AXButton", 275, 10, 20, 20, parent="c"),
+        _at("n", "AXRow", 0, 40, 300, 40))
+
+
+@pytest.mark.parametrize("subject", [
+    "Please send me the report", "Order shipped", "Re: delete it", "Please send"])
+def test_a_mail_row_without_a_label_opens_without_asking(subject: str) -> None:
+    assert _press_in(_mail_row(subject)) == "write"
 
 
 def test_ordinary_navigation_stays_a_write() -> None:
-    mail = _look(
-        _at("t", "AXRow", 0, 0, 300, 40),
-        _at("s1", "AXStaticText", 5, 2, 90, 16, value="Ann Lee"),
-        _at("s2", "AXStaticText", 5, 20, 250, 16, value="Please send me the report"),
-        _at("s3", "AXStaticText", 250, 2, 40, 16, value="10:30"),
-        _at("n", "AXRow", 0, 40, 300, 40),
-        _at("b", "AXButton", 270, 50, 20, 20))
-    starred = _look(
+    starred = _window(
         _at("t", "AXRow", 0, 0, 300, 40, "Ann Lee, Please send me the report"),
-        _at("b", "AXButton", 275, 10, 20, 20))
-    slack = _look(
+        _at("b", "AXButton", 275, 10, 20, 20, parent="t"))
+    slack = _window(
         _at("t", "AXRow", 0, 0, 300, 40, "Ann: can you delete the old draft?"),
-        _at("s", "AXStaticText", 5, 2, 200, 30, value="can you delete the old draft?"),
-        _at("b", "AXButton", 275, 2, 20, 20))
-    link = _look(_at("t", "AXLink", 0, 0, 300, 20, "Why the talks will continue next week"))
-    clock = _look(_at("t", "AXStaticText", 0, 0, 30, 20, value="10:30"))
-    for look in (mail, starred, slack, link, clock):
-        assert _press_in(look) == "write"
+        _at("s", "AXStaticText", 5, 2, 200, 30, value="can you delete the old draft?",
+            parent="t"),
+        _at("b", "AXButton", 275, 2, 20, 20, parent="t"))
+    link = _window(_at("t", "AXLink", 0, 0, 300, 20, "Why the talks will continue next week"))
+    clock = _window(_at("t", "AXStaticText", 0, 0, 30, 20, value="10:30"))
+    for look in (starred, slack, link, clock):
+        assert _press_in(look) == _press_in(_flat(look)) == "write"
+
+
+def test_an_icon_does_not_name_a_row() -> None:
+    look = _window(
+        _at("t", "AXRow", 0, 0, 300, 40),
+        _at("s", "AXStaticText", 5, 2, 20, 16, value="★", parent="t"),
+        _at("b", "AXButton", 250, 2, 40, 20, parent="t"))
+    assert _press_in(look) == "outward"
+
+
+def test_the_caption_of_a_button_at_the_edge_does_not_name_the_row() -> None:
+    look = _window(
+        _at("t", "AXRow", 0, 0, 300, 40),
+        _at("s", "AXStaticText", 5, 2, 90, 16, value="Ann Lee", parent="t"),
+        _at("b", "AXButton", 250, 2, 40, 20, parent="t"),
+        _at("x", "AXStaticText", 252, 2, 30, 16, value="Delete", parent="b"))
+    assert _press_in(look) == "write"
+    assert _press_in(look, "b") == "destructive"
+
+
+def test_a_control_whose_frame_lies_elsewhere_still_counts_when_it_is_held() -> None:
+    look = _window(_at("t", "AXGroup", 0, 0, 100, 20, "Composer"),
+                   _at("b", "AXButton", 300, 2, 20, 16, "Send", parent="t"))
+    assert _press_in(look) == "outward"
+    beside = _window(_at("t", "AXGroup", 0, 0, 100, 20, "Composer"),
+                     _at("b", "AXButton", 80, 2, 20, 16, "Send"))
+    assert _press_in(beside) == "write"
 
 
 def test_a_row_cut_off_by_its_list_is_clicked_in_the_middle_of_what_shows() -> None:
-    row = _at("t", "AXRow", 0, 80, 100, 100, "Ann: lunch at noon today")
-    delete = _at("b", "AXButton", 40, 82, 20, 16, "Delete")  # not over the row's own centre
-    whole = _look(_at("a", "AXScrollArea", 0, 0, 100, 300), row, delete)
-    cut = _look(_at("a", "AXScrollArea", 0, 0, 100, 100), row, delete)
-    assert _press_in(whole) == "write"
-    assert _press_in(cut) == "destructive"
+    row = _at("t", "AXRow", 0, 80, 100, 100, "Ann: lunch at noon today", parent="a")
+    delete = _at("b", "AXButton", 40, 82, 20, 16, "Delete", parent="t")
+    whole = _window(_at("a", "AXScrollArea", 0, 0, 100, 300), row, delete)
+    cut = _window(_at("a", "AXScrollArea", 0, 0, 100, 100), row, delete)
+    other = _window(_at("a", "AXScrollArea", 0, 0, 100, 300),
+                    _at("o", "AXScrollArea", 0, 0, 100, 100), row, delete)
+    assert _press_in(whole) == _press_in(_flat(whole)) == "write"
+    assert _press_in(cut) == _press_in(_flat(cut)) == "destructive"
+    assert _press_in(other) == "write"
 
 
 def test_what_a_press_hits_can_be_unknown() -> None:
     row = _at("t", "AXRow", 0, 0, 100, 20, "Ann: lunch at noon today")
+    text = _at("s", "AXStaticText", 0, 0, 50, 20, value="Ann", parent="t")
     after = _at("n", "AXRow", 0, 20, 100, 20, "Bob: see you at the station")
     # The listing ended inside the row, so a control in it can be missing.
-    assert _press_in(_look(row, truncated=True)) == "outward"
-    assert _press_in(_look(row, after, truncated=True)) == "write"
-    assert _press_in(_look(row.model_copy(update={"frame": {}}))) == "outward"
+    assert _press_in(_window(row, truncated=True)) == "outward"
+    assert _press_in(_window(row, text, truncated=True)) == "outward"
+    assert _press_in(_window(row, text, after, truncated=True)) == "write"
+    assert _press_in(_window(row.model_copy(update={"frame": {}}))) == "outward"
 
 
 # ---------------------------------------------------------------- can't tell is not empty (R27)
 
 FIELD = _at("t", "AXTextArea", 0, 100, 200, 50)
+REPLACING: dict[str, object] = {
+    "type": "type", "element_id": "t", "text": "Hi", "replace": True}
 
 
-@pytest.mark.parametrize("look", [
-    # Scrolled: the first paragraph starts above the field, or is all above it.
-    _look(FIELD, _at("p", "AXStaticText", 0, 90, 200, 30, value="Dear Ann")),
-    _look(FIELD, _at("p", "AXStaticText", 0, 60, 200, 20, value="Dear Ann"),
-          _at("q", "AXStaticText", 0, 110, 200, 20, value="see you")),
-    _look(FIELD, _at("p", "AXLink", 5, 105, 50, 20, "the plan")),
-    _look(FIELD, truncated=True),
-    _look(FIELD.model_copy(update={"frame": {}})),
-    _look(FIELD.model_copy(update={"secure": True})),
-], ids=["sticks out", "above", "link", "truncated", "no frame", "secure"])
+def _paragraph(value: str, y: float = 110, **over: object) -> Element:
+    return _at(f"p{y}", "AXStaticText", 0, y, 200, 20, value=value, **{"parent": "t", **over})
+
+
+UNREADABLE = {
+    "sticks out": _window(FIELD, _paragraph("Dear Ann", 90)),
+    "above": _window(FIELD, _paragraph("Dear Ann", 60), _paragraph("see you")),
+    "all out of view": _window(FIELD, _paragraph("Dear Ann", 60)),
+    "link": _window(FIELD, _at("p", "AXLink", 5, 105, 50, 20, "the plan", parent="t")),
+    "button": _window(FIELD, _at("p", "AXButton", 5, 105, 50, 20, "plan.pdf", parent="t")),
+    "truncated": _window(FIELD, _at("n", "AXButton", 0, 0, 9, 9, "Bold"), truncated=True),
+    "no frame": _window(FIELD.model_copy(update={"frame": {}})),
+    "secure": _window(FIELD.model_copy(update={"secure": True})),
+}
+
+
+@pytest.mark.parametrize("look", UNREADABLE.values(), ids=UNREADABLE.keys())
 def test_a_field_that_cannot_be_read_is_not_empty(look: Observation) -> None:
-    replacing = {"type": "type", "element_id": "t", "text": "Hi", "replace": True}
-    assert classify(replacing, look, {}) == "destructive"
-    keyed = look.model_copy(update={"focused": "t"})
+    assert classify(REPLACING, look, {}) == "destructive"
     for keys in ("delete", "cmd+delete", "space"):
-        assert classify({"type": "key", "keys": keys}, keyed, {}) == "destructive"
+        assert _keyed(look, keys) == "destructive"
 
 
-def test_text_read_in_parts_is_never_taken_for_the_operators_whole_text() -> None:
-    look = _look(FIELD, _at("p", "AXStaticText", 0, 110, 200, 20, value="Hi Ann"))
-    step = {"type": "type", "element_id": "t", "text": "Hi", "replace": True}
-    assert classify(step, look, {field_key(FIELD): "Hi Ann"}) == "destructive"
+@pytest.mark.parametrize("case", ["sticks out", "above", "link", "button", "truncated"])
+def test_a_field_in_a_look_without_parents_is_not_empty_either(case: str) -> None:
+    assert classify(REPLACING, _flat(UNREADABLE[case]), {}) == "destructive"
+
+
+def test_the_operators_own_paragraphs_can_be_replaced() -> None:
+    own = {field_key(FIELD): "Hi Ann\nbye"}
+    look = _window(FIELD, _paragraph("Hi Ann", 60), _paragraph("bye"))
+    assert classify(REPLACING, look, own) == "write"
+    # Without parents there may always be more than what was found.
+    assert classify(REPLACING, _flat(look), own) == "destructive"
+    for unread in (_paragraph("bye", clipped=True),
+                   _at("i", "AXImage", 0, 110, 20, 20, parent="t")):
+        more = _window(FIELD, _paragraph("Hi Ann\nbye", 60), unread)
+        assert classify(REPLACING, more, own) == "destructive"
 
 
 def test_an_empty_field_with_neighbours_is_empty() -> None:
-    look = _look(FIELD, _at("b", "AXButton", 200, 100, 40, 50, "Send"),
-                 _at("c", "AXStaticText", 0, 150, 200, 20, value="Shift+Return for a new line"))
-    step = {"type": "type", "element_id": "t", "text": "Hi", "replace": True}
-    assert classify(step, look, {}) == "write"
+    look = _window(FIELD, _at("b", "AXButton", 200, 100, 40, 50, "Send"),
+                   _at("c", "AXStaticText", 0, 150, 200, 20, value="Shift+Return: new line"))
+    assert classify(REPLACING, look, {}) == "write"
+    assert classify(REPLACING, _flat(look), {}) == "write"
 
 
 def test_return_on_a_control_is_at_least_as_strong_as_pressing_it() -> None:

@@ -11,16 +11,20 @@ from typing import Literal
 
 from agentd.screen.prompts import Element, Observation
 from agentd.screen.reading import (
+    PRESSABLE_ROLES,
     SEARCH_FIELD_ROLE,
-    click_points,
+    Point,
+    click_point,
     element_by_id,
+    elements_around,
+    elements_inside,
     field_key,
     focused_element,
     is_editable,
     may_miss_children,
     place_of,
     read_field,
-    text_inside,
+    texts_inside,
 )
 
 Effect = Literal["read", "write", "outward", "destructive"]
@@ -79,10 +83,7 @@ _APOSTROPHES = str.maketrans(dict.fromkeys("\u2019\u2018\u02bc\u00b4`", "'"))
 
 _ROW_ROLES = frozenset({"AXRow", "AXOutlineRow", "AXCell"})
 _TEXT_ROLES = _ROW_ROLES | {"AXStaticText"}
-# What a press on something else can hit instead.
-_PRESSABLE_ROLES = frozenset({
-    "AXButton", "AXLink", "AXMenuItem", "AXCheckBox", "AXPopUpButton", "AXMenuButton"})
-_CONTROL_ROLES = _PRESSABLE_ROLES | {
+_CONTROL_ROLES = PRESSABLE_ROLES | {
     "AXRadioButton", "AXTab", "AXMenuBarItem", "AXDisclosureTriangle", "AXSwitch", "AXSlider"}
 _SHORT_LABEL_WORDS = 3
 # Return on one of these opens or renames an item, or runs a search.
@@ -116,18 +117,43 @@ def control_names(element: Element) -> list[str]:
     return names
 
 
-def _rule_for_text(text: str, *, only_if_short: bool) -> LabelRule | None:
-    words = _words(text)
-    if only_if_short and len(words) > _SHORT_LABEL_WORDS:
-        return None
-    # "sendMessage" is two words here and still one for the length of the label.
-    readings = (words, _words(_CAMEL_CASE.sub(" ", _plain(text))))
-    is_short = len(words) <= _WEAK_LABEL_WORDS
-    found = {rule for phrase, rule in _PHRASES.items()
-             if (is_short or not _WEAK_WORDS.issuperset(phrase))
-             and any(tuple(reading[start:start + len(phrase)]) == phrase
-                     for reading in readings for start in range(len(reading)))}
+@dataclass(frozen=True)
+class _Match:
+    rule: LabelRule
+    is_weak: bool
+    is_first: bool  # the text starts with it
+
+
+def _matches(text: str) -> list[_Match]:
+    # "sendMessage" is two words in the second reading.
+    readings = (_words(text), _words(_CAMEL_CASE.sub(" ", _plain(text))))
+    return [_Match(rule, _WEAK_WORDS.issuperset(phrase), start == 0)
+            for phrase, rule in _PHRASES.items()
+            for reading in readings for start in range(len(reading))
+            if tuple(reading[start:start + len(phrase)]) == phrase]
+
+
+def _strongest(matches: list[_Match]) -> LabelRule | None:
+    found = {match.rule for match in matches}
     return next((rule for rule in _PRECEDENCE if rule in found), None)
+
+
+def _label_rule(label: str, element: Element) -> LabelRule | None:
+    length = len(_words(label))
+    # A row can hold any sentence; only a short one is the name of an action.
+    if element.role in _TEXT_ROLES and length > _SHORT_LABEL_WORDS:
+        return None
+    return _strongest([match for match in _matches(label)
+                       if not match.is_weak or length <= _WEAK_LABEL_WORDS])
+
+
+def _row_text_rule(text: str) -> LabelRule | None:
+    """For one of the texts in an unlabelled row: "Delete account" is an action, "Order
+    shipped" or "Please send" the subject of a mail."""
+    if len(_words(text)) > _SHORT_LABEL_WORDS:
+        return None
+    return _strongest([match for match in _matches(text)
+                       if match.is_first and not match.is_weak])
 
 
 @dataclass(frozen=True)
@@ -152,39 +178,40 @@ def _is_wordless_text(element: Element) -> bool:
 
 def _own_target(observation: Observation, element: Element) -> PressTarget:
     """The element judged by its own names, or by the text in it when it has none."""
+    names = control_names(element)
     if is_editable(element):  # a press only puts the cursor there
-        return PressTarget(element, "write", next(iter(control_names(element)), None))
-    own_names = control_names(element)
-    caption = "" if own_names else text_inside(observation, element)
-    names = own_names or ([caption] if caption else [])
-    # A row can hold any sentence; only a short one is the name of an action.
-    only_if_short = element.role in _TEXT_ROLES
-    ruled = [PressTarget(element, rule.effect, name, rule) for name in names
-             if (rule := _rule_for_text(name, only_if_short=only_if_short)) is not None]
+        return PressTarget(element, "write", names[0] if names else None)
+    texts = [] if names else [text for text in texts_inside(observation, element) if _words(text)]
+    caption = names[0] if names else " ".join(texts) or None
+    if element.role in _ROW_ROLES and not names:
+        rules = [(text, _row_text_rule(text)) for text in texts]
+    else:
+        rules = [(name, _label_rule(name, element)) for name in names or [caption or ""]]
+    ruled = [PressTarget(element, rule.effect, name, rule) for name, rule in rules if rule]
     if ruled:
         return max(ruled, key=lambda target: target.strength)
     is_plain = element.role in _TEXT_ROLES and not _is_wordless_text(element)
-    return PressTarget(element, "write" if own_names or is_plain else "outward",
-                       names[0] if names else None)
+    return PressTarget(element, "write" if names or is_plain else "outward", caption)
 
 
 def _controls_hit(observation: Observation, element: Element) -> list[Element]:
-    """The controls in or around an element that isn't one. In a row with a name only those
-    where a click lands count: a star at its edge doesn't make opening it a risk."""
+    """The controls a press on something else can end up on: one that holds it, one that lies
+    where the click lands, and any in it. Those in a row with a name don't count: a star at its
+    edge doesn't make opening it a risk."""
+    point = click_point(observation, element)
+    held = {other.id for other in elements_around(observation, element)}
+    is_named_row = element.role in _ROW_ROLES and bool(
+        control_names(element) or any(map(_words, texts_inside(observation, element))))
+    if not is_named_row:
+        held.update(other.id for other in elements_inside(observation, element))
+    return [other for other in observation.elements
+            if other.role in PRESSABLE_ROLES and other.id != element.id
+            and (other.id in held or _covers(other, point))]
+
+
+def _covers(element: Element, point: Point | None) -> bool:
     place = place_of(element)
-    if place is None:
-        return []
-    points = click_points(observation, element)
-    is_named_row = element.role in _ROW_ROLES and bool(control_names(element))
-    hit: list[Element] = []
-    for other in observation.elements:
-        around = place_of(other) if other.role in _PRESSABLE_ROLES else None
-        if around is None or other.id == element.id:
-            continue
-        if any(around.covers(point) for point in points) or (
-                not is_named_row and place.covers(around.centre)):
-            hit.append(other)
-    return hit
+    return place is not None and point is not None and place.covers(point)
 
 
 def press_target(observation: Observation, element: Element) -> PressTarget:

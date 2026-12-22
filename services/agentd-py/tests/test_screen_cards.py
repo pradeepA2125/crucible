@@ -288,36 +288,62 @@ def test_a_field_named_like_an_action_gets_a_plain_card() -> None:
 # ---------------------------------------------------------------- review 1
 
 MAYBE = "(may be incomplete: check it in the app)"
-EDITOR = _element("m", "AXTextArea", "Message", y=800)
+EDITOR = _element("m", "AXTextArea", "Message", y=800, parent="w")
 
 
 def _part(id: str, y: int, value: str | None = None, label: str | None = None,
           role: str = "AXStaticText", **over: object) -> Element:
-    return _element(id, role, label, value, y=y, **over)
+    return _element(id, role, label, value, y=y, **{"parent": "m", **over})
 
 
-def test_a_message_read_in_parts_says_it_may_be_incomplete() -> None:
-    above = _part("p1", 780, "Dear Ann,")
-    cut = _part("p2", 795, "see", clipped=True)
+def _editor(*parts: Element, truncated: bool = False) -> Observation:
+    send = SEND.model_copy(update={"parent": "w"})
+    caption = _part("c", 811, "Shift+Return: new line", parent="w")
+    return _look(_element("w", "AXWindow"), EDITOR, *parts, caption, send, focused="m",
+                 truncated=truncated)
+
+
+def test_a_message_is_all_text_the_editor_holds_on_screen_or_not() -> None:
     link = _part("p3", 803, label="the plan", role="AXLink")
-    inner = _part("p4", 803, "the plan")
-    card = _press(_look(EDITOR, above, cut, link, inner, SEND, focused="m"))
-    assert card.content == (f"Dear Ann,\nsee\nthe plan {MAYBE}",)
+    card = _press(_editor(
+        _part("p1", 700, "Dear Ann,"), _part("p2", 795, "see"), link,
+        _part("p4", 803, "the plan", parent="p3"), _part("p5", 900, "bye")))
+    assert card.content == ("Dear Ann,\nsee\nthe plan\nbye",)
+
+
+@pytest.mark.parametrize("y", [700, 900])
+def test_a_change_out_of_view_changes_the_fingerprint(y: int) -> None:
+    def card(text: str) -> ApprovalCard:
+        return _press(_editor(_part("p1", 802, "hello"), _part("p2", y, text)))
+    assert card("Ann").fingerprint() != card("Bob").fingerprint()
+
+
+def test_a_change_past_the_shown_part_of_a_long_message_changes_the_fingerprint() -> None:
+    def card(text: str) -> ApprovalCard:
+        return _press(_editor(_part("p1", 802, "x" * 4000), _part("p2", 900, text)))
+    assert card("Ann").content == card("Bob").content
+    assert card("Ann").fingerprint() != card("Bob").fingerprint()
 
 
 @pytest.mark.parametrize("part", [
-    _part("p1", 780, "Dear Bob,"), _part("p1", 780, label="Dear Ann,", role="AXLink")])
-def test_a_change_outside_the_visible_part_is_noticed(part: Element) -> None:
-    def card(first: Element) -> ApprovalCard:
-        return _press(_look(EDITOR, first, _part("p2", 802, "bye"), SEND, focused="m"))
-    same = card(_part("p1", 780, "Dear Ann,")).fingerprint()
-    assert (card(part).fingerprint() == same) is (part.label is not None)
+    _part("p2", 802, "see", clipped=True), _part("p2", 802, role="AXImage"),
+    _part("p2", 802, label="plan.pdf", role="AXButton")])
+def test_a_message_that_may_be_incomplete_says_so(part: Element) -> None:
+    (text,) = _press(_editor(_part("p1", 801, "hello"), part)).content
+    assert text.startswith("hello") and text.endswith(MAYBE)
+
+
+def test_a_message_in_a_look_without_parents_or_cut_short_may_be_incomplete() -> None:
+    flat = _look(BODY.model_copy(update={"value": None}), _element("p", "AXStaticText", None,
+                 "hello", y=802), SEND, focused="m")
+    for look in (flat, _editor(_part("p1", 801, "hello"), truncated=True)):
+        assert _press(look).content == (f"hello {MAYBE}",)
 
 
 def test_a_field_with_something_unreadable_says_so() -> None:
     attachment = _element("m", "AXTextArea", "Message", "See \ufffc", y=800)
     assert _press(_look(attachment, SEND, focused="m")).content == (f"See \ufffc {MAYBE}",)
-    wiped = _card({"type": "key", "keys": "delete"}, _look(EDITOR, focused="m", truncated=True))
+    wiped = _card({"type": "key", "keys": "delete"}, _editor(truncated=True))
     assert wiped.content == ()
     assert ("Text", "Couldn't be read: check it in the app") in wiped.facts
 
@@ -387,3 +413,22 @@ def test_delete_with_unknown_focus_does_not_claim_the_rows() -> None:
     assert card.title == "Press “Delete”?"
     assert ("Cursor", "It isn't known where the cursor is") in card.facts
     assert card.content == ("Mail 1", "Mail 2")
+
+
+def test_a_selected_row_inside_a_selected_row_is_its_own_item() -> None:
+    look = _look(
+        _element("w", "AXWindow", height=999),
+        _element("r1", "AXRow", "Folder", y=0, selected=True, parent="w"),
+        _element("r2", "AXRow", "Report", y=10, selected=True, parent="r1"),
+        DELETE.model_copy(update={"parent": "w"}))
+    assert _press(look).title == "Delete 2 items?"
+
+
+def test_a_row_is_called_by_its_own_texts() -> None:
+    row = _element("b", "AXRow", y=0, parent="w")
+    look = _look(
+        _element("w", "AXWindow"), row,
+        _element("s1", "AXStaticText", None, "Delete account", parent="b"),
+        _element("s2", "AXStaticText", None, "This can't be undone", parent="b"))
+    card = _press(look)
+    assert (card.title, card.approve) == ("“Delete account” for this?", "Delete account")
