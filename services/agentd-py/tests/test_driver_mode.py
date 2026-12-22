@@ -357,7 +357,9 @@ def test_driver_prompt_covers_the_screen_and_its_three_modes() -> None:
     assert "on the user's screen" in DRIVER_VOICE_RULES
     # Nor can it do anything there, or answer a card for the user.
     assert "do something in an app" in DRIVER_VOICE_RULES
-    assert "approval card" in DRIVER_VOICE_RULES
+    # A bare yes or no never gets this far while a card is open (voice_agent.py).
+    assert "yes or no" not in DRIVER_VOICE_RULES
+    assert "Never say that an approval card was approved or refused" in DRIVER_VOICE_RULES
 
 
 # --- a bounded driver turn (god mode plan 7, task 2) -----------------------------------
@@ -405,6 +407,13 @@ class _LoopsUntilForced(_Recording):
 def test_last_step_hint() -> None:
     assert driver_step_hint(15, 15) == "Last step: answer the user now with what you have."
     assert driver_step_hint(14, 15).startswith("Continue with tool_calls")
+
+
+def test_the_first_step_tells_a_message_to_a_person_from_one_to_a_chat() -> None:
+    hint = driver_step_hint(0, 15)
+    assert "pass something on to a project or chat, find the chat" in hint
+    assert ("about an app on their screen, or a message to a person, use operate_screen"
+            in hint)
 
 
 def test_driver_prompt_keeps_greetings() -> None:

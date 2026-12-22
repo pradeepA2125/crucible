@@ -32,11 +32,13 @@ from agentd.driver.tool_source import (
 from agentd.orchestrator.broadcaster import EventBroadcaster
 from agentd.providers.usage import METER, USAGE_OWNER
 from agentd.screen.action_log import ActionLog
-from agentd.screen.driving import ApprovalGate
+from agentd.screen.cards import ApprovalCard
+from agentd.screen.driving import ApprovalGate, Decision
 from agentd.screen.operator import ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
 from agentd.screen.tasks import OperatorFactory, ScreenBusy, ScreenTasks
 from agentd.storage.in_memory import InMemoryTaskStore
+from tests.test_driver_tool_source import _Host
 
 _GOAL = "Say today's meetings"
 _WORDS = "what meetings do I have today?"
@@ -587,8 +589,9 @@ async def test_each_step_says_a_look_is_running(
     await ctrl.screen_tasks.stop(tid)
 
 
-_PAUSED = (" It is paused while the user uses the Mac themselves. You can't resume it: Continue on "
-           "the strip does.")
+_PAUSED = (" It is paused while the user uses the Mac themselves or types a password. You can't "
+           "resume it: it goes on by itself after a password, and otherwise when they press "
+           "Continue on the strip.")
 
 
 def test_a_waiting_task_says_only_the_card_counts() -> None:
@@ -694,6 +697,85 @@ def test_the_driver_is_told_not_to_claim_it_is_looking() -> None:
     assert ("Never say you are looking at the screen or doing something on it unless "
             "operate_screen is running or you called it in this turn.") in (
         " ".join(DRIVER_SYSTEM_PROMPT.split()))
+
+
+# --- a spoken yes while a card is open --------------------------------------------------
+
+class _Asking(ScreenOperator):
+    """Asks for approval at once, on the real gate."""
+
+    def __init__(self, gate: ApprovalGate) -> None:
+        self.gate = gate
+        self.decisions: list[Decision] = []
+
+    async def run(self, goal: str, utterance: str, mode: ScreenMode,
+                  on_step: Callable[[str], None]) -> ScreenOutcome:
+        self.decisions.append(await self.gate.ask(ApprovalCard(
+            "card-1", "send", "Send this message?", "Send", "Don't send", "Slack", (),
+            ("Running late",), None)))
+        return ScreenOutcome("done", "I sent it.", 1)
+
+
+class _VoiceTransport:
+    """The voice model reads a bare "yes" as a request to go on, as one did in the review."""
+
+    def __init__(self, request: str) -> None:
+        self.request = request
+        self.calls = 0
+
+    async def generate_json(self, **_kwargs: object) -> dict[str, object]:
+        self.calls += 1
+        return {"turn": "complete", "action": "start_task", "say": "On it.",
+                "request": self.request, "basis": ""}
+
+
+@pytest.mark.asyncio
+async def test_a_spoken_yes_neither_answers_the_card_nor_starts_a_turn(tmp_path: Path) -> None:
+    store, tid = _thread(tmp_path)
+    voice = _VoiceTransport("Go ahead.")
+    engine = _Engine([_ANSWER], voice)  # type: ignore[arg-type]
+    operators: list[_Asking] = []
+
+    def build(gate: ApprovalGate | None, _on_action: object) -> _Asking:
+        assert gate is not None
+        operators.append(_Asking(gate))
+        return operators[-1]
+
+    async with _Host({op: lambda _args: {} for op in (
+            "screen.drive", "screen.card", "screen.card_clear", "screen.status")}) as host:
+        ctrl = ChatController(
+            workspace_path=str(tmp_path), reasoning_engine=engine,  # type: ignore[arg-type]
+            thread_store=store, orchestrator=None, broadcaster=EventBroadcaster(),
+            shell_policy=ShellPolicy.ASK, driver_requests=HostRequests(),
+            screen_requests=host.requests)
+        tasks = ctrl.screen_tasks = ScreenTasks(
+            build, store, host.requests, ActionLog("/nowhere"))
+        tasks.start(tid, "Tell Anna", _WORDS, "drive")
+
+        async def is_shown() -> bool:
+            view = tasks.view(tid)
+            return view is not None and view["card"] is not None
+
+        await _until(is_shown)
+        for words in ("Yes.", "Yes, go ahead.", "ok", "no"):
+            decided = await ctrl.voice_decide(tid, words, 700, False)
+            assert (decided["action"], decided["say"]) == (
+                "reply", "Please use the buttons on the card.")
+            assert ctrl.voice_commit(tid, str(decided["decision_id"])) == {"action": "reply"}
+        assert (voice.calls, engine.seen, operators[0].decisions) == (0, [], [])
+        assert await is_shown()
+
+        voice.request = "Open Slack"
+        more = await ctrl.voice_decide(tid, "yes, and also open Slack", 700, False)
+        assert (more["action"], voice.calls) == ("start_task", 1)
+
+        # Once the card is answered, a yes means what it did before.
+        voice.request = "Go ahead."
+        tasks.decide("card-1", Decision("approve"))
+        await _ended(tasks, tid)
+        assert [d.kind for d in operators[0].decisions] == ["approve"]
+        after = await ctrl.voice_decide(tid, "yes", 700, False)
+        assert (after["say"], voice.calls) == ("Which change should I make?", 2)
 
 
 # --- what the Stage shows ----------------------------------------------------------------

@@ -59,6 +59,17 @@ _GENERIC_WORDS = _REFERENTIAL_WORDS | frozenset({
     "change", "changes", "thing", "things", "stuff", "idea", "plan", "those", "these", "them",
     "is", "was", "be", "as", "so", "all", "there", "here", "its", "it's",
 })
+# God mode's approval card is answered on the card only, never by voice.
+VOICE_USE_THE_CARD_TEXT = "Please use the buttons on the card."
+_CARD_YES_OR_NO = frozenset({
+    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "ahead", "proceed", "send",
+    "approve", "approved", "no", "nope", "nah", "don't", "dont",
+})
+_CARD_PHRASES = ("do it", "do that", "do this", "do not")
+# May stand beside a yes or no without asking for anything else.
+_CARD_FILLERS = frozenset({
+    "go", "do", "not", "it", "that", "this", "one", "please", "just", "then", "now", "thanks",
+})
 _HISTORY_ENTRIES = 12
 _HISTORY_ENTRY_CHARS = 1200
 # The latest agent answer is what "explain that" and "what are the issues" are about.
@@ -160,6 +171,7 @@ class VoiceContext:
     progress: dict[str, object] | None  # None when no coding turn is running
     project: str = ""  # the open project's folder name
     model_override: str = ""  # the user's voice model choice for this provider, "" = automatic
+    is_card_open: bool = False  # god mode's approval card waits for the user
 
 
 @dataclass
@@ -244,6 +256,16 @@ def _unresolved_reference(utterance: str, request: str) -> bool:
         return False
     reading = _words(request)
     return reading == said or all(word in _GENERIC_WORDS for word in reading)
+
+
+def _is_only_yes_or_no(utterance: str) -> bool:
+    """A yes or no and nothing more. "Stop" and "cancel" are more: they end the task."""
+    said = _words(utterance.replace("\u2019", "'"))
+    if any(word not in _CARD_YES_OR_NO | _CARD_FILLERS for word in said):
+        return False
+    text = f" {' '.join(said)} "
+    return any(word in _CARD_YES_OR_NO for word in said) or any(
+        f" {phrase} " in text for phrase in _CARD_PHRASES)
 
 
 _LOG_TEXT_CHARS = 240
@@ -360,6 +382,9 @@ class VoiceAgent:
             EFFORT_OVERRIDE.reset(effort)
 
     async def decide(self, thread_id: str, ctx: VoiceContext) -> VoiceDecision:
+        if ctx.is_card_open and _is_only_yes_or_no(ctx.utterance):
+            logger.info("[voice] a yes or no while an approval card is open")
+            return VoiceDecision("complete", "reply", VOICE_USE_THE_CARD_TEXT, "")
         timeout = _timeout("CRUCIBLE_VOICE_DECIDE_TIMEOUT_SEC", VOICE_DECIDE_TIMEOUT_SEC)
         started = time.monotonic()
         try:

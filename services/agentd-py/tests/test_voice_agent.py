@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 
@@ -577,3 +578,44 @@ async def test_without_rules_the_decide_prompt_is_unchanged() -> None:
     transport = Scripted(_reply())
     await _on(transport).decide("t1", _ctx())
     assert transport.calls[0]["system_instructions"] == _DECIDE_SYSTEM
+
+
+# --- a spoken yes or no while an approval card is open ----------------------------------
+
+_USE_THE_BUTTONS = "Please use the buttons on the card."
+_YES_OR_NO = [
+    "Yes.", "Yes, go ahead.", "ok", "Okay, do it.", "Send it.", "yes please send it now", "Sure!",
+    "Go ahead", "No.", "No, don't send it.", "no, don\u2019t", "do not send it", "Approve."]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_call", [False, True])
+@pytest.mark.parametrize("progress", [None, PROGRESS])
+@pytest.mark.parametrize("utterance", _YES_OR_NO)
+async def test_a_yes_or_no_to_an_open_card_points_at_its_buttons(
+        utterance: str, progress: dict[str, object] | None, final_call: bool) -> None:
+    # No provider at all: the answer needs no model.
+    ctx = replace(_ctx(utterance, final_call=final_call, progress=progress), is_card_open=True)
+    decision = await _agent(None).decide("t1", ctx)
+    assert (decision.turn, decision.action, decision.say, decision.request, decision.basis) == (
+        "complete", "reply", _USE_THE_BUTTONS, "", "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("utterance", [
+    "stop", "No, stop.", "yes, cancel it", "no wait", "Yes, and also open Slack.", "yes and",
+    "send it to Bob instead", "is that ok?", "please", "that one", "do", "..."])
+async def test_anything_more_than_a_yes_or_no_goes_to_the_model(utterance: str) -> None:
+    transport = FakeJson(_reply(action="start_task", say="On it.", request="Open Slack"))
+    decision = await _agent(transport).decide("t1", replace(_ctx(utterance), is_card_open=True))
+    assert len(transport.calls) == 1
+    assert (decision.action, decision.say) == ("start_task", "On it.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("utterance", _YES_OR_NO)
+async def test_without_an_open_card_a_yes_or_no_is_decided_as_before(utterance: str) -> None:
+    transport = FakeJson(_reply(say="Sure."))
+    decision = await _agent(transport).decide("t1", _ctx(utterance))
+    assert len(transport.calls) == 1
+    assert (decision.action, decision.say) == ("reply", "Sure.")

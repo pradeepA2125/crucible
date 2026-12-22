@@ -83,9 +83,10 @@ DRIVER_VOICE_RULES = (
     "In god mode, these always go to the driver, never reply: asking you to be quiet, stop "
     "the updates, or speak up again; any question about what is happening now in the projects "
     "or chats; any request to look at something on the user's screen, to do something in an app "
-    "(open one, click, write or send something), or to stop; any question about what was found "
-    "or done there; and any yes or no to an approval card. Never say that something was sent, "
-    "deleted or done on the screen. Use start_task, or steer when a turn is running.")
+    "(open one, click, write or send something), or to stop; and any question about what was "
+    "found or done there. Never say that something was sent, deleted or done on the screen. "
+    "Never say that an approval card was approved or refused: only its own buttons do that. Use "
+    "start_task, or steer when a turn is running.")
 
 
 # Tells the driver whether a screen task is still running: the end of one is deliberately not
@@ -97,8 +98,9 @@ SCREEN_ENDED_LINE = (
 SCREEN_NEEDS_USER = {
     "waiting": " It is waiting for the user to answer its approval card. Only the card's own "
                "buttons count: if they tell you yes or no, ask them to answer there.",
-    "paused": " It is paused while the user uses the Mac themselves. You can't resume it: "
-              "Continue on the strip does.",
+    "paused": " It is paused while the user uses the Mac themselves or types a password. You "
+              "can't resume it: it goes on by itself after a password, and otherwise when they "
+              "press Continue on the strip.",
 }
 
 
@@ -114,8 +116,9 @@ def driver_step_hint(iteration: int, max_iters: int) -> str:
         return "Last step: answer the user now with what you have."
     if iteration == 0:
         return ("The user's message is in 'goal'. If it asks what is going on, start with "
-                "list_chats. If it asks you to pass something on, find the chat, then send it "
-                "with a reading. If it is unclear which chat they mean, ask. If it is about an "
-                "app on their screen, use operate_screen.")
+                "list_chats. If it asks you to pass something on to a project or chat, find the "
+                "chat, then send it with a reading. If it is unclear which chat they mean, ask. "
+                "If it is about an app on their screen, or a message to a person, use "
+                "operate_screen.")
     return ("Continue with tool_calls, or answer the user. Start or change work only if the "
             "user's latest message asked for it.")

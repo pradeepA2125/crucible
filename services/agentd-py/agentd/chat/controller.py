@@ -822,7 +822,8 @@ class ChatController:
             utterance=utterance, silence_ms=silence_ms, final_call=final_call,
             history=voice_history(thread.messages),
             progress=self._conversation.active_snapshot(thread_id),
-            project=Path(self._workspace_path).name, model_override=voice_model)
+            project=Path(self._workspace_path).name, model_override=voice_model,
+            is_card_open=self._is_screen_card_open(thread_id))
         decision = await self._voice.decide(thread_id, ctx)
         decision_id = uuid4().hex
         self._voice_pending[decision_id] = _VoiceDecisionEntry(
@@ -3294,6 +3295,10 @@ class ChatController:
             entry.get("role") == "tool_result" and entry.get("tool") == "operate_screen"
             and SCREEN_STARTED in str(entry.get("content"))
             for entry in thread.controller_conversation_history or [])
+
+    def _is_screen_card_open(self, thread_id: str) -> bool:
+        view = self.screen_task(thread_id)
+        return view is not None and view["card"] is not None
 
     def _screen_operator(self, requests: HostRequests, gate: ApprovalGate | None,
                          on_action: Callable[[ActionRecord], None]) -> ScreenOperator:
