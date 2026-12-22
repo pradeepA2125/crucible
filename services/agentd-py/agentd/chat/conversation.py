@@ -328,6 +328,11 @@ class ConversationService:
     def receipt(self, thread_id: str, message_id: str) -> ConversationReceipt | None:
         return self._receipts.get((thread_id, message_id))
 
+    def received(self, thread_id: str, message_id: str) -> bool:
+        """This message has already arrived, whether or not it has been decided yet."""
+        key = (thread_id, message_id)
+        return key in self._receipts or key in self._inflight
+
     def _store(self, receipt: ConversationReceipt) -> None:
         key = (receipt.thread_id, receipt.message_id)
         self._receipts[key] = receipt

@@ -75,8 +75,8 @@ DRIVER_VOICE_RULES = (
 # Tells the driver whether a look is still running: the end of one is deliberately not in
 # its history (the summary is untrusted), so these lines carry no goal and nothing found.
 SCREEN_ENDED_LINE = (
-    "No look at the screen is running. The last one has ended, and the user was told what it "
-    "found. A new question about the screen needs a new operate_screen call.")
+    "No look at the screen is running. The last one has ended. A new question about the screen "
+    "needs a new operate_screen call.")
 
 
 def screen_running_line(seconds: int) -> str:

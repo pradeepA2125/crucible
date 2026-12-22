@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 from agentd.api.routes import build_router
 from agentd.chat.controller import ChatController, _VoiceDecisionEntry
 from agentd.chat.controller_prompts import build_controller_step_payload
+from agentd.chat.conversation import ConversationReceipt
 from agentd.chat.models import ChatMessage
 from agentd.chat.storage import ChatThreadStore
 from agentd.chat.voice_agent import voice_history
@@ -463,8 +464,8 @@ def test_the_screen_message_is_not_the_agents_last_answer(tmp_path: Path) -> Non
 # --- the driver knows whether a look is still running -----------------------------------
 
 _ENDED_LINE = (
-    "No look at the screen is running. The last one has ended, and the user was told what it "
-    "found. A new question about the screen needs a new operate_screen call.")
+    "No look at the screen is running. The last one has ended. A new question about the screen "
+    "needs a new operate_screen call.")
 
 
 def _running_line(seconds: int) -> str:
@@ -695,6 +696,63 @@ async def test_a_correction_from_the_user_allows_looking_again(
     assert ctrl.screen_task(tid) is not None
     assert ctrl.screen_tasks is not None
     await ctrl.screen_tasks.stop(tid)
+
+
+class _RetriedEngine(_Engine):
+    """A correction arrives, god mode is closed, then the client sends the same one again."""
+
+    ctrl: ChatController
+    thread_id: str
+    in_flight: bool = False
+
+    async def create_controller_step(self, **kwargs: object) -> dict[str, object]:
+        if not self.seen:
+            assert self.ctrl.screen_tasks is not None
+            turn = self.ctrl.active_turn_id(self.thread_id)
+            assert turn is not None
+
+            def send() -> Awaitable[object]:
+                return self.ctrl.converse(
+                    self.thread_id, "m-2", "look at Mail", self.intent, turn)
+
+            if self.in_flight:
+                # Still being classified when god mode closes and the retry arrives.
+                classified = asyncio.Event()
+
+                async def classify(receipt: ConversationReceipt, snapshot: object) -> None:
+                    await classified.wait()
+                    receipt.kind, receipt.status = "steer", "queued"
+
+                self.ctrl._conversation._answer_or_classify = classify  # type: ignore[method-assign]
+                first = asyncio.ensure_future(send())
+                await asyncio.sleep(0)
+                retry = asyncio.ensure_future(send())
+                await asyncio.sleep(0)
+                classified.set()
+                await first
+                await self.ctrl.screen_tasks.close("the app")
+                await retry
+            else:
+                await send()
+                await self.ctrl.screen_tasks.close("the app")
+                await send()
+        return await super().create_controller_step(**kwargs)
+
+    @property
+    def intent(self) -> str:
+        return "auto" if self.in_flight else "steer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_flight", [False, True])
+async def test_a_retried_correction_does_not_reopen_the_screen(
+        tmp_path: Path, in_flight: bool) -> None:
+    engine = _RetriedEngine([_LOOK, _LOOK, _ANSWER], _Transport(_FOUND))
+    ctrl, store, tid = _driver(tmp_path, engine)
+    engine.ctrl, engine.thread_id, engine.in_flight = ctrl, tid, in_flight
+    await _say(ctrl, tid, _WORDS)
+    assert ctrl.screen_task(tid) is None
+    assert any(_CLOSED in output for output in _screen_outputs(store, tid))
 
 
 @pytest.mark.asyncio

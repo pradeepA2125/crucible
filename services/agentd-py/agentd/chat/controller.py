@@ -763,9 +763,11 @@ class ChatController:
 
     async def converse(self, thread_id: str, message_id: str, text: str, intent: str,
                        expected_turn_id: str) -> ConversationReceipt:
+        # Read before the call: a client's retry is not the user speaking again.
+        is_retry = self._conversation.received(thread_id, message_id)
         receipt = await self._conversation.converse(
             thread_id, message_id, text, intent, expected_turn_id)
-        if receipt.kind == "steer" and receipt.status != "expired":
+        if not is_retry and receipt.kind == "steer" and receipt.status != "expired":
             self._reopen_screen()
         return receipt
 
