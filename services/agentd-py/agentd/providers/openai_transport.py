@@ -26,6 +26,7 @@ import openai
 from openai import AsyncOpenAI
 
 from agentd.performance import mark, profile_async, span
+from agentd.private_call import is_private_call
 from agentd.providers.context_observation import (
     ContextInputObserver,
     begin_context,
@@ -62,7 +63,6 @@ from agentd.providers.plan_access import (
     PlanUnsupportedCapability,
     classify_plan_error,
 )
-from agentd.providers.private_call import is_private_call
 from agentd.providers.reasoning_effort import EFFORT_OVERRIDE, EffortSupport, ReasoningEffort
 from agentd.providers.token_progress import ProgressTicker, int_or_none
 from agentd.providers.usage import METER, USAGE_OWNER

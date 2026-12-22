@@ -26,9 +26,10 @@ from test_watsonx_transport import FakeModelInference, _make_transport
 import agentd.providers.groq_transport as groq_module
 import agentd.providers.openai_compatible_transport as compatible_module
 import agentd.providers.openai_transport as openai_module
+from agentd.private_call import is_private_call, private_call
 from agentd.providers.ollama_transport import OllamaJsonTransport
-from agentd.providers.private_call import is_private_call, private_call
 from agentd.providers.turboquant_transport import DEVSTRAL, TurboQuantTransport
+from agentd.telemetry import tracer
 
 pytestmark = pytest.mark.usefixtures("provider_retry_sleep")
 
@@ -248,3 +249,13 @@ async def test_watsonx_failure_that_quotes_the_reply(
 
 async def _no_sleep(_delay: float) -> None:
     return None
+
+
+def test_tracing_captures_no_content_of_a_private_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Set directly, so this runs without the tracing packages.
+    monkeypatch.setattr(tracer, "_tracer", object())
+    monkeypatch.setattr(tracer, "_capture_content", True)
+    assert tracer.capture_content()
+    with private_call():
+        assert not tracer.capture_content()
+    assert tracer.capture_content()

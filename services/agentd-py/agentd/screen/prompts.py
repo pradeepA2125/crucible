@@ -47,9 +47,10 @@ class _StepSpec:
 
 _STEPS: dict[str, _StepSpec] = {
     "observe": _StepSpec(
-        "Read what an app's window shows. Leave out app for the app in front.",
+        "Read what an app's window shows. Leave out app for the app in front, not counting "
+        "Crucible.",
         optional=("app",)),
-    "list_apps": _StepSpec("List the apps that are open."),
+    "list_apps": _StepSpec("List the apps that are open, front to back."),
     "point": _StepSpec(
         "Highlight one element from the latest observation on the user's screen, with a "
         "short note beside it.",
@@ -155,6 +156,8 @@ RULES
 
 _GUIDE_RULES = """- The user wants to be shown where something is. Observe the app, point at the
   element, then finish with done, saying where it is.
+- You can only point at the app you observed last, and only while no other window covers the
+  element. If one does, finish with done and ask the user to bring that app to the front.
 - element_id always refers to the latest observation.
 """
 

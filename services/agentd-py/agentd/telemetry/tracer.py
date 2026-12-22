@@ -11,6 +11,7 @@ import logging
 import threading
 from typing import TYPE_CHECKING, Any
 
+from agentd.private_call import is_private_call
 from agentd.telemetry.config import TracingConfig
 
 if TYPE_CHECKING:
@@ -78,7 +79,8 @@ def is_active() -> bool:
 
 
 def capture_content() -> bool:
-    return _tracer is not None and _capture_content
+    """Whether spans may carry text. Never for a private call: its text is the user's screen."""
+    return _tracer is not None and _capture_content and not is_private_call()
 
 
 def get_tracer() -> Tracer | None:

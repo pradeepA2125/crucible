@@ -10,6 +10,7 @@ from typing import Any
 
 from openai import APIConnectionError, AsyncOpenAI
 
+from agentd.private_call import error_kinds, is_private_call, log_detail
 from agentd.providers.context_observation import (
     ContextInputObserver,
     begin_context,
@@ -26,7 +27,6 @@ from agentd.providers.contracts import (
 )
 from agentd.providers.image_capabilities import require_image_capability
 from agentd.providers.image_parts import history_messages, redact_image_parts
-from agentd.providers.private_call import error_kinds, is_private_call, log_detail
 from agentd.providers.reasoning_effort import LADDER, EffortSupport, ReasoningEffort
 from agentd.runtime.artifacts import provider_debug_root
 

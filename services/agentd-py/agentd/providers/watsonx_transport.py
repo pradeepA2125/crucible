@@ -24,8 +24,8 @@ except ImportError:
     TextChatResponseJsonSchema = None
     TextChatResponseFormatType = None
 
+from agentd.private_call import is_private_call, log_detail
 from agentd.providers.contracts import ModelJsonTransport, narrow_schema_for_type
-from agentd.providers.private_call import is_private_call, log_detail
 
 logger = logging.getLogger(__name__)
 

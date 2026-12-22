@@ -1,6 +1,7 @@
 """Model calls whose content must not reach disk or the log. The screen operator's requests
 and replies hold what is on the user's screen, so while `private_call()` is active the
-transports write no debug dump and log no request, reply or exception message. Like
+transports write no debug dump and log no request, reply or exception message, and tracing
+captures no content. Like
 USAGE_OWNER it is a context variable, so tasks and `to_thread` calls started inside it see
 it too."""
 from __future__ import annotations

@@ -20,9 +20,9 @@ from typing import Any
 
 import httpx
 
+from agentd.private_call import is_private_call
 from agentd.providers.context_overflow import detect_overflow
 from agentd.providers.contracts import ModelJsonTransport
-from agentd.providers.private_call import is_private_call
 from agentd.providers.reasoning_effort import EffortSupport, ReasoningEffort
 
 logger = logging.getLogger(__name__)

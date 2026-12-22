@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypeVar
@@ -14,10 +15,10 @@ from typing import Any, Literal, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from agentd.driver.requests import HostRequestError, HostRequests
+from agentd.private_call import error_kinds, private_call
 from agentd.providers.availability import find_context_overflow, is_provider_unavailable
 from agentd.providers.contracts import ModelJsonTransport
 from agentd.providers.plan_access import describe_access_stop, find_access_stop
-from agentd.providers.private_call import error_kinds, private_call
 from agentd.providers.side_calls import record_usage
 from agentd.reasoning.react_common import accepts_kwarg, assistant_turn
 from agentd.screen.prompts import (
@@ -47,6 +48,8 @@ _MAX_UNUSABLE_REPLIES = 3
 _MAX_HOST_ERRORS = 2
 _STEP_TEXT_MAX = 80
 _HOST_ERROR_MAX = 300
+_SUMMARY_MAX = 600  # about 40 seconds of speech
+_SENTENCE_END = re.compile(r"[.!?…]+[\"'”’)]*(?=\s)|[。！？]")
 
 _OUT_OF_STEPS = "I ran out of steps before finishing."
 _NO_USABLE_REPLY = "The model kept replying in a way I could not use, so I had to stop."
@@ -124,6 +127,23 @@ def _untrusted(tool: str, args: dict[str, object], text: str) -> str:
     return frame_tool_output(tool, args, text).content
 
 
+def _spoken(summary: str) -> str:
+    """The summary, cut to its limit after a sentence, or after a word when that would drop
+    more than half of what fits."""
+    text = summary.strip()
+    if len(text) <= _SUMMARY_MAX:
+        return text
+    # One more character, so a sentence that ends exactly at the limit is seen to end.
+    ends = [match.end() for match in _SENTENCE_END.finditer(text[:_SUMMARY_MAX + 1])
+            if match.end() <= _SUMMARY_MAX]
+    if ends and ends[-1] >= _SUMMARY_MAX // 2:
+        return text[:ends[-1]]
+    kept = text[:_SUMMARY_MAX - 1]
+    if not text[_SUMMARY_MAX - 1].isspace():  # the cut falls inside a word
+        kept = kept.rsplit(None, 1)[0]
+    return kept.rstrip() + "…"
+
+
 def _usage_callback(transport: ModelJsonTransport) -> dict[str, Any]:
     """Some transports report tokens only through on_usage, and not every one takes it. Ask
     the transport itself: the rate limiter around it accepts any keyword."""
@@ -163,7 +183,7 @@ class ScreenOperator:
             try:
                 reply = await self._next_step(run)
                 if reply["type"] == "done":
-                    return str(reply["summary"]).strip()
+                    return _spoken(str(reply["summary"]))
                 await self._carry_out(run, reply)
             except _UnusableReply as exc:
                 run.unusable_replies += 1
@@ -227,7 +247,9 @@ class ScreenOperator:
             run.host_errors += 1
             if run.host_errors >= _MAX_HOST_ERRORS:
                 raise _RunFailed(sentence) from exc
-            result = sentence
+            # It can name an app, and an app chooses its own name.
+            args = {k: v for k, v in reply.items() if k not in ("type", "thought")}
+            result = _untrusted(kind, args, sentence)
         else:
             run.host_errors = 0
         run.record(reply, kind, result)

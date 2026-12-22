@@ -13,7 +13,7 @@ except ImportError:
 
 from agentd.providers.context_overflow import raise_if_overflow
 from agentd.providers.contracts import ModelJsonTransport
-from agentd.providers.private_call import is_private_call
+from agentd.private_call import is_private_call
 from agentd.providers.token_progress import ProgressTicker, approx_prompt_tokens
 from agentd.providers.reasoning_effort import EffortSupport, ReasoningEffort
 from agentd.runtime.artifacts import provider_debug_root
