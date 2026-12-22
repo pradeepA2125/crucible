@@ -13,6 +13,7 @@ var refusals: RefusalList?
 var observed: AppRef?
 let noHello = "The screen helper has not been told which app is Crucible."
 let overlay = Overlay()
+Observer.limitReadTime()
 
 func send(_ response: Response) {
     print(response.line())

@@ -24,7 +24,10 @@ the first with a window outside Crucible's process tree.
 `app` is a name (case-insensitive) or a bundle id; without it the app owning the front-most ordinary
 window outside Crucible's process tree is used. If that app is refused, so is the request: the next
 app is never read instead.
-Element ids are `e1`, `e2`, … in depth-first order. Caps: 400 elements, depth 30.
+Element ids are `e1`, `e2`, … in depth-first order. Caps: 400 elements, depth 30, and
+5 seconds, with 1 second for a single read. A read the app doesn't answer in time ends the walk. A
+listing cut short by any of these says `truncated: true`; an app that doesn't even give its window
+is reported as "Calendar isn't responding."
 `point` draws a click-through highlight and the note above all apps. `rect` is in Accessibility
 coordinates (top-left origin of the primary screen), the space `observe` frames are in, but its size
 keys are `w`/`h` where a frame has `width`/`height`. One highlight exists at a time: it lasts until

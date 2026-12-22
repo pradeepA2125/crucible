@@ -68,4 +68,36 @@ final class ElementsTests: XCTestCase {
         XCTAssertGreaterThan(records.count, 0)
         XCTAssertTrue(truncated)
     }
+
+    /// An element whose app stops answering while its label is read.
+    private struct HungElement: RawElement {
+        let budget: ReadBudget
+        let role = "AXButton", subrole: String? = nil, value: String? = nil, enabled = true
+        let frame = Rect(x: 0, y: 0, width: 1, height: 1)
+        var label: String? { budget.appStoppedAnswering(); return nil }
+        var children: [RawElement] { XCTFail("read a child after the app stopped answering"); return [] }
+    }
+
+    func testStopsAtTheFirstReadTheAppDoesNotAnswer() {
+        let budget = ReadBudget(seconds: 5)
+        let root = FakeElement(role: "AXWindow", children: [
+            FakeElement(role: "AXButton", label: "a"), HungElement(budget: budget), FakeElement(role: "AXButton", label: "b"),
+        ])
+        let (records, truncated) = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { budget.isSpent })
+        // The half-read element is left out: what it did not say must not look like an answer.
+        XCTAssertEqual(records.map(\.label), [nil, "a"])
+        XCTAssertTrue(truncated)
+    }
+
+    func testReadBudgetEndsWithTimeOrAnUnresponsiveApp() {
+        var now = Date(timeIntervalSince1970: 0)
+        let timed = ReadBudget(seconds: 5, now: { now })
+        XCTAssertFalse(timed.isSpent)
+        now += 5
+        XCTAssertTrue(timed.isSpent)
+        let hung = ReadBudget(seconds: 5)
+        XCTAssertFalse(hung.isSpent)
+        hung.appStoppedAnswering()
+        XCTAssertTrue(hung.isSpent)
+    }
 }

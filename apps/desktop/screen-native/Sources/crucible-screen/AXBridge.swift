@@ -5,10 +5,16 @@ import ScreenCore
 /// Wraps an AXUIElement as a RawElement. Children are read lazily, only when the walk asks.
 struct AXElement: RawElement {
     let element: AXUIElement
+    let budget: ReadBudget
 
+    /// Nil when the element doesn't have it, and for every read once the budget is spent. That also
+    /// means a value is never read after the read that says whether the field is secure went unanswered.
     private func attribute(_ name: String) -> CFTypeRef? {
+        if budget.isSpent { return nil }
         var value: CFTypeRef?
-        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        if status == .cannotComplete { budget.appStoppedAnswering() }
+        return status == .success ? value : nil
     }
     private func string(_ name: String) -> String? {
         guard let value = attribute(name) else { return nil }
@@ -38,14 +44,30 @@ struct AXElement: RawElement {
     }
     var children: [RawElement] {
         guard let list = attribute(kAXChildrenAttribute) as? [AXUIElement] else { return [] }
-        return list.map { AXElement(element: $0) }
+        return list.map { AXElement(element: $0, budget: budget) }
+    }
+    /// An app's focused window, else its first window.
+    var window: AXElement? {
+        if let focused = attribute(kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() {
+            return AXElement(element: focused as! AXUIElement, budget: budget)
+        }
+        return (attribute(kAXWindowsAttribute) as? [AXUIElement])?.first.map { AXElement(element: $0, budget: budget) }
     }
 }
 
 enum Observer {
     static let messagingTimeoutSeconds: Float = 1
-    static let walkBudgetSeconds: TimeInterval = 5
+    static let observeBudgetSeconds: TimeInterval = 5
     static let permissionError = "Crucible needs the Accessibility permission. Open System Settings › Privacy & Security › Accessibility."
+
+    /// Without this a hung app would block each read for the system's own, longer limit. Set on the
+    /// system-wide element it holds for the whole process; on any other, for that object only.
+    static func limitReadTime() {
+        let status = AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), messagingTimeoutSeconds)
+        if status != .success {
+            FileHandle.standardError.write(Data("could not set the Accessibility time limit: \(status.rawValue)\n".utf8))
+        }
+    }
 
     static func parentPid(_ pid: Int32) -> Int32 {
         var info = kinfo_proc()
@@ -109,33 +131,14 @@ enum Observer {
         if let reason = refusals.reason(bundleId: target.bundleId, pid: target.pid, ownerName: ownerName) {
             return .error(id: id, error: reason)
         }
-        let application = AXUIElementCreateApplication(target.pid)
-        // A hung app must not block the helper: bound each call and the whole walk.
-        AXUIElementSetMessagingTimeout(application, messagingTimeoutSeconds)
-        let windowRef = AXElement(element: application).windowElement()
-        guard let window = windowRef else {
-            return .error(id: id, error: "\(target.name) has no open window.")
-        }
-        let root = AXElement(element: window)
-        let deadline = Date().addingTimeInterval(walkBudgetSeconds)
+        let budget = ReadBudget(seconds: observeBudgetSeconds)
+        let root = AXElement(element: AXUIElementCreateApplication(target.pid), budget: budget).window
+        let info = root.map { WindowInfo(title: $0.label, frame: $0.frame) }
+        // Checked first: a window that could not be asked for is not a missing window.
+        if budget.isSpent { return .error(id: id, error: "\(target.name) isn't responding.") }
+        guard let root, let info else { return .error(id: id, error: "\(target.name) has no open window.") }
         let (records, truncated) = serialize(root: root, maxElements: maxElements, maxDepth: defaultMaxDepth,
-                                             shouldStop: { Date() >= deadline })
-        return .observation(
-            id: id, app: target, window: WindowInfo(title: root.label, frame: root.frame), elements: records, truncated: truncated)
-    }
-}
-
-extension AXElement {
-    /// The app's focused window, else its first window.
-    func windowElement() -> AXUIElement? {
-        func copy(_ name: String) -> CFTypeRef? {
-            var value: CFTypeRef?
-            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
-        }
-        if let focused = copy(kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() {
-            return (focused as! AXUIElement)
-        }
-        if let windows = copy(kAXWindowsAttribute) as? [AXUIElement], let first = windows.first { return first }
-        return nil
+                                             shouldStop: { budget.isSpent })
+        return .observation(id: id, app: target, window: info, elements: records, truncated: truncated)
     }
 }

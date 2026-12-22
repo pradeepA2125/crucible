@@ -54,6 +54,21 @@ public func clip(_ text: String?, maxLength: Int) -> (text: String?, clipped: Bo
     return (String(text.prefix(maxLength)), true)
 }
 
+/// How long one observation may keep reading an app. It ends early when the app doesn't answer a
+/// read, since each further read would wait out the time limit too.
+public final class ReadBudget {
+    private let deadline: Date
+    private let now: () -> Date
+    private var isAppHung = false
+
+    public init(seconds: TimeInterval, now: @escaping () -> Date = Date.init) {
+        self.now = now
+        deadline = now().addingTimeInterval(seconds)
+    }
+    public func appStoppedAnswering() { isAppHung = true }
+    public var isSpent: Bool { isAppHung || now() >= deadline }
+}
+
 /// Depth-first walk. A secure field is reported but its value and what is inside it are never read,
 /// so a password cannot reach the model whatever the caller does with the result.
 public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
@@ -67,13 +82,20 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
         let isSecure = element.subrole == secureSubrole
         let label = clip(element.label, maxLength: maxTextLength)
         let value = clip(isSecure ? nil : element.value, maxLength: maxTextLength)
-        records.append(ElementRecord(
+        let record = ElementRecord(
             id: "e\(records.count + 1)", role: element.role, label: label.text,
             value: value.text, enabled: element.enabled,
-            frame: element.frame, secure: isSecure, clipped: label.clipped || value.clipped))
+            frame: element.frame, secure: isSecure, clipped: label.clipped || value.clipped)
+        // Stopped part-way through this element: it may be half read, so leave it out.
+        if shouldStop() { truncated = true; return }
+        records.append(record)
         if isSecure { return }
         let children = element.children
-        if children.isEmpty { return }
+        if children.isEmpty {
+            // None, or the read that would have listed them was not answered.
+            if shouldStop() { truncated = true }
+            return
+        }
         if depth >= maxDepth { truncated = true; return }
         for child in children {
             if records.count >= maxElements || shouldStop() { truncated = true; return }
