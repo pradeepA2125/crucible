@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Sequence
+from typing import Literal
 
 from agentd.screen.effects import Effect
 from agentd.screen.run import ActionRecord
@@ -21,6 +22,8 @@ NOTHING_SENT = "As far as I can tell, nothing was sent or deleted."
 _DRAFT_AFTER = "The text I typed after that was not sent, as far as I can tell."
 _DRAFT_ITSELF = "That text was not sent, as far as I can tell."
 _DRAFT_BEFORE = "The text I typed was not sent, as far as I can tell."
+_DRAFT_UNKNOWN = "I can't tell whether the text I typed was sent."
+_NOT_KNOWN = "I can't tell whether anything was sent."
 _NOT_SENT = "As far as I can tell, nothing was sent."
 CLAIM_CORRECTION = (
     "Not finished yet: your summary can be heard as if something was sent, posted, shared, "
@@ -40,6 +43,15 @@ _CLAIM_WORDS = f"(?:{_SENDING_WORDS}|{_REMOVING_WORDS}|{_OTHER_WORDS})"
 _CLAIM = re.compile(rf"\b{_CLAIM_WORDS}\b", re.IGNORECASE)
 _SENDS = re.compile(_SENDING_WORDS, re.IGNORECASE)
 _REMOVES = re.compile(_REMOVING_WORDS, re.IGNORECASE)
+# What a button's name says about sending.
+_SENDING_LABEL = re.compile(
+    r"\b(?:send|resend|post|repost|tweet|retweet|share|invite|publish|submit|comment|email|"
+    r"airdrop|order|reorder|buy|pay|payment|purchase|checkout|check out|donate|transfer|bid|"
+    r"rsvp)\b", re.IGNORECASE)
+_OPENS_A_DRAFT = re.compile(r"\b(?:reply|forward)\b", re.IGNORECASE)
+_REMOVING_LABEL = re.compile(
+    r"\b(?:delete|remove|erase|discard|trash|empty|cut|wipe|destroy|purge)\b", re.IGNORECASE)
+Sent = Literal["yes", "no", "unknown"]
 # Directly before the verb, so "I sent it, no problem" stays a claim. Other such verbs may stand
 # between: "nothing was sent or deleted".
 _DENIED = re.compile(
@@ -108,19 +120,37 @@ def _approved_sentence(steps: Sequence[ActionRecord]) -> str:
     return " ".join(["With your approval " + named[0], *named[1:]])
 
 
-def _may_have_sent(
+def _sends(step: ActionRecord, *, has_draft: bool) -> Sent:
+    """Whether a press or key sends, judged by its name. Only what clearly can't is a no."""
+    if step.action == "key":
+        chord = step.target.casefold().split("+")
+        if chord[-1] == "delete":
+            return "no"
+        return "yes" if chord[-1] == "return" or chord == ["cmd", "shift", "d"] else "unknown"
+    sending, removing = _SENDING_LABEL.search(step.target), _REMOVING_LABEL.search(step.target)
+    if sending and removing and removing.start() < sending.start():
+        return "unknown"  # "Delete post", but also "Archive and send"
+    if sending:
+        return "yes"
+    if _OPENS_A_DRAFT.search(step.target):  # under a text it sends that
+        return "yes" if has_draft else "no"
+    return "no" if removing else "unknown"
+
+
+def _was_sent(
     steps: Sequence[ActionRecord], drafted_at: int | None, addresses_opened: Collection[int],
-) -> bool:
-    """Whether one of them can have sent something. A press before the latest text was typed at
-    most opened the draft, and Return in an address bar only opens a page."""
-    return any(step.action != "type" and step.effect == "outward"
-               and (drafted_at is None or step.step > drafted_at)
-               and step.step not in addresses_opened for step in steps)
+) -> Sent:
+    """Whether something was sent since the latest text was typed. A press before that at most
+    opened the draft, and Return in an address bar only opens a page."""
+    answers = {_sends(step, has_draft=drafted_at is not None) for step in steps
+               if step.action != "type" and step.step not in addresses_opened
+               and (drafted_at is None or step.step > drafted_at)}
+    return "yes" if "yes" in answers else "unknown" if "unknown" in answers else "no"
 
 
-def _is_backed(claim: str, steps: Sequence[ActionRecord], *, has_sent: bool) -> bool:
+def _is_backed(claim: str, steps: Sequence[ActionRecord], sent: Sent, *, or_unknown: bool) -> bool:
     if _SENDS.fullmatch(claim):
-        return has_sent
+        return sent == "yes" or (or_unknown and sent == "unknown")
     # Typing can only have replaced a text.
     return any(step.action != "type" for step in steps) or (
         bool(steps) and _REMOVES.fullmatch(claim) is not None)
@@ -134,11 +164,15 @@ def is_unbacked_claim(
     step that last typed a text that could be sent; `addresses_opened` are the steps that
     pressed Return in an address bar."""
     steps = sent_steps(actions)
-    has_sent = _may_have_sent(steps, drafted_at, addresses_opened)
-    return any(not _is_backed(claim, steps, has_sent=has_sent) for claim in _claims(summary))
+    sent = _was_sent(steps, drafted_at, addresses_opened)
+    return any(not _is_backed(claim, steps, sent, or_unknown=True) for claim in _claims(summary))
 
 
-def _unsent_draft(steps: Sequence[ActionRecord], drafted_at: int) -> str:
+def _on_the_draft(steps: Sequence[ActionRecord], drafted_at: int, sent: Sent) -> str:
+    if sent == "yes":
+        return ""
+    if sent == "unknown":
+        return _DRAFT_UNKNOWN
     last = steps[-1].step
     if drafted_at == last:
         return _DRAFT_ITSELF
@@ -150,22 +184,22 @@ def finished_summary(
     addresses_opened: Collection[int] = (),
 ) -> str:
     """For a run that ended with `done`: what the records show, then those of the model's own
-    words that they don't contradict."""
+    words that they back. What they can't tell is said to be so."""
     steps = sent_steps(actions)
-    has_sent = _may_have_sent(steps, drafted_at, addresses_opened)
+    sent = _was_sent(steps, drafted_at, addresses_opened)
     parts = _sentences(summary)
     dropped = [part for part in parts if any(
-        not _is_backed(claim, steps, has_sent=has_sent) for claim in _claims(part))]
+        not _is_backed(claim, steps, sent, or_unknown=False) for claim in _claims(part))]
     kept = [part for part in parts if part not in dropped]
     if not steps:
         return spoken(" ".join(
             [NOTHING_SENT, *kept] if dropped or drafted_at is not None else kept))
     hedge = ""
-    if not has_sent and drafted_at is not None:
-        hedge = _unsent_draft(steps, drafted_at)
-    elif not has_sent and any(_SENDS.fullmatch(claim) for part in dropped
-                              for claim in _claims(part)):
-        hedge = _NOT_SENT
+    if drafted_at is not None:
+        hedge = _on_the_draft(steps, drafted_at, sent)
+    elif sent != "yes" and any(
+            _SENDS.fullmatch(claim) for part in dropped for claim in _claims(part)):
+        hedge = _NOT_SENT if sent == "no" else _NOT_KNOWN
     return spoken(" ".join(part for part in (_approved_sentence(steps), hedge, *kept) if part))
 
 

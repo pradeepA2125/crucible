@@ -4,6 +4,9 @@ names its parent. Whatever can't be told is reported as such instead of as empty
 from __future__ import annotations
 
 import math
+import re
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 
 from agentd.screen.prompts import Element, Observation, one_line
@@ -24,10 +27,17 @@ _CLIPPING_ROLES = frozenset({"AXScrollArea", "AXWindow"})
 # One item of a page or a list, as opposed to a whole page or list.
 _ITEM_ROLES = _LIST_ROW_ROLES | {"AXGroup", "AXCell"}
 _PAGE_ROLES = frozenset({"AXWindow", "AXWebArea", "AXScrollArea"})
-# What these say is a control's state or its own name, not what stands next to it.
-_SAYS_NOTHING_ABOUT_AN_ITEM = (_CONTROL_ROLES - {"AXImage"}) | _PAGE_ROLES | {
+LIST_ROLES = frozenset({"AXTable", "AXOutline", "AXList", "AXGrid", "AXBrowser"})
+# What these say is their own state, not what stands next to them.
+_STATE_ROLES = frozenset({
     "AXSlider", "AXSwitch", "AXIncrementor", "AXDisclosureTriangle", "AXScrollBar",
-    "AXSplitter", "AXValueIndicator", "AXProgressIndicator", "AXBusyIndicator"}
+    "AXSplitter", "AXValueIndicator", "AXProgressIndicator", "AXBusyIndicator"})
+# A text of only these words and numbers beside a Send button says how the draft is doing.
+_STATUS_WORDS = frozenset((
+    "saving saved draft unsaved changes all not typing is edited last just now at a an few "
+    "seconds second sec s ago min mins minute minutes m hour hours h am pm syncing synced "
+    "uploading uploaded loading sending offline online connecting connected characters "
+    "character left remaining").split())
 _ATTACHMENT = "\ufffc"  # stands in a value for something that isn't text
 _TAKEN = "\0"
 _EDGE = 1.0  # points neighbours may overlap, or an element stick out of the one it is in
@@ -321,114 +331,189 @@ def equal_controls(observation: Observation, element: Element, look: Observation
     return [other for other in alike if _named_as(look, other) == name]
 
 
-def _items_around(observation: Observation, element: Element) -> list[Element]:
-    """The groups, rows and cells it is or lies in, up to the page or list, nearest first."""
-    items: list[Element] = []
-    for holder in (element, *reversed(elements_around(observation, element))):
-        if holder.role in _PAGE_ROLES:
-            break
-        if holder.role in _ITEM_ROLES:
-            items.append(holder)
-    return items
+TextPart = tuple[str, str]  # the id of the element that says it, and the text
 
 
-def _text_beside(observation: Observation, item: Element, element: Element) -> Item:
-    """What an item says besides the control and the fields in it, and other controls."""
-    parts = [item, *elements_inside(observation, item)]
-    left_out: set[str] = set()
-    if item.id != element.id:
-        left_out = {element.id, *(part.id for part in elements_inside(observation, element))}
-    texts: list[str] = []
-    was_cut = False
-    for part in parts:  # a parent comes before what it holds
-        is_other = part.role in _SAYS_NOTHING_ABOUT_AN_ITEM or part.secure or is_editable(part)
-        if part.id in left_out:
-            continue
-        if part.parent in left_out or is_other:
-            if part.role not in _PAGE_ROLES:
-                left_out.add(part.id)
-            continue
-        was_cut = was_cut or part.clipped
-        text = one_line(_part_text(part))
-        if text and text not in texts:
-            texts.append(text)
-    return Item(", ".join(texts), was_cut)
+def _joined(parts: Iterable[TextPart]) -> str:
+    return ", ".join(dict.fromkeys(text for _, text in parts))
 
 
 @dataclass(frozen=True)
 class Surroundings:
-    text: str  # empty when nothing around it says anything
-    was_cut: bool = False
-    is_own: bool = False  # it is the text of the element itself
-    item: str = ""  # the id of the item that says it; empty for a text beside it on a page
+    """What a control belongs to."""
+    around: tuple[TextPart, ...] = ()  # in the items that hold it, nearest first
+    before: tuple[TextPart, ...] = ()  # in front of those on the page, in reading order
+    was_cut: bool = False  # by the app
+
+    @property
+    def text(self) -> str:
+        return _joined((*self.around, *self.before))
+
+    def shown(self, limit: int, known: Collection[str]) -> tuple[str, bool]:
+        """At most `limit` characters, the nearest, and whether that is less than all of it.
+        `known` are the elements whose text is on the card already."""
+        around = _joined(part for part in self.around if part[0] not in known)
+        before = _joined(part for part in self.before if part[0] not in known)
+        gap = ", " if around and before else ""
+        room = max(0, limit - len(around) - len(gap))
+        is_cut = len(around) > limit or len(before) > room
+        nearest = before[len(before) - room:] if len(before) > room else before
+        return (around[:limit] + (gap + nearest if nearest else "")).strip(), is_cut
 
 
-def _closest_text(
-    observation: Observation, control: Element, message: Element | None,
-) -> Surroundings:
-    """For a control in no item that says anything: the closest text before it with the same
-    parent, else the closest after it. If it is in an item, that item's neighbours count."""
-    for anchor in (control, *_items_around(observation, control)):
-        if not anchor.parent:
-            break
-        siblings = [other for other in observation.elements if other.parent == anchor.parent]
-        at = next(at for at, other in enumerate(siblings) if other.id == anchor.id)
-        if message is not None and _holds_any(observation, siblings, message):
-            break  # the texts beside it are the conversation
-        for sibling in (*reversed(siblings[:at]), *siblings[at + 1:]):
-            if sibling.role in _SAYS_NOTHING_ABOUT_AN_ITEM or is_editable(sibling):
+def _is_status(text: str) -> bool:
+    words = re.findall(r"[^\W\d_]+", text.casefold())
+    return all(word in _STATUS_WORDS for word in words)
+
+
+class _Neighbourhood:
+    """Finds what each of several equal controls belongs to, in one look. `message` is the field
+    they would send, `is_command` tells a link that does something from one that is a text."""
+
+    def __init__(self, look: Observation, controls: list[Element], message: Element | None,
+                 is_command: Callable[[Element], bool]) -> None:
+        self._look = look
+        self._controls = {control.id for control in controls}
+        self._message = message
+        self._is_command = is_command
+        self._holds_control = Counter(
+            holder.id for control in controls
+            for holder in (control, *elements_around(look, control)))
+        self._holds_message = {
+            holder.id for holder in elements_around(look, message)} if message else set()
+        self._hidden = self._inside_of(self._is_control, look.elements)
+        # What lies in a list or a page of its own isn't next to anything outside it.
+        self._apart = self._inside_of(
+            lambda element: element.role in _PAGE_ROLES | LIST_ROLES, look.elements)
+
+    def _inside_of(self, is_holder: Callable[[Element], bool],
+                   elements: Iterable[Element]) -> dict[str, str]:
+        """The elements inside such a holder, with the outermost one."""
+        inside: dict[str, str] = {}
+        for element in elements:
+            if is_holder(element):
+                for held in elements_inside(self._look, element):
+                    inside.setdefault(held.id, element.id)
+        return inside
+
+    @staticmethod
+    def _is_control(element: Element) -> bool:
+        return (element.role in _STATE_ROLES or element.role in _CONTROL_ROLES - {"AXImage"}
+                or is_editable(element) or element.secure)
+
+    def _says(self, element: Element) -> str:
+        """Its text, if that can tell what a control near it belongs to."""
+        if (element.id in self._hidden or element.role in _PAGE_ROLES
+                or self._is_control(element)):
+            return ""
+        text = one_line(_part_text(element))
+        return "" if self._message is not None and _is_status(text) else text
+
+    def of(self, control: Element) -> Surroundings:
+        own = {control.id, *(part.id for part in elements_inside(self._look, control))}
+        around: list[Element] = []
+        if control.role in _ITEM_ROLES:
+            around = [part for part in self._look.elements if part.id in own]
+        before: list[Element] = []
+        used, anchor = set(own), control
+        for holder in reversed(elements_around(self._look, control)):
+            if (holder.role in _PAGE_ROLES or self._holds_control[holder.id] > 1
+                    or holder.id in self._holds_message):
+                break
+            inside = {part.id for part in elements_inside(self._look, holder)}
+            if holder.role in LIST_ROLES:
+                if not around:  # its entries aren't grouped
+                    around += self._before(anchor, has_text=False)
+            elif holder.role in _ITEM_ROLES:
+                around += [part for part in self._look.elements
+                           if part.id == holder.id or (part.id in inside and part.id not in used)]
+            used |= {holder.id, *inside}
+            anchor = holder
+        around_parts = self._parts(around)
+        if anchor.parent and anchor.parent not in self._holds_message:
+            before = self._before(anchor, has_text=bool(around_parts))
+            if not before and not around_parts:
+                before = self._after(anchor)
+        elif anchor.parent:  # a busy chat: of the item it shares with the message, only the name
+            holder_of_both = element_by_id(self._look, anchor.parent)
+            if holder_of_both is not None and holder_of_both.role in _ITEM_ROLES:
+                around_parts += self._parts([holder_of_both])
+        return Surroundings(tuple(around_parts), tuple(self._parts(before)),
+                            any(part.clipped for part in (*around, *before)))
+
+    def _parts(self, elements: list[Element]) -> list[TextPart]:
+        return [(element.id, text) for element in elements if (text := self._says(element))]
+
+    def _neighbours(self, anchor: Element) -> tuple[list[Element], list[Element]]:
+        """What the anchor's parent holds before it, nearest first, and after it."""
+        parent = element_by_id(self._look, anchor.parent)
+        if parent is None or anchor.role in _LIST_ROW_ROLES:  # other rows are other entries
+            return [], []
+        inside = [part for part in elements_inside(self._look, parent)
+                  if self._apart.get(part.id) == self._apart.get(anchor.id)]
+        at = next(at for at, part in enumerate(inside) if part.id == anchor.id)
+        held = {part.id for part in elements_inside(self._look, anchor)}
+        return inside[:at][::-1], [part for part in inside[at + 1:] if part.id not in held]
+
+    def _before(self, anchor: Element, *, has_text: bool) -> list[Element]:
+        """The texts before it, back to a heading or to the controls of the entry before. The
+        controls directly before it are its own entry's."""
+        found: list[Element] = []
+        for part in self._neighbours(anchor)[0]:
+            if part.id in self._controls:
+                if found or has_text:
+                    break
+            elif part.id in self._hidden:
                 continue
-            beside = _text_beside(observation, sibling, control)
-            if beside.text:
-                return Surroundings(beside.text, beside.was_cut)
-    return Surroundings("")
+            elif part.role in PRESSABLE_ROLES and (
+                    part.role != "AXLink" or self._is_command(part)):
+                if found:
+                    break
+            elif self._says(part):
+                found.append(part)
+            if part.role == "AXHeading":
+                break
+        return found[::-1]
 
-
-def _holds_any(observation: Observation, items: list[Element], element: Element) -> bool:
-    chain = {element.id, *(around.id for around in elements_around(observation, element))}
-    return any(item.id in chain for item in items)
-
-
-def _texts_around(
-    observation: Observation, control: Element, message: Element | None,
-) -> list[Surroundings]:
-    """Nearest first. In the item that also holds the message, other texts come and go with the
-    conversation, so only the item's own name counts and nothing further out."""
-    texts: list[Surroundings] = []
-    for item in _items_around(observation, control):
-        has_message = message is not None and _holds_any(observation, [item], message)
-        beside = (Item(one_line(_part_text(item)), item.clipped) if has_message
-                  else _text_beside(observation, item, control))
-        if beside.text:
-            texts.append(Surroundings(
-                beside.text, beside.was_cut, item.id == control.id, item.id))
-        if has_message:
-            return texts
-    return texts or [_closest_text(observation, control, message)]
-
-
-def _nearest_of_its_own(
-    around: list[Surroundings], others: list[list[Surroundings]],
-) -> Surroundings:
-    nearest = Surroundings("")
-    for nearest in around:
-        others = [other for other in others if any(
-            text.item != nearest.item and text.text == nearest.text for text in other)]
-        if not others:
-            break
-    return nearest
+    def _after(self, anchor: Element) -> list[Element]:
+        for part in self._neighbours(anchor)[1]:
+            if part.id in self._controls:
+                break
+            if self._says(part):
+                return [part]
+        return []
 
 
 def surroundings_of(
-    observation: Observation, controls: list[Element], message: Element | None = None,
+    look: Observation, controls: list[Element], message: Element | None,
+    is_command: Callable[[Element], bool],
 ) -> dict[str, Surroundings]:
-    """For each of several equal controls (all there are, see `equal_controls`), by its id: the
-    text of the nearest item it belongs to. Where another one has the same text next to it, that
-    of the item around that, until they differ. `message` is the field that they would send."""
-    around = {control.id: _texts_around(observation, control, message) for control in controls}
-    return {control_id: _nearest_of_its_own(
-        texts, [other for other_id, other in around.items() if other_id != control_id])
-        for control_id, texts in around.items()}
+    """What each of several equal controls (all there are, see `equal_controls`) belongs to, by
+    its id: the texts of the items around it, up to one that holds another of them, and then
+    the texts before that."""
+    neighbourhood = _Neighbourhood(look, controls, message, is_command)
+    return {control.id: neighbourhood.of(control) for control in controls}
+
+
+def text_around_all(look: Observation, controls: list[Element]) -> str:
+    """All the text of the smallest item that holds every one of them. Empty without one."""
+    chains = [elements_around(look, control)[::-1] for control in controls]
+    shared = set.intersection(*({holder.id for holder in chain} for chain in chains))
+    holder = next((holder for holder in chains[0] if holder.id in shared), None)
+    if holder is None or holder.role not in _ITEM_ROLES:
+        return ""
+    return _joined((part.id, one_line(_part_text(part)))
+                   for part in (holder, *elements_inside(look, holder)))
+
+
+def has_same_cursor(old: Element, before: Observation, new: Element, after: Observation) -> bool:
+    """For a list with the cursor: whether it is the same one, whatever its rows are now."""
+    def alike(look: Observation, element: Element) -> int:
+        return sum(field_key(other) == field_key(element) for other in look.elements)
+    if field_key(old) != field_key(new):
+        return False
+    is_only_one = alike(before, old) == 1 and alike(after, new) == 1
+    return is_only_one or place_of(old) == place_of(new) is not None
 
 
 def is_address_bar(observation: Observation, field: Element) -> bool:

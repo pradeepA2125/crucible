@@ -28,7 +28,9 @@ from agentd.screen.reading import (
     SEARCH_FIELD_ROLE,
     FieldText,
     Item,
+    Surroundings,
     element_by_id,
+    elements_inside,
     equal_controls,
     field_key,
     focused_element,
@@ -167,14 +169,13 @@ def _press_subject(
         facts.append(("Row", _shown(item.text, was_cut=item.was_cut)))
     equals = equal_controls(observation, target.element, observation)
     message = message_to_send(observation, element, last_typed, typed)
-    around = surroundings_of(observation, equals, message)[target.element.id]
-    is_shown = bool(around.text) and not item.text and not around.is_own
-    if is_shown:
-        facts.append(("Next to it", _shown(
-            around.text[:MAX_NEXT_TO_CHARS],
-            was_cut=around.was_cut or len(around.text) > MAX_NEXT_TO_CHARS)))
-    is_all_shown = not around.text or (is_shown and len(around.text) <= MAX_NEXT_TO_CHARS)
-    unlisted = [] if is_all_shown else [around.text]
+    around = what_is_around(observation, equals, message)[target.element.id]
+    entry = row if row and item.text else target.element
+    next_to, is_cut = around.shown(MAX_NEXT_TO_CHARS, {
+        entry.id, *(part.id for part in elements_inside(observation, entry))})
+    if next_to:
+        facts.append(("Next to it", _shown(next_to, was_cut=is_cut or around.was_cut)))
+    unlisted = [around.text] if around.text else []
     if message is not None:  # the card quotes it without its name
         unlisted.append(field_key(message))
     return _Subject(
@@ -316,6 +317,15 @@ def _message_candidates(
         if len(same_text) == 1:
             return same_text
     return [element for element, _ in same_name]
+
+
+def what_is_around(
+    observation: Observation, controls: list[Element], message: Element | None,
+) -> dict[str, Surroundings]:
+    """What each of several equal controls belongs to, by its id."""
+    def is_command(link: Element) -> bool:
+        return press_target(observation, link).effect in ("outward", "destructive")
+    return surroundings_of(observation, controls, message, is_command)
 
 
 def message_to_send(

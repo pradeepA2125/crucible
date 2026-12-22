@@ -589,8 +589,8 @@ def test_equal_texts_next_to_equal_buttons_are_told_apart_by_what_is_around_them
         return [_element(f"p{name}", "AXGroup", name, parent="w"),
                 entry[0].model_copy(update={"parent": f"p{name}"}), *entry[1:]]
     look = _look(WINDOW, *person("Anna"), *person("Mallory"))
-    assert _next_to(_press(look, element_id="Anna")) == "Anna, 3 days off"
-    assert _next_to(_press(look, element_id="Mallory")) == "Mallory, 3 days off"
+    assert _next_to(_press(look, element_id="Anna")) == "3 days off, Anna"
+    assert _next_to(_press(look, element_id="Mallory")) == "3 days off, Mallory"
 
 
 def test_what_is_shown_already_or_belongs_to_the_window_is_not_next_to_it() -> None:
@@ -628,8 +628,55 @@ def test_without_a_group_the_closest_text_beside_the_button_is_next_to_it() -> N
     button = _element("b", "AXButton", "Approve", parent="w")
     other = _element("o", "AXButton", "Deny", parent="w")
     before, after = text("t1", "Anna"), text("t2", "Mallory")
-    assert _next_to(_press(_look(WINDOW, text("t0", "Hi"), before, other, button, after))) == "Anna"
+    assert _next_to(_press(_look(WINDOW, text("t0", "Hi"), before, other, button, after))) == (
+        "Hi, Anna")
     assert _next_to(_press(_look(WINDOW, before, group, text("x", "3 days", "g"), button))) == (
-        "Bob, 3 days")
+        "Anna, Bob, 3 days")
     assert _next_to(_press(_look(WINDOW, other, button, after, text("t3", "Bob")))) == "Mallory"
     assert _next_to(_press(_look(WINDOW, other, button))) is None
+
+
+def test_the_texts_before_a_button_reach_back_to_a_button_command_or_heading() -> None:
+    def part(name: str, role: str, label: str) -> Element:
+        return _element(name, role, label, parent="w")
+    button = part("b", "AXButton", "Approve")
+    texts = [part("t1", "AXStaticText", "Anna"), part("t2", "AXStaticText", "3 days off")]
+    first = part("t0", "AXStaticText", "Hi")
+    for role, label, expected in (
+            ("AXButton", "Undo", "Anna, 3 days off"), ("AXLink", "Delete", "Anna, 3 days off"),
+            ("AXHeading", "Requests", "Requests, Anna, 3 days off"),
+            ("AXLink", "Calendar", "Hi, Calendar, Anna, 3 days off")):
+        look = _look(WINDOW, first, part("x", role, label), *texts, button)
+        assert _next_to(_press(look)) == expected
+    # The nearest part is kept, and what was cut still counts.
+    cards = [_press(_look(WINDOW, part("t0", "AXStaticText", name), part(
+        "t1", "AXStaticText", "x" * 300 + "end"), button)) for name in ("Anna", "Mallory")]
+    assert _next_to(cards[0]) == "x" * 297 + f"end {SHORTENED}"
+    assert cards[0].fingerprint() != cards[1].fingerprint()
+
+
+def test_other_entries_of_a_list_are_not_next_to_the_button() -> None:
+    def row(name: str, *more: Element) -> list[Element]:
+        return [_element(f"r{name}", "AXRow", name, parent="l"), *more]
+    look = _look(WINDOW, _element("g", "AXGroup", "Requests for Anna", parent="w"),
+                 _element("l", "AXTable", parent="g"), *row("Mail 1"),
+                 *row("Mail 2", _element("b", "AXButton", "Approve", parent="rMail 2")))
+    card = _press(look)
+    assert ("Row", "Mail 2") in card.facts and _next_to(card) == "Requests for Anna"
+    # Nor are the rows between two equal buttons.
+    look = _look(WINDOW, _element("l", "AXTable", parent="w"),
+                 *row("Mail 1", _element("a", "AXButton", "Approve", parent="rMail 1")),
+                 *row("Mail 2"),
+                 *row("Mail 3", _element("b", "AXButton", "Approve", parent="rMail 3")))
+    assert _next_to(_press(look)) is None
+    # A list whose entries aren't grouped names its button by the texts before it.
+    look = _look(WINDOW, _element("g", "AXGroup", "Requests", parent="w"),
+                 _element("l", "AXList", parent="g"),
+                 _element("t1", "AXStaticText", "Anna", parent="l"),
+                 _element("b", "AXButton", "Approve", parent="l"),
+                 _element("t2", "AXStaticText", "Bob", parent="l"))
+    assert _next_to(_press(look)) == "Anna, Requests"
+
+
+def test_a_status_text_is_left_out_only_beside_a_message() -> None:
+    assert _next_to(_press(_look(WINDOW, *_entry("b", "Unsaved changes")))) == "Unsaved changes"

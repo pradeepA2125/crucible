@@ -15,7 +15,7 @@ from typing import Literal, Protocol, TypeVar
 from pydantic import BaseModel
 
 from agentd.driver.requests import HostRequestError, HostRequests
-from agentd.screen.cards import ApprovalCard, build_card, message_to_send
+from agentd.screen.cards import ApprovalCard, build_card, message_to_send, what_is_around
 from agentd.screen.effects import Effect, classify, parse_chord
 from agentd.screen.prompts import (
     UNKNOWN_ELEMENT,
@@ -25,20 +25,21 @@ from agentd.screen.prompts import (
     render_observation,
 )
 from agentd.screen.reading import (
+    LIST_ROLES,
     PRESSABLE_ROLES,
     SEARCH_FIELD_ROLE,
     Rect,
-    Surroundings,
     element_by_id,
     equal_controls,
     field_key,
     focused_element,
+    has_same_cursor,
     has_same_text,
     is_address_bar,
     is_editable,
     place_of,
     read_field,
-    surroundings_of,
+    text_around_all,
     texts_inside,
 )
 from agentd.screen.run import (
@@ -166,18 +167,14 @@ def _is_same_place(one: Rect | None, other: Rect | None) -> bool:
 
 def _alike(
     run: ScreenRun, before: Observation, element: Element, look: Observation,
-) -> list[tuple[Element, Surroundings]]:
+) -> list[tuple[Element, str]]:
     """The controls in a look that equal this one of an earlier look, with what each belongs to."""
     controls = equal_controls(before, element, look)
     if not controls:
         return []
     message = message_to_send(look, controls[0], run.last_typed, run.typed)
-    texts = surroundings_of(look, controls, message)
-    return [(control, texts[control.id]) for control in controls]
-
-
-def _are_in_one_item(controls: list[tuple[Element, Surroundings]]) -> bool:
-    return len({around.item for _, around in controls}) == 1 and bool(controls[0][1].item)
+    around = what_is_around(look, controls, message)
+    return [(control, around[control.id].text) for control in controls]
 
 
 def find_again(
@@ -186,22 +183,22 @@ def find_again(
     """The same control in a later look, where its id can be another one's. None when it is
     gone, belongs to something else, or can't be told apart."""
     equals = _alike(run, before, element, before)
-    text = next(around.text for control, around in equals if control.id == element.id)
-    was_one_of = [each for each in equals if each[1].text == text]
-    same = [each for each in _alike(run, before, element, after) if each[1].text == text]
+    text = next(around for control, around in equals if control.id == element.id)
+    was_one_of = [control for control, around in equals if around == text]
+    same = [control for control, around in _alike(run, before, element, after) if around == text]
     if not same:
         return None
     is_named = bool((element.label or "").strip() or (element.value or "").strip()
                     or texts_inside(before, element))
-    has_equals = len(was_one_of) > 1 or len(same) > 1
-    if is_named and not has_equals:
-        return same[0][0]
-    # An entry may have moved up or down into its place, unless one unchanged item holds all.
-    is_in_place = _are_in_one_item(was_one_of) and _are_in_one_item(same)
-    if has_equals and not is_in_place and is_changed(before, after, with_places=True):
-        return None
-    there = [control for control, _ in same
-             if _is_same_place(place_of(control), place_of(element))]
+    if is_named and len(was_one_of) == len(same) == 1:
+        return same[0]
+    if len(was_one_of) > 1 or len(same) > 1:
+        # An entry may have moved up or down into its place, unless one unchanged item holds all.
+        held = text_around_all(before, was_one_of)
+        is_in_place = bool(held) and held == text_around_all(after, same)
+        if not is_in_place and is_changed(before, after, with_places=True):
+            return None
+    there = [control for control in same if _is_same_place(place_of(control), place_of(element))]
     return there[0] if len(there) == 1 else None
 
 
@@ -214,6 +211,8 @@ def _moved_to(
         old, new = focused_element(before), focused_element(after)
         if old is None or new is None:
             return step if old is new else None
+        if old.role in LIST_ROLES:  # the card shows what is selected in it
+            return step if has_same_cursor(old, before, new, after) else None
         if not is_editable(old):  # Return and Space press it
             found = find_again(run, old, before, after)
             return step if found is not None and found.id == new.id else None

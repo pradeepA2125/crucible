@@ -18,7 +18,7 @@ from agentd.screen.effects import Effect
 from agentd.screen.operator import ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode, screen_step_schema, screen_system_prompt
 from agentd.screen.run import ActionRecord, RunStopped
-from agentd.screen.summary import claims_effect, is_unbacked_claim
+from agentd.screen.summary import claims_effect, finished_summary, is_unbacked_claim
 
 Step = dict[str, object]
 Look = dict[str, object]
@@ -707,15 +707,18 @@ async def test_the_last_of_several_equal_buttons_is_not_taken_for_the_approved_o
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_group", [True, False])
-async def test_equal_entries_that_moved_are_not_told_apart(has_group: bool) -> None:
-    """The names stand apart, so the text next to each button is the same."""
+async def test_equal_entries_are_told_apart_by_the_names_before_them(has_group: bool) -> None:
     def people(*names: str) -> Look:
         return _page(*(part for at, name in enumerate(names, start=1) for part in (
-            _element(f"n{at}", "AXStaticText", value=name, y=100 * at - 20, parent="w"),
+            *([_element(f"n{at}", "AXStaticText", value=name, y=100 * at - 20, parent="w")]
+              if name else []),
             *_request(at, "3 days off", has_group=has_group))))
-    mac = _Mac(people("Anna", "Bob"), people("Mallory", "Anna", "Bob"))
-    await _run(_Model(OBSERVE, _press("b1"), _done("Not done.")), mac, _User(APPROVE))
-    assert mac.acts == []
+    for before, after, pressed in (
+            (("Anna", "Bob"), ("Mallory", "Anna", "Bob"), ["b2"]),
+            (("", ""), ("", "", ""), [])):  # nothing names them, so one may have moved
+        mac = _Mac(people(*before), people(*after))
+        await _run(_Model(OBSERVE, _press("b1"), _done("Not done.")), mac, _User(APPROVE))
+        assert [act["element"] for act in mac.acts] == pressed
 
 
 @pytest.mark.asyncio
@@ -752,6 +755,97 @@ async def test_a_send_is_not_held_up_by_messages_elsewhere() -> None:
     await _run(_Model(OBSERVE, _press(), _done()), mac, user)
     assert len(mac.acts) == 1
     assert dict(user.cards[0].facts)["Next to it"] == "Message to Anna"
+
+
+def _person(at: int, name: str, detail: str) -> list[dict[str, object]]:
+    """An entry whose name stands one group further out than the button."""
+    group, text, button = _request(at, detail)
+    return [_element(f"p{at}", "AXGroup", name, y=100 * at, parent="w"),
+            {**group, "parent": f"p{at}"}, text, button]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("before", "after"), [
+    ([("Anna", "3 days off")], [("Mallory", "3 days off")]),
+    ([("Anna", "3 days off"), ("Bob", "5 days off")],
+     [("Mallory", "3 days off"), ("Bob", "5 days off")]),
+    ([("Anna", "3 days off")], [("Mallory", "3 days off"), ("Anna", "2h")])])
+async def test_an_approval_is_for_the_name_one_group_further_out(
+        before: list[tuple[str, str]], after: list[tuple[str, str]]) -> None:
+    looks = [_page(*(part for at, (name, detail) in enumerate(people, start=1)
+                     for part in _person(at, name, detail))) for people in (before, after)]
+    mac, user = _Mac(*looks), _User(APPROVE)
+    await _run(_Model(OBSERVE, _press("b1"), _done("Not done.")), mac, user)
+    assert mac.acts == []
+    assert dict(user.cards[0].facts)["Next to it"] == "3 days off, Anna"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_group", [True, False])
+async def test_an_approval_is_for_the_name_that_stands_above_the_text(has_group: bool) -> None:
+    def page(name: str) -> Look:
+        return _page(_element("n", "AXStaticText", value=name, parent="w"),
+                     *_request(1, "3 days off", has_group=has_group))
+    mac, user = _Mac(page("Anna"), page("Mallory")), _User(APPROVE)
+    await _run(_Model(OBSERVE, _press("b1"), _done("Not done.")), mac, user)
+    assert mac.acts == [] and "Anna" in dict(user.cards[0].facts)["Next to it"]
+
+
+@pytest.mark.asyncio
+async def test_a_status_text_beside_send_uses_up_no_approval() -> None:
+    def chat(status: str, name: str = "To Anna") -> Look:
+        look = _busy_chat("Hi", group="")
+        elements = look["elements"]
+        assert isinstance(elements, list)
+        return {**look, "elements": [
+            *elements[:-1], _element("s", "AXGroup", y=120, parent="c"),
+            _element("s1", "AXStaticText", value=name, parent="s"),
+            _element("s2", "AXStaticText", value=status, parent="s"),
+            {**elements[-1], "parent": "s"}]}
+    for after, count in ((chat("Draft saved"), 1), (chat("Saving…", "To everyone"), 0)):
+        mac, user = _Mac(chat("Saving…"), after, _chat()), _User(APPROVE)
+        await _run(_Model(OBSERVE, _press(), _done("Ready.")), mac, user)
+        assert len(mac.acts) == count
+        assert dict(user.cards[0].facts)["Next to it"] == "To Anna"
+
+
+def _mail(*more: dict[str, object], title: str = "Inbox", focused: str | None = None) -> Look:
+    return {"app": {"name": "Mail"}, "window": {"title": title}, "focused": focused,
+            "truncated": False, "elements": [_element("e0", "AXWindow", parent=None), *more]}
+
+
+def _mails(*names: str, selected: str = "Invoice", table: str | None = None, y: int = 50,
+           ) -> Look:
+    rows = [part for at, name in enumerate(names) for part in (
+        _element(f"r{at}", "AXRow", y=60 + 40 * at, parent="l", selected=name == selected),
+        _element(f"c{at}", "AXStaticText", value=name, y=60 + 40 * at, parent=f"r{at}"))]
+    return _mail(_element("l", "AXTable", table, y=y), *rows, focused="l")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("after", "cards", "acts"), [
+    (_mails("News", "Invoice", "Lunch"), 1, 1),
+    (_mails("Invoice", "Lunch", selected="Lunch"), 2, 0),
+    (_mails("Invoice", "Lunch", table="Mailboxes"), 1, 0)])
+async def test_deleting_the_selected_mail_survives_a_new_one(
+        after: Look, cards: int, acts: int) -> None:
+    mac, user = _Mac(_mails("Invoice", "Lunch"), after, _mails("Lunch")), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, _key("delete"), _done("Ready.")), mac, user)
+    assert (len(user.cards), len(mac.acts)) == (cards, acts)
+    assert user.cards[0].content == ("Invoice",)
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_in_one_of_two_equal_lists_must_stay_in_it() -> None:
+    def look(focused: str) -> Look:
+        mails = _mails("Invoice")
+        elements = mails["elements"]
+        assert isinstance(elements, list)
+        return {**mails, "focused": focused,
+                "elements": [*elements, _element("l2", "AXTable", y=400)]}
+    mac = _Mac(look("l"), look("l2"))
+    await _run(_Model(OBSERVE, _key("delete"), _done("Ready.")), mac, _User(APPROVE))
+    assert mac.acts == []
 
 
 def _busy_chat(*messages: str, group: str | None, draft: str = DRAFT, field: str = "Message",
@@ -814,11 +908,6 @@ async def test_a_send_in_a_busy_chat_still_depends_on_the_message(after: Look) -
 
 
 # ------------------------------------------------------------------ what a claim rests on
-
-
-def _mail(*more: dict[str, object], title: str = "Inbox", focused: str | None = None) -> Look:
-    return {"app": {"name": "Mail"}, "window": {"title": title}, "focused": focused,
-            "truncated": False, "elements": [_element("e0", "AXWindow", parent=None), *more]}
 
 
 @pytest.mark.asyncio
@@ -922,21 +1011,74 @@ async def test_a_field_in_a_toolbar_on_the_page_is_no_address_bar() -> None:
     assert outcome.summary == "As far as I can tell, nothing was sent or deleted. It is ready."
 
 
-def _acted(action: str, effect: Effect, step: int = 2) -> ActionRecord:
-    return ActionRecord(step, action, effect, "Mail", "X", "done")
+def _acted(action: str, effect: Effect, target: str = "X", step: int = 2) -> ActionRecord:
+    return ActionRecord(step, action, effect, "Mail", target, "done")
 
 
 @pytest.mark.parametrize(("record", "claim", "is_unbacked"), [
-    (_acted("press", "destructive"), "I deleted the mail.", False),
-    (_acted("press", "destructive"), "I sent the mail.", True),
+    (_acted("press", "destructive", "Delete"), "I deleted the mail.", False),
+    (_acted("press", "destructive", "Delete"), "I sent the mail.", True),
+    (_acted("key", "destructive", "cmd+delete"), "I sent the mail.", True),
     (_acted("press", "destructive"), "I unsubscribed you.", False),
     (_acted("type", "destructive"), "I deleted your old draft.", False),
     (_acted("type", "destructive"), "I paid for it.", True),
-    (_acted("key", "outward"), "I sent it.", False),
+    (_acted("key", "outward", "return"), "I sent it.", False),
+    (_acted("press", "destructive", "Send"), "I sent it.", False),
+    (_acted("press", "outward", "Reply all"), "I replied to Anna.", True),
+    (_acted("press", "outward", "Forward…"), "I forwarded it.", True),
+    (_acted("press", "outward", "Reply & send"), "I replied to Anna.", False),
     (_acted("press", "write"), "I sent it.", True)])
 def test_a_step_backs_only_what_it_can_do(
         record: ActionRecord, claim: str, is_unbacked: bool) -> None:
     assert is_unbacked_claim(claim, [record], drafted_at=None) is is_unbacked
+
+
+@pytest.mark.asyncio
+async def test_opening_a_reply_and_stopping_there_is_no_reply() -> None:
+    reply = _element("e2", "AXButton", "Reply")
+    mac = _Mac(_mail(reply), _mail(reply), _mail(title="Re: Lunch"))
+    claim = _done("I replied to Anna.")
+    outcome = await _run(_Model(OBSERVE, _press(), claim, claim), mac, _User(APPROVE))
+    assert outcome.summary == (
+        "With your approval I pressed “Reply” in Mail. As far as I can tell, nothing was sent.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["Send and archive", "Place order", "Send"])
+async def test_a_send_that_also_removes_something_is_not_denied(label: str) -> None:
+    send = _element("e2", "AXButton", label, y=100)
+    mac = _Mac(_chat(send=send), _chat(DRAFT, send=send), _chat(DRAFT, send=send),
+               _chat(send=send))
+    model = _Model(OBSERVE, _type(), _press(effect="destructive"), _done("I sent it to Anna."))
+    outcome = await _run(model, mac, _User(APPROVE))
+    assert outcome.summary == (
+        f"With your approval I pressed “{label}” in Slack. I sent it to Anna.")
+
+
+@pytest.mark.parametrize(("record", "said"), [
+    (_acted("press", "outward", "Continue", 3), "I can't tell whether the text I typed was sent."),
+    (_acted("press", "outward", "", 3), "I can't tell whether the text I typed was sent."),
+    (_acted("key", "outward", "space", 3), "I can't tell whether the text I typed was sent."),
+    (_acted("press", "destructive", "Delete post", 3),
+     "I can't tell whether the text I typed was sent."),
+    (_acted("press", "destructive", "Delete", 3),
+     "The text I typed was not sent, as far as I can tell."),
+    (_acted("press", "destructive", "Cut", 3),
+     "The text I typed was not sent, as far as I can tell."),
+    (_acted("press", "outward", "Reply", 3), "")])
+def test_what_is_not_known_is_neither_claimed_nor_denied(record: ActionRecord, said: str) -> None:
+    summary = finished_summary("The window is open. I sent it.", [record], drafted_at=2)
+    assert summary.partition(" in Mail. ")[2] == (
+        f"{said} The window is open." if said else "The window is open. I sent it.")
+    assert is_unbacked_claim("I sent it.", [record], drafted_at=2) is ("not sent" in said)
+
+
+def test_an_unknown_button_without_a_draft_is_not_known_to_have_sent() -> None:
+    steps = [_acted("press", "outward", "Continue")]
+    assert finished_summary("I sent it.", steps, drafted_at=None) == (
+        "With your approval I pressed “Continue” in Mail. I can't tell whether anything was "
+        "sent.")
+    assert finished_summary("It is open.", steps, drafted_at=None).endswith("It is open.")
 
 
 # ------------------------------------------------------------------ a second try
