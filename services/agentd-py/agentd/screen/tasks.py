@@ -25,12 +25,13 @@ from agentd.screen.driving import ApprovalGate, Decision
 from agentd.screen.gate import PauseReason, ScreenGate, UnknownCard
 from agentd.screen.operator import STOPPED, ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
-from agentd.screen.run import ActionRecord
+from agentd.screen.run import STOPPED_WHILE_ACTING, ActionRecord
 from agentd.screen.summary import ended_summary
 
 logger = logging.getLogger(__name__)
 
-_FAILED = "Something went wrong while I was looking at the screen."
+_FAILED_LOOKING = "Something went wrong while I was looking at the screen."
+_FAILED_DRIVING = "Something went wrong while I was working in your apps."
 
 # Builds the operator for one task. The gate is there only when the task drives.
 OperatorFactory = Callable[
@@ -88,13 +89,15 @@ async def _look(operator: ScreenOperator, task: _ScreenTask, utterance: str) -> 
 
 
 def _outcome(task: _ScreenTask, ended: asyncio.Task[ScreenOutcome]) -> ScreenOutcome:
+    drives = task.gate is not None
     if ended.cancelled():  # before its first step: the operator never got to say so
-        return ScreenOutcome("stopped", STOPPED, 0)
+        return ScreenOutcome("stopped", STOPPED_WHILE_ACTING if drives else STOPPED, 0)
     error = ended.exception()
     if error is not None:
         # The type only: a message can quote text from the user's screen.
         logger.error("[screen] task %s failed: %s", task.id, type(error).__name__)
-        return ScreenOutcome("failed", ended_summary(_FAILED, task.actions), 0)
+        return ScreenOutcome("failed", ended_summary(
+            _FAILED_DRIVING if drives else _FAILED_LOOKING, task.actions), 0)
     return ended.result()
 
 

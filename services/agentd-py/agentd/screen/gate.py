@@ -209,7 +209,8 @@ class ScreenGate(ApprovalGate):
         finally:
             self._open = None
         if decision is None:
-            raise RunStopped(NO_ANSWER_THIS_TIME if self._has_approved else NO_ANSWER)
+            # Failed, not stopped: a stop by the user is silent, and this must be heard.
+            raise RunFailed(NO_ANSWER_THIS_TIME if self._has_approved else NO_ANSWER)
         return decision
 
     async def _show(self, card: ApprovalCard) -> None:

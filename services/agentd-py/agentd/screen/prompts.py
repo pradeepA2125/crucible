@@ -13,8 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentd.subagents.framing import FRAMING_SENTENCE
 
-# The modes that only look. God mode's own tool offers these.
-LookMode = Literal["read", "guide"]
 ScreenMode = Literal["read", "guide", "drive"]
 
 MAX_OBSERVATION_CHARS = 12_000
