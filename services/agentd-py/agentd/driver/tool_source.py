@@ -19,7 +19,7 @@ from agentd.chat.driven import READING_MAX_CHARS
 from agentd.chat_history.tool_source import CHAT_RESULT_MAX_CHARS, fit_rows
 from agentd.driver.requests import HostRequestError, HostRequests, HostTimeout
 from agentd.screen.prompts import ScreenMode
-from agentd.screen.tasks import ScreenBusy, ScreenTasks
+from agentd.screen.tasks import ScreenBusy, ScreenClosed, ScreenTasks
 from agentd.tools.registry import ToolDefinition, ToolOutput
 
 logger = logging.getLogger(__name__)
@@ -38,6 +38,7 @@ _NOT_THE_USERS_TURN = (
     "wait for them to ask.")
 _BAD_READING = (
     f"reading must say what the user asked for, in at most {READING_MAX_CHARS} characters.")
+_SCREEN_CLOSED = "God mode was closed, so nothing was looked at."
 _BAD_GOAL = f"goal must say what to look for, in at most {READING_MAX_CHARS} characters."
 _UNREADABLE = "the desktop app sent an answer this tool could not read."
 # After an action with no clear answer the model must not simply repeat it: the app may
@@ -410,6 +411,8 @@ class DriverToolSource:
                 self._thread_id, goal.strip(), utterance, cast(ScreenMode, mode))
         except ScreenBusy as busy:
             return self._working_on(busy)
+        except ScreenClosed:
+            raise _Refused(_SCREEN_CLOSED) from None
         return SCREEN_STARTED
 
     @staticmethod

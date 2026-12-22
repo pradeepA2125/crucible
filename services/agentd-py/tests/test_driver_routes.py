@@ -15,7 +15,7 @@ from agentd.driver.routes import build_driver_router
 from agentd.driver.thread import DRIVER_THREAD_TITLE
 from agentd.screen.operator import ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
-from agentd.screen.tasks import ScreenTasks
+from agentd.screen.tasks import ScreenClosed, ScreenTasks
 
 
 def _app(tmp_path: Path, queue: HostRequests | None = None,
@@ -191,11 +191,15 @@ async def test_screen_stop_ends_the_running_task(tmp_path: Path) -> None:
     app.include_router(build_driver_router(
         HostRequests(), store, str(tmp_path), screen_requests=HostRequests(), screen_tasks=tasks))
     assert await _post(app, "/screen/stop") == (200, {"stopped": False})
+    tasks.reopen()  # as the user's next message does
     tasks.start(thread_id, "read Safari", "what does Safari say?", "read")
     await operator.started.wait()
     assert await _post(app, "/screen/stop") == (200, {"stopped": True})
     view = tasks.view(thread_id)
     assert view is not None and view["state"] == "stopped"
+    # And nothing may start until the user speaks again.
+    with pytest.raises(ScreenClosed):
+        tasks.start(thread_id, "read Safari", "what does Safari say?", "read")
 
 
 def test_every_driver_route_is_a_post(tmp_path: Path) -> None:

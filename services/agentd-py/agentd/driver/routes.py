@@ -62,7 +62,7 @@ def build_driver_router(requests: HostRequests, store: ChatThreadStore,
         @router.post("/screen/stop")
         async def stop_screen() -> dict[str, bool]:
             """The user left god mode: nothing may go on reading their screen."""
-            return {"stopped": await screen_tasks.stop("the app")}
+            return {"stopped": await screen_tasks.close("the app")}
 
     @router.post("/thread")
     async def current_thread() -> dict[str, str]:

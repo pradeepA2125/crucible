@@ -763,8 +763,11 @@ class ChatController:
 
     async def converse(self, thread_id: str, message_id: str, text: str, intent: str,
                        expected_turn_id: str) -> ConversationReceipt:
-        return await self._conversation.converse(
+        receipt = await self._conversation.converse(
             thread_id, message_id, text, intent, expected_turn_id)
+        if receipt.kind == "steer" and receipt.status != "expired":
+            self._reopen_screen()
+        return receipt
 
     def driver_steer(self, thread_id: str, message_id: str, utterance: str, reading: str,
                      marked: bool, expected_turn_id: str) -> ConversationReceipt:
@@ -842,6 +845,7 @@ class ChatController:
                 f"{entry.utterance}\n\n(Voice assistant's reading, advisory: {entry.request})"
                 + (f"\nIt rests on this spoken exchange:\n{entry.basis}" if entry.basis else ""),
                 entry.turn_id or "")
+            self._reopen_screen()
             self._save_voice_exchange(thread_id, decision_id, entry.utterance, entry.say)
             return {"action": "steer", "receipt": receipt.view()}
         if entry.action == "start_task":
@@ -1126,6 +1130,7 @@ class ChatController:
         """`driver_reading` marks a request the god mode driver routed here: `message` is
         still the user's own words, and the reading only advises (see chat/driven.py)."""
         self._driver_utterance.pop(thread_id, None)  # a new message is the user's latest word
+        self._reopen_screen()
         thread = self._store.get_thread(thread_id)
         if thread is None:
             raise ValueError(f"Thread {thread_id!r} not found")
@@ -3253,6 +3258,11 @@ class ChatController:
         project = last.arguments.get("project")
         return {"tool": last.tool_name,
                 "project": project[:200] if isinstance(project, str) and project else None}
+
+    def _reopen_screen(self) -> None:
+        """The user sent the driver a message: undo god mode's close of the screen."""
+        if self.screen_tasks is not None:
+            self.screen_tasks.reopen()
 
     def _screen_status(self, thread_id: str) -> str:
         """What a driver step is told about looking at the screen; "" before any look."""
@@ -5694,6 +5704,7 @@ class ChatController:
             # The answer is the latest thing the user said; a send in the turn that
             # follows must carry it, not the message that led to the question.
             self._driver_utterance[thread_id] = answer
+            self._reopen_screen()
         self._write_breadcrumb(
             thread_id, channel_id, f"❓ {question} → {answer}",
             authorization={"kind": "clarify_answer",

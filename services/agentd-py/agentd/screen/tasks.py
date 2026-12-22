@@ -31,6 +31,10 @@ class ScreenBusy(Exception):
     """A screen task is already running. str() is its goal."""
 
 
+class ScreenClosed(Exception):
+    """God mode was closed, so nothing may look at the screen until the user speaks."""
+
+
 @dataclass
 class _ScreenTask:
     id: str
@@ -78,12 +82,15 @@ class ScreenTasks:
         self._store = store
         # The running task; holding the asyncio task keeps it from being collected.
         self._running: tuple[_ScreenTask, asyncio.Task[ScreenOutcome]] | None = None
+        self._closed = False
         self._latest: dict[str, _ScreenTask] = {}  # by thread, kept after the task ends
         self._results: dict[str, str] = {}
 
     def start(self, thread_id: str, goal: str, utterance: str, mode: ScreenMode) -> str:
         """Start looking and return the task's id. Sync: nothing can start between the
         check and the start."""
+        if self._closed:
+            raise ScreenClosed
         if self._running is not None:
             raise ScreenBusy(self._running[0].goal)
         operator = self._operator()
@@ -108,6 +115,16 @@ class ScreenTasks:
         running.cancel()
         await asyncio.wait({running})
         return task.state == "stopped"  # it may have ended by itself just before
+
+    async def close(self, asked_from: str) -> bool:
+        """The user left god mode: stop looking, and start nothing until `reopen`, since a
+        turn still running could otherwise look again. Returns as `stop` does."""
+        self._closed = True  # before the await, so nothing starts while the task unwinds
+        return await self.stop(asked_from)
+
+    def reopen(self) -> None:
+        """The user sent the driver a message, so looking is theirs to ask for again."""
+        self._closed = False
 
     async def shutdown(self) -> None:
         if self._running is not None:
