@@ -103,8 +103,9 @@ from agentd.domain.models import (
     McpToolDecision,
     ShellPolicy,
 )
+from agentd.driver.prompts import SCREEN_ENDED_LINE, screen_running_line
 from agentd.driver.requests import HostRequests
-from agentd.driver.tool_source import CONTENT_READS, DriverToolSource
+from agentd.driver.tool_source import CONTENT_READS, SCREEN_STARTED, DriverToolSource
 from agentd.instructions.loader import ProjectInstructionsLoader
 from agentd.memory.harness import NO_OP_HARNESS, MemoryHarness
 from agentd.memory.models import ObservedPrompt
@@ -1684,7 +1685,9 @@ class ChatController:
                 terminal_guard=partial(self._main_terminal_guard, thread_id),
                 live_work=partial(self._live_work, thread_id),
                 approval_mode=partial(self._policy_value_for, thread_id),
-                sandbox_state=self._sandbox_state, steering=steering)
+                sandbox_state=self._sandbox_state, steering=steering,
+                screen_status=(partial(self._screen_status, thread_id)
+                               if self.screen_tasks is not None else None))
         except asyncio.CancelledError:
             # /stop cancels the turn's asyncio.Task, raising here BEFORE the normal post-run
             # persistence below ever runs. Capture what the turn accumulated — its exploration
@@ -3250,6 +3253,28 @@ class ChatController:
         project = last.arguments.get("project")
         return {"tool": last.tool_name,
                 "project": project[:200] if isinstance(project, str) and project else None}
+
+    def _screen_status(self, thread_id: str) -> str:
+        """What a driver step is told about looking at the screen; "" before any look."""
+        assert self.screen_tasks is not None
+        seconds = self.screen_tasks.running_seconds()
+        if seconds is not None:
+            return screen_running_line(seconds)
+        return SCREEN_ENDED_LINE if self._has_looked(thread_id) else ""
+
+    def _has_looked(self, thread_id: str) -> bool:
+        """A look was started in this conversation: known to this process, or from what is
+        stored (its result message, or the history when the backend died mid-look)."""
+        assert self.screen_tasks is not None
+        if self.screen_tasks.view(thread_id) is not None:
+            return True
+        thread = self._store.get_thread(thread_id)
+        if thread is None:
+            return False
+        return any(is_screen_message(m) for m in thread.messages) or any(
+            entry.get("role") == "tool_result" and entry.get("tool") == "operate_screen"
+            and SCREEN_STARTED in str(entry.get("content"))
+            for entry in thread.controller_conversation_history or [])
 
     def _screen_operator(self, requests: HostRequests) -> ScreenOperator:
         # Built per task, on the provider configured when it starts.

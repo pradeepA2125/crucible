@@ -32,6 +32,7 @@ CONTENT_READS = frozenset({"search_chats", "chat_summary", "read_chat", "screen_
 ACTIONS = frozenset({"start_chat", "send_to_chat", "stop_chat", "open_chat"})
 
 _LIST_DEFAULT, _SEARCH_DEFAULT, _PAGE_DEFAULT = 20, 8, 10
+SCREEN_STARTED = "Started. I'll tell you what I find."
 _NOT_THE_USERS_TURN = (
     "only the user can start, change, stop or open work. Tell them what you would do and "
     "wait for them to ask.")
@@ -409,7 +410,7 @@ class DriverToolSource:
                 self._thread_id, goal.strip(), utterance, cast(ScreenMode, mode))
         except ScreenBusy as busy:
             return self._working_on(busy)
-        return "Started. I'll tell you what I find."
+        return SCREEN_STARTED
 
     @staticmethod
     def _working_on(goal: object, lead: str = "I'm still working on") -> str:

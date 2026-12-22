@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import Literal
 
@@ -39,6 +40,7 @@ class _ScreenTask:
     state: Literal["running", "done", "failed", "stopped"] = "running"
     step: str = ""
     summary: str = ""
+    started: float = field(default_factory=lambda: time.monotonic())
 
     def note_step(self, text: str) -> None:
         self.step = text
@@ -110,6 +112,12 @@ class ScreenTasks:
     async def shutdown(self) -> None:
         if self._running is not None:
             await self.stop(self._running[0].thread_id)
+
+    def running_seconds(self) -> int | None:
+        """How long the running task has been looking, whichever conversation started it."""
+        if self._running is None:
+            return None
+        return int(time.monotonic() - self._running[0].started)
 
     def view(self, thread_id: str) -> dict[str, object] | None:
         """The thread's latest task, running or ended."""

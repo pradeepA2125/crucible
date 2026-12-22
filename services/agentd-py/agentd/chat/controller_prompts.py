@@ -1550,6 +1550,10 @@ def build_controller_step_payload(
         payload["sandbox_note"] = SANDBOX_NOTE
     elif sandbox == "unavailable":
         payload["sandbox_note"] = SANDBOX_UNAVAILABLE_NOTE
+    # God mode: whether a look at the screen is running. Server-written, tail-only.
+    screen_status = plan_context.get("screen_status")
+    if isinstance(screen_status, str) and screen_status:
+        payload["screen_status"] = screen_status
     # Per-turn steering, mirroring build_planning_step_payload's reflect-then-choose
     # scaffold: first-turn anchoring (don't commit cold), mid-turn reflect→(explore|commit),
     # and a final-step "land it now" warning. Phase-aware (PLAN vs ACTIVE). This — not the

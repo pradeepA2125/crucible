@@ -1354,6 +1354,7 @@ class ControllerLoop:
         live_work: Callable[[], dict[str, object] | None] | None = None,
         approval_mode: Callable[[], str] | None = None,
         sandbox_state: Callable[[], str] | None = None,
+        screen_status: Callable[[], str] | None = None,
         steering: TurnSteering | None = None,
     ) -> ControllerOutcome:
         tool_defs = [d.model_dump() for d in self._registry.definitions()]
@@ -1440,6 +1441,7 @@ class ControllerLoop:
                 live_work=live_work,
                 approval_mode=approval_mode,
                 sandbox_state=sandbox_state,
+                screen_status=screen_status,
                 steering=steering,
             )
             if iteration_cb is not None:
@@ -1519,6 +1521,7 @@ class ControllerLoop:
         live_work: Callable[[], dict[str, object] | None] | None = None,
         approval_mode: Callable[[], str] | None = None,
         sandbox_state: Callable[[], str] | None = None,
+        screen_status: Callable[[], str] | None = None,
         steering: TurnSteering | None = None,
     ) -> ControllerOutcome:
         pending_salvage: list[str] = []
@@ -1848,6 +1851,9 @@ class ControllerLoop:
                 plan_context["approval_mode"] = approval_mode()
             if sandbox_state is not None:
                 plan_context["sandbox"] = sandbox_state()
+            if screen_status is not None:
+                # God mode: a look starts and ends on its own, so read before every step.
+                plan_context["screen_status"] = screen_status()
             # Spec v2 §3.11: a forced final (deadline or budget) tells the model what its
             # phase needs before it reports.
             plan_context["forced_final"] = self._force_final
