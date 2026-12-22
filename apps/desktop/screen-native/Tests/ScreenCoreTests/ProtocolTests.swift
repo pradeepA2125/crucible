@@ -26,4 +26,26 @@ final class ProtocolTests: XCTestCase {
         XCTAssertFalse(json.contains("label"))
         XCTAssertTrue(json.contains("\"secure\":false"))
     }
+
+    func testDecodesPointAndClear() {
+        XCTAssertEqual(decodeRequest(#"{"type":"point","id":"p1","rect":{"x":1,"y":2.5,"w":3,"h":4},"note":"Here"}"#),
+                       .point(id: "p1", rect: Rect(x: 1, y: 2.5, width: 3, height: 4), note: "Here"))
+        XCTAssertEqual(decodeRequest(#"{"type":"clear","id":"c1"}"#), .clear(id: "c1"))
+    }
+
+    func testPointNeedsARectAndANote() {
+        for rect in ["", #""rect":{"x":1,"y":2,"w":3},"#, #""rect":{"x":1,"y":2,"w":0,"h":4},"#] {
+            XCTAssertEqual(decodeRequest(#"{"type":"point","id":"p1",\#(rect)"note":"n"}"#),
+                           .invalid(id: "p1", error: "The point request has no usable rect."), rect)
+        }
+        XCTAssertEqual(decodeRequest(#"{"type":"point","id":"p1","rect":{"x":1,"y":2,"w":3,"h":4}}"#),
+                       .invalid(id: "p1", error: "The point request has no note."))
+    }
+
+    func testPointedAndClearedEncodeTypeAndId() throws {
+        for (response, type) in [(Response.pointed(id: "p1"), "pointed"), (Response.cleared(id: "p1"), "cleared")] {
+            let object = try JSONSerialization.jsonObject(with: Data(response.line().utf8)) as? [String: String]
+            XCTAssertEqual(object, ["type": type, "id": "p1"])
+        }
+    }
 }

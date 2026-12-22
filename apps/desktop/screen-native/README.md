@@ -1,8 +1,9 @@
 # crucible-screen
 
 Native macOS helper (macOS 14+) that lets the desktop app read what is on screen through the
-Accessibility API. **Phase 1 is read-only**: there is no click, type, key, set-value or scroll
-operation. The app starts it and talks JSON lines (one object per line): stdin to stdout.
+Accessibility API and highlight a spot on it. **Phase 1 is read-only**: there is no click, type,
+key, set-value or scroll operation. The app starts it and talks JSON lines (one object per line):
+stdin to stdout.
 
 Build: `bash build.sh <output-dir>` (or `npm run build:screen` in `apps/desktop`). Test: `swift test`.
 
@@ -14,9 +15,16 @@ Build: `bash build.sh <output-dir>` (or `npm run build:screen` in `apps/desktop`
 | `{"type":"permissions","id":"…"}` | `{"type":"permissions","id":"…","accessibility":true}` |
 | `{"type":"apps","id":"…"}` | `{"type":"apps","id":"…","apps":[{"name","bundleId","pid","frontmost","refused"}]}` (regular apps only) |
 | `{"type":"observe","id":"…","app":"Calendar","maxElements":400}` | `{"type":"observation","id":"…","app":{"name","bundleId","pid"},"window":{"title","frame"},"elements":[{"id","role","label","value","enabled","frame","secure"}],"truncated":false}` |
+| `{"type":"point","id":"…","rect":{"x":0,"y":0,"w":120,"h":24},"note":"Here"}` | `{"type":"pointed","id":"…"}` |
+| `{"type":"clear","id":"…"}` | `{"type":"cleared","id":"…"}` |
 
 `app` is a name (case-insensitive) or a bundle id; without it the frontmost app is used.
 Element ids are `e1`, `e2`, … in depth-first order. Caps: 400 elements, depth 30.
+`point` draws a click-through highlight and the note above all apps. `rect` is in Accessibility
+coordinates (top-left origin of the primary screen), the space `observe` frames are in, but its size
+keys are `w`/`h` where a frame has `width`/`height`. One highlight exists at a time: it lasts until
+`clear`, the next `point`, or 8 seconds. `point` needs no permission.
+
 Any failure answers `{"type":"error","id":"…","error":"<one sentence>"}`; `apps` and `observe`
 answer with the Accessibility-permission error when the permission is missing.
 
@@ -25,4 +33,7 @@ answer with the Accessibility-permission error when the permission is missing.
 The helper will not observe: Crucible (`io.crucible.desktop`, `io.crucible.desktop.preview`, their
 `.helper*` ids, and every process in the desktop app's tree, whose pid is sent in `hello`),
 Keychain Access, 1Password, Bitwarden, Passwords, SecurityAgent, coreautha, CoreServicesUIAgent
-and UserNotificationCenter. `AXSecureTextField` elements report `secure: true` and never a value.
+and UserNotificationCenter. It will not point at them either: `point` looks at the windows under the
+rect's centre, front to back, down to the first ordinary app window, and is refused if any belongs
+to one of these (read from `CGWindowListCopyWindowInfo`; no Screen Recording permission needed).
+`AXSecureTextField` elements report `secure: true` and never a value.
