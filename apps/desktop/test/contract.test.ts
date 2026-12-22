@@ -90,3 +90,7 @@ it("admits Setup's resume after an update install", () => {
   expect(() => parsePayload({ type: "setup/resume", extra: 1 })).toThrow();
 });
 
+
+it("a refused command of the screen task says nothing in the chat", () => {
+  expect(refusalMessages({ type: "screen/approve", revision: 1 }, "Refused.")).toEqual([]);
+});

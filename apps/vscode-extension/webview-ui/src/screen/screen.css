@@ -1,0 +1,56 @@
+/* The driving strip and the approval card, built to the approved mockup
+   (.superpowers/brainstorm/god-mode-hands/content/god-mode-hands.html). Colours are god mode's
+   (--gm-*, godmode.css) and the app's. The window is exactly as big as the element in it, so
+   there is no margin to lie over another app, and macOS draws the shadow. */
+.G-text { position: absolute; top: 0; left: 0; box-sizing: border-box; color: var(--gm-t1); line-height: 1.45;
+  background: var(--gm-card); border: 1px solid var(--gm-border2); -webkit-font-smoothing: antialiased; user-select: none; }
+.G-text :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+.C-strip { display: flex; align-items: center; gap: 10px; width: max-content; padding: 5px 6px 5px 14px; border-radius: 999px;
+  font-size: calc(var(--gm-px) * 12.5); white-space: nowrap; }
+.C-strip.is-driving { border-color: transparent;
+  background: linear-gradient(var(--gm-card), var(--gm-card)) padding-box,
+              linear-gradient(90deg, var(--hue-blue), var(--hue-violet), var(--hue-ember)) border-box; }
+.C-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--gm-t3); }
+.C-dot[data-state="driving"] { background: var(--hue-blue); animation: C-pulse 1.4s ease-in-out infinite; }
+.C-dot[data-state="waiting"] { background: var(--warning); }
+@keyframes C-pulse { 50% { opacity: .35; } }
+.C-now { display: flex; gap: 10px; min-width: 0; }
+.C-now strong { font-weight: 600; }
+.C-step { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--gm-t2); }
+.C-key { color: var(--gm-t3); font-size: calc(var(--gm-px) * 11.5); }
+.C-strip button { flex: none; border-radius: 999px; padding: 4px 12px; }
+
+.C-card { display: flex; flex-direction: column; overflow: hidden; border-radius: 12px; }
+.C-title { flex: none; display: flex; align-items: center; gap: 8px; margin: 0; padding: 13px 14px 0; font-size: calc(var(--gm-px) * 14); font-weight: 600; }
+.C-title span { min-width: 0; overflow-wrap: anywhere; }
+.C-title svg { flex: none; color: var(--warning); }
+.C-title[data-kind="delete"] svg { color: var(--danger); }
+.C-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 10px 14px 0; }
+.C-body > * { flex: none; margin: 0; }
+.C-note { font-size: calc(var(--gm-px) * 12); color: var(--gm-t2); overflow-wrap: anywhere; }
+.C-facts { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: calc(var(--gm-px) * 12.5); }
+.C-facts > div { display: contents; }
+.C-facts dt { color: var(--gm-t3); max-width: 140px; overflow-wrap: anywhere; }
+.C-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.C-quote { max-height: 150px; overflow-y: auto; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--gm-border); background: var(--gm-card2);
+  font-size: calc(var(--gm-px) * 13); white-space: pre-wrap; overflow-wrap: anywhere; list-style: none; }
+.C-quote li + li { margin-top: 3px; }
+/* Always visible, so nobody approves a message without seeing that there is more of it. */
+.C-body::-webkit-scrollbar, .C-quote::-webkit-scrollbar { width: 9px; }
+.C-body::-webkit-scrollbar-thumb, .C-quote::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: var(--gm-t3) padding-box; }
+.C-input { width: 100%; box-sizing: border-box; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--gm-border2); background: var(--gm-card2);
+  color: var(--gm-t1); font: inherit; font-size: calc(var(--gm-px) * 13); user-select: text; }
+.C-input::placeholder { color: var(--gm-t3); }
+.C-actions { flex: none; display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
+.C-actions .C-change { margin-left: auto; }
+/* BtnDanger sets its background inline when the pointer leaves it. */
+.C-actions .C-delete { background: var(--danger-bg) !important; }
+.C-hint { flex: none; margin: 0; padding: 8px 14px 9px; border-top: 1px solid var(--gm-border); color: var(--gm-t3); font-size: calc(var(--gm-px) * 11.5); }
+
+/* There the accent fill is as black as the card, so a button is its edge. */
+:root[data-theme="hc"] .G-text button { border-color: var(--border-strong); }
+
+@media (prefers-reduced-motion: reduce) {
+  .C-dot[data-state="driving"] { animation: none; }
+}

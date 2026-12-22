@@ -29,6 +29,7 @@ export function refusalMessages(raw: unknown, message: string, projectId: string
   if (type.startsWith("desktop/layout") && typeof payload.requestId === "string") return [{ type: "desktop/layoutResult", requestId: payload.requestId, error: message }];
   if (type.startsWith("draft/") && typeof payload.requestId === "string") return [{ type: "draft/result", requestId: payload.requestId, error: message }];
   if (["checkChatReceipt", "setOpenAgents", "setOpenTeams", "listModels", "listPrompts", "listSkills", "listWorkspaceFiles", "requestFileReferenceCatalog", "fetchSessionTranscript", "webviewReady", "themeReady"].includes(type)) return [];
+  if (type.startsWith("screen/")) return [];
   if (type === "gateDecision") return [{ type: "decisionRetry", threadId: payload.threadId, gateId: payload.gateId,
     kind: payload.kind === "feedback" ? "mode" : payload.kind }, { type: "gateDecisionNotice", threadId: payload.threadId, gateId: payload.gateId, message }];
   const out: Record<string, unknown>[] = [{ type: "setInputEnabled", enabled: true }];

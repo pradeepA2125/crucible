@@ -7,38 +7,23 @@ import { z } from "zod";
 import type { Answer, BackendReply } from "../driver/bridge.js";
 import type { ScreenHelper, ScreenHelperEvent, ScreenRequestType } from "./helper.js";
 import { BAD_ARGUMENTS, driveArgs, noArgs, screenOps, type ScreenHandler } from "./ops.js";
+import { cardView, screenRect, statusArgs, type CardView, type PauseReason, type ScreenRect, type Status, type StripView } from "./views.js";
 
 export type ScreenBackendPath = "/v1/driver/screen/pause" | "/v1/driver/screen/resume"
   | "/v1/driver/screen/stop" | "/v1/driver/screen/decision";
-/** Why acting is paused. Only `user_input` needs a Continue; a password field ends by itself. */
-export type PauseReason = "user_input" | "secure_input";
+export type { CardView, PauseReason, StripView };
 export type CardDecision = "approve" | "reject" | "change";
 
-const statusArgs = z.object({
-  state: z.enum(["driving", "waiting", "paused", "idle"]), title: z.string(), detail: z.string(),
-}).strict();
-const length = z.number().finite().nonnegative();
-const cardView = z.object({
-  id: z.string().min(1),
-  kind: z.enum(["send", "delete", "buy", "share", "other"]),
-  title: z.string(), approve: z.string().min(1), reject: z.string().min(1), app: z.string(),
-  facts: z.array(z.tuple([z.string(), z.string()])),
-  content: z.array(z.string()),
-  /** The control it is about, in the helper's screen coordinates (top-left of the primary screen). */
-  rect: z.object({ x: z.number().finite(), y: z.number().finite(), width: length, height: length }).strict().nullable(),
-  /** Shown above the content; empty when there is nothing to say. */
-  note: z.string(),
-}).strict();
 const cardArgs = z.object({ card: cardView }).strict();
 
-type Status = z.infer<typeof statusArgs>;
-export type CardView = z.infer<typeof cardView>;
-/** `idle` hides the strip. `reason` is set only while paused. */
-export interface StripView extends Status { reason: PauseReason | null }
+/** Where each element of a look is. Nothing else of it is kept here. */
+const look = z.object({ elements: z.array(z.object({ id: z.string(), frame: screenRect.optional().catch(undefined) })) });
 
 export interface ScreenSurface {
   status(view: StripView): void;
   card(view: CardView | null): void;
+  /** The control about to be acted on: nothing of ours may lie over it, or the click is refused. */
+  target?(rect: ScreenRect): void;
 }
 export interface ScreenControlPorts {
   post(path: ScreenBackendPath, body: Record<string, unknown>): Promise<BackendReply>;
@@ -95,9 +80,10 @@ export class ScreenControl {
   private isTelling = false;
   /** The pause the backend knows of. */
   private told: PauseReason | null | "unknown" = null;
+  private frames = new Map<string, ScreenRect>();
 
   constructor(private readonly ports: ScreenControlPorts) {
-    this.carryOut = screenOps(ports.helper, () => { void this.stop(); });
+    this.carryOut = screenOps(ports.helper);
   }
 
   /** One request of the backend's screen lane. */
@@ -105,6 +91,7 @@ export class ScreenControl {
     switch (op) {
       case "screen.drive": return this.drive(args);
       case "screen.act": return this.act(args);
+      case "screen.observe": return this.observe(args);
       case "screen.status": return Promise.resolve(this.showStatus(args));
       case "screen.card": return Promise.resolve(this.showCard(args));
       case "screen.card_clear": return Promise.resolve(this.closeCard(args));
@@ -246,8 +233,28 @@ export class ScreenControl {
   private async act(args: Record<string, unknown>): Promise<Answer> {
     if (this.stopped) return STOPPED;
     const task = this.epoch;
-    const answer = await this.carryOut("screen.act", args);
+    this.clearTheWay(args.element);
+    // An act that gets no answer ends its own task, never the one after it.
+    const carryOut = screenOps(this.ports.helper, () => { if (this.epoch === task) void this.stop(); });
+    const answer = await carryOut("screen.act", args);
     return this.epoch === task ? answer : STOPPED;
+  }
+
+  private async observe(args: Record<string, unknown>): Promise<Answer> {
+    const task = this.epoch;
+    const answer = await this.carryOut("screen.observe", args);
+    if (answer.ok && this.epoch === task) {
+      const seen = look.safeParse(answer.result);
+      this.frames = new Map(seen.success ? seen.data.elements.flatMap(({ id, frame }) => frame ? [[id, frame]] : []) : []);
+    }
+    return answer;
+  }
+
+  private clearTheWay(element: unknown): void {
+    const rect = typeof element === "string" ? this.frames.get(element) : undefined;
+    if (!rect) return;
+    // The helper checks for itself what lies over the control, so failing here only means a refusal there.
+    try { this.ports.surface.target?.(rect); } catch { this.note("the strip could not be moved"); }
   }
 
   private async resumeHelper(): Promise<boolean> {
@@ -324,6 +331,7 @@ export class ScreenControl {
     this.card = undefined;
     this.isUserPaused = this.isSecureInput = false;
     this.told = null;
+    this.frames.clear();
     this.clearRing();
     this.render();
   }

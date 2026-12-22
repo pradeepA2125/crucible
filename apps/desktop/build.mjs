@@ -42,7 +42,7 @@ const desktopRequire=createRequire(import.meta.url),yauzlRoot=dirname(desktopReq
 await mkdir(resolve(dist,"resources/licenses"),{recursive:true});
 for(const [name,folder] of [["yauzl",yauzlRoot],["pend",dirname(yauzlRequire.resolve("pend/package.json"))]]){await cp(resolve(folder,"LICENSE"),resolve(dist,`resources/licenses/${name}.txt`));}
 const csp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
-for (const name of ["index", "setup", "settings", "desktop", "desktop-app", "memory", "graph", "lifecycle", "god-mode"]) {
+for (const name of ["index", "setup", "settings", "desktop", "desktop-app", "memory", "graph", "lifecycle", "god-mode", "screen"]) {
   const path = resolve(dist, `renderer/${name}.html`);
   const html = await readFile(path, "utf8");
   await writeFile(path, html.replace("<head>", `<head><meta http-equiv="Content-Security-Policy" content="${["graph", "desktop-app", "god-mode"].includes(name) ? csp.replace("worker-src 'none'", "worker-src 'self'") : csp}">`));

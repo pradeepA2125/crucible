@@ -51,6 +51,7 @@ import { createProjectHost } from "./host.js";
 import { DriverBridge } from "./driver/bridge.js";
 import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
 import { driverHandlerFor, driverProjects, enableGodMode } from "./driver/wiring.js";
+import { ScreenWindows, panelNative, panelOptions } from "./screen-windows.js";
 import { ScreenHelper, screenHelperPath, type ScreenHelperEvent } from "./screen/helper.js";
 import { LineWorker } from "./voice/workers.js";
 import { GodModeFeed } from "./driver/feed.js";
@@ -76,6 +77,8 @@ let voice: VoiceHost | undefined;
 // main window's document. Everything here stays undefined unless god mode is enabled.
 let godModeView: GodModeView | undefined;
 let godMode: GodModeSession | undefined;
+/** The strip and the approval card, while god mode operates an app. */
+let screenWindows: ScreenWindows | undefined;
 let driverId: string | undefined, driverPath: string | undefined, beforeDriver: string | undefined;
 /** The main window's last reported layout and the document that reported it. A document
  *  that reports none (Settings, Setup) gets the whole window, never another page's layout. */
@@ -156,7 +159,7 @@ const openExternal = async (raw: string) => { const url = externalURL(raw); if (
 app.on("web-contents-created", (_event, contents) => guardContents(contents, openExternal));
 const theme = () => normalizeThemeSettings({ appearance: meta.get("crucible.appearance"), accent: meta.get("crucible.accent") });
 const themeMessage = () => { const value = theme(); return { type: "themeChanged", ...value, host: "desktop", configuredAppearance: value.appearance, appearance: value.appearance === "vscode" ? nativeTheme.shouldUseDarkColors ? "dark" : "light" : value.appearance }; };
-const postTheme = () => { post(themeMessage()); inspectors?.broadcastTheme(); lifecycleWindow?.broadcastTheme(); godModeView?.broadcastTheme(); };
+const postTheme = () => { post(themeMessage()); inspectors?.broadcastTheme(); lifecycleWindow?.broadcastTheme(); godModeView?.broadcastTheme(); screenWindows?.broadcastTheme(); };
 function restoreMainWindow():void {if(process.platform==="darwin"&&app.isReady())app.show();window?.show();window?.focus();}
 const transitions = new LifecycleTransitions();
 let awakeBlocker: number | undefined, suspended = false;
@@ -344,6 +347,7 @@ function loadHost(id:string,root:string,profile:string,log:(text:string)=>void):
         ...(!app.isPackaged && process.env.CRUCIBLE_DEV_RUNTIME && isAbsolute(process.env.CRUCIBLE_DEV_RUNTIME)?{runtimeDir:process.env.CRUCIBLE_DEV_RUNTIME}:{}),
         ...(app.isPackaged?{runtimeDir:join(app.getPath("userData"),"runtime"),provisionRuntime:async(deps,progress)=>{await pool.pauseIdleForInstall(id=>registry.get(id).name);return provisioner.install(deps,progress);}}:{}),
         screenHelper:onEvent=>openScreenHelper(onEvent),
+        ...(id===driverId&&screenWindows?{screenSurface:screenWindows}:{}),
         canStartRuntime:()=>{if(provisioner.busy || closing)throw new Error("Wait for runtime installation or shutdown to finish before starting a backend.");},
         resources:__dirname,encryption:safeStorage,
         post:message=>{if(projectReplyAllowed(pool.isSelected(id) && host===selectedHost,closing,message.type))post(message);},viewIdentity:()=>slot.viewId,
@@ -429,9 +433,11 @@ ipcMain.handle(VOICE_REQUEST, async (event, raw: unknown) => {
     return { error: error instanceof Error && error.name !== "ZodError" ? error.message : "Invalid local voice request." };
   }
 });
-ipcMain.handle(CHANNEL.bootstrap, event => { if (godModeView?.owns(event.sender.id)) return godModeView.bootstrap(event); if (lifecycleWindow?.owns(event.sender.id)) return lifecycleWindow.bootstrap(event); if (inspectors?.owns(event.sender.id)) return inspectors.bootstrap(event); sender(event); return { ...context }; });
+ipcMain.handle(CHANNEL.bootstrap, event => { if (screenWindows?.owns(event.sender.id)) return screenWindows.bootstrap(event); if (godModeView?.owns(event.sender.id)) return godModeView.bootstrap(event); if (lifecycleWindow?.owns(event.sender.id)) return lifecycleWindow.bootstrap(event); if (inspectors?.owns(event.sender.id)) return inspectors.bootstrap(event); sender(event); return { ...context }; });
 ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
   if (lifecycleWindow?.owns(event.sender.id)) return lifecycleWindow.handle(event, raw);
+  // Also while closing: Stop must keep working until the task has ended.
+  if (screenWindows?.owns(event.sender.id)) return screenWindows.handle(event, raw);
   if (godModeView?.owns(event.sender.id)) { if(closing)return {error:"Crucible is closing."}; return godModeView.handle(event, raw); }
   if (inspectors?.owns(event.sender.id)) { if(closing)return {error:"Crucible is closing."}; return inspectors.handle(event, raw); }
   let validSender = false;
@@ -723,6 +729,14 @@ else {
       const feed=new GodModeFeed({projects,admission:project=>bridge.admission(project),now:Date.now});
       enableGodMode({isDriver,handle:(op,args)=>bridge.handle(op,args),
         observe:(op,args,ok)=>{feed.noteOp(op,args);godMode?.observed(op,ok);}});
+      screenWindows=new ScreenWindows({
+        create:kind=>panelNative(new BrowserWindow(panelOptions(kind,{...WINDOW_SECURITY,preload:join(__dirname,"preload.cjs"),session:session.fromPartition("persist:crucible-desktop"),devTools:!app.isPackaged}))),
+        control:()=>driverId?pool.get(driverId)?.screenControl:undefined,
+        theme:themeMessage,cursor:()=>screen.getCursorScreenPoint(),workAreaAt:point=>screen.getDisplayNearestPoint({x:Math.round(point.x),y:Math.round(point.y)}).workArea,
+        log:text=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600}),
+      });
+      const displaysChanged=()=>screenWindows?.displaysChanged();
+      screen.on("display-added",displaysChanged);screen.on("display-removed",displaysChanged);screen.on("display-metrics-changed",displaysChanged);
       godModeView=new GodModeView({
         create:()=>{
           const view=new WebContentsView({webPreferences:{...WINDOW_SECURITY,preload:join(__dirname,"preload.cjs"),session:session.fromPartition("persist:crucible-desktop"),devTools:!app.isPackaged}});

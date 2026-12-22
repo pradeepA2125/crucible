@@ -166,6 +166,33 @@ describe("stopping", () => {
     expect(h.strip()!.state).toBe("idle");
   });
 
+  it("an old action's timeout doesn't stop the task after it", async () => {
+    const h = harness(); await h.drive();
+    let fail!: (error: Error) => void;
+    h.answers.act = new Promise((_resolve, reject) => { fail = reject; });
+    const old = h.control.handle("screen.act", press);
+    await h.control.handle("screen.drive", { state: "off" });
+    await h.drive();
+    fail(new ScreenHelperTimeout("The screen helper did not answer in time."));
+    expect(await old).toEqual(stopped);
+    await settle();
+    expect(h.calls).toEqual([]);
+    expect(h.strip()!.state).toBe("driving");
+  });
+
+  it("before acting on a control the surface is told where it is, from the latest look", async () => {
+    const h = harness(); const target = vi.fn(); Object.assign(h.surface, { target }); await h.drive();
+    h.answers.observe = Promise.resolve({ type: "observation", observation: 1, elements: [{ id: "e1", frame: rect, label: "Send" }, { id: "e2" }] });
+    await h.control.handle("screen.observe", {});
+    target.mockImplementation(() => { expect(h.calls).not.toContain("act"); });
+    expect(await h.control.handle("screen.act", press)).toMatchObject({ ok: true });
+    expect(target).toHaveBeenCalledExactlyOnceWith(rect);
+    await h.control.handle("screen.act", { ...press, element: "e2" });
+    await h.control.handle("screen.drive", { state: "off" }); await h.drive();
+    await h.control.handle("screen.act", press);
+    expect(target).toHaveBeenCalledOnce();
+  });
+
   it("an action the helper fails at for another reason doesn't end the task", async () => {
     const h = harness(); await h.drive(); h.answers.act = new ScreenHelperError("Crucible can't send input on this Mac.");
     expect(await h.control.handle("screen.act", press)).toEqual({ ok: false, error: "Crucible can't send input on this Mac." });

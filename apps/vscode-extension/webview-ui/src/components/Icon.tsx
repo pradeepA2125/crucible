@@ -5,7 +5,7 @@ export type IconName =
   | "check" | "x" | "copy" | "file" | "term" | "list" | "diff" | "warn"
   | "send" | "stop" | "retry" | "bolt" | "bug" | "keyboard"
   | "home" | "key" | "plug" | "book" | "shield" | "chip" | "gear" | "menu" | "db" | "orbit" | "fork" | "expand"
-  | "waveform" | "target";
+  | "waveform" | "target" | "trash";
 
 interface Props {
   name: IconName;
@@ -17,6 +17,7 @@ interface Props {
 // Colors remain currentColor so CSS drives them — no hardcoded fills/strokes.
 const ICONS: Record<IconName, ReactNode> = {
   keyboard: (<><rect x="1.5" y="4" width="13" height="8.5" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.2" /><path d="M4 6.75h.01M6.67 6.75h.01M9.33 6.75h.01M12 6.75h.01M4 9.5h.01M12 9.5h.01M6 9.5h4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></>),
+  trash: (<path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />),
   // God mode: the mockup's ◉.
   target: (<><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.3" /><circle cx="8" cy="8" r="2.6" fill="currentColor" /></>),
   // A voice agent's sound bars, deliberately not a microphone: the mic is reserved for dictation.
