@@ -29,6 +29,7 @@ from agentd.screen.gate import (
     UnusableChange,
 )
 from agentd.screen.operator import ScreenOperator
+from agentd.screen.prompts import ScreenMode
 from agentd.screen.run import ActionRecord, RunFailed, RunStopped
 from agentd.screen.tasks import ScreenTasks
 
@@ -218,7 +219,7 @@ async def test_no_answer_in_time_stops_the_run(monkeypatch: pytest.MonkeyPatch) 
     app = _App(HostRequests())
     gate = ScreenGate(app.lane)
     async with _polling(app):
-        with pytest.raises(RunStopped, match=NO_ANSWER):
+        with pytest.raises(RunFailed, match=NO_ANSWER):
             await gate.ask(_card())
         with pytest.raises(UnknownCard):
             gate.decide("c1", APPROVE)
@@ -530,6 +531,27 @@ async def test_a_stop_around_the_card_never_sends(tmp_path: Path, reached: list[
 
 
 @pytest.mark.asyncio
+async def test_a_stop_at_the_open_card_is_the_users_and_not_a_failure(tmp_path: Path) -> None:
+    session = _Session(tmp_path)
+    async with _polling(session.app):
+        session.start()
+        await session.open_card()
+        assert await session.post("stop", {}) == 200
+    assert (session.view["state"], session.view["summary"]) == ("stopped", "I stopped.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "sentence"), [
+    ("drive", "I stopped."), ("read", "I stopped looking at the screen.")])
+async def test_a_stop_before_the_first_step_says_what_was_stopped(
+        tmp_path: Path, mode: ScreenMode, sentence: str) -> None:
+    session = _Session(tmp_path)
+    session.tasks.start(session.thread_id, "Tell Anna", "tell Anna", mode)
+    assert await session.tasks.stop("the app")
+    assert (session.view["state"], session.view["summary"]) == ("stopped", sentence)
+
+
+@pytest.mark.asyncio
 async def test_a_stop_right_after_an_approval_wins(tmp_path: Path) -> None:
     session = _Session(tmp_path)
     async with _polling(session.app):
@@ -550,7 +572,7 @@ async def test_no_answer_after_an_approved_step_does_not_deny_it(
         assert await session.decide((await session.open_card())["id"]) == 200
         monkeypatch.setattr("agentd.screen.gate.CARD_TIMEOUT_SEC", 0.02)
         view = await session.ended()
-    assert view["state"] == "stopped"
+    assert view["state"] == "failed"
     assert str(view["summary"]).startswith(
         "You didn't answer, so I stopped. Nothing more was sent. Before that, with your "
         "approval I pressed “Send” in Slack")
@@ -566,7 +588,7 @@ async def test_a_rejected_card_is_not_an_approved_step(monkeypatch: pytest.Monke
         gate.decide("c1", Decision("change", "Shorter"))
         await asking
         monkeypatch.setattr("agentd.screen.gate.CARD_TIMEOUT_SEC", 0.01)
-        with pytest.raises(RunStopped, match=f"^{NO_ANSWER}$"):
+        with pytest.raises(RunFailed, match=f"^{NO_ANSWER}$"):
             await gate.ask(_card("c2"))
 
 
@@ -581,7 +603,7 @@ async def test_an_unanswered_card_ends_the_task(
         card = session.app.of("screen.card")[0]["card"]
         assert isinstance(card, dict)
         assert await session.decide(card["id"]) == 404
-    assert (view["state"], view["summary"]) == ("stopped", NO_ANSWER)
+    assert (view["state"], view["summary"]) == ("failed", NO_ANSWER)
     assert len(session.app.of("screen.act")) == 1
 
 
@@ -632,7 +654,7 @@ async def test_a_crash_after_an_approved_step_does_not_hide_it(
         assert await session.decide((await session.open_card())["id"]) == 200
         view = await session.ended()
     assert (view["state"], view["summary"]) == (
-        "failed", "Something went wrong while I was looking at the screen. Before that, with "
+        "failed", "Something went wrong while I was working in your apps. Before that, with "
                   "your approval I pressed “Send” in Slack.")
 
 
