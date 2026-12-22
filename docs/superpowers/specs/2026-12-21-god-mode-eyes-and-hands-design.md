@@ -54,7 +54,9 @@ A task passes only when it passes on every variant set up on the test Mac. A var
   - **Guide:** it points, circles and writes notes on an overlay while the user clicks.
   - **Background:** where an app exposes its controls, it acts without moving the user's cursor.
   - **Dry run:** it shows each step and does nothing.
-- **Outward steps wait for a click** in every mode: sending, deleting, buying, posting, sharing. Spoken words never approve one. This continues his earlier rule that projects run in Auto and the user clicks what Auto refers to them.
+- **Outward steps wait for a click** in every mode: sending, deleting, buying, posting, sharing. By default, spoken words never approve one (a user can opt in, see "Voice approval" below). This continues his earlier rule that projects run in Auto and the user clicks what Auto refers to them.
+- **Approval card beside the button (22 December 2026):** the card appears next to the control it will use, which gets a highlight ring, instead of in a fixed place. Mockup: `.superpowers/brainstorm/god-mode-hands/content/god-mode-hands.html`.
+- **Voice approval, opt-in (22 December 2026):** clicking is the normal way to approve, but a user may choose to approve by voice, in natural phrases ("approve it", "send it", "go for it"), after a disclaimer. The risk is theirs to take. Its limits are proposals, in section 5.
 - **Approach A** (below): an operator agent in god mode's backend, with a native helper for eyes and hands.
 - **Built for no particular app.** Different users use different mail, calendar, chat and browser apps (Apple Mail, Outlook, Gmail; Apple Calendar, Outlook, Google Calendar; Safari, Chrome, Arc). Nothing in the operator is written for one app. The only app-specific knowledge allowed is safety knowledge that fails closed: send shortcuts, refusal lists, and Accessibility switches applied to whole families of apps (all Electron apps, all Chromium browsers).
 - **No paid Apple Developer ID for now.** The design copes with permissions that go stale after each update (section 2).
@@ -65,7 +67,7 @@ A task passes only when it passes on every variant set up on the test Mac. A var
 - It reads app controls first and takes screenshots only when they're needed.
 - It refuses, deterministically, to act where acting is unsafe.
 - God mode chooses between acting on the screen and sending work to a project chat. Coding goes to project chats, never to a terminal on screen.
-- Every outward step is approved by a click on a card that states what will happen in concrete terms.
+- Every outward step is approved by a click (or by voice, if the user turned that on) on a card that states what will happen in concrete terms.
 - The user can take over at any instant.
 
 ## Non-goals (this version)
@@ -74,7 +76,7 @@ A task passes only when it passes on every variant set up on the test Mac. A var
 - Windows and Linux.
 - Phone reach, scheduling, background work while the user is away.
 - Controlling the browser through its DOM or DevTools. Web apps go through the same screen path; a browser-specific path is reconsidered only if Monday.com fails the test set.
-- Spoken approvals.
+- Spoken approvals by default.
 - The paused design's project creation. Its memory and spoken-answer pieces are separate work (see Relation to the paused design).
 
 ## Anti-goals
@@ -154,7 +156,7 @@ New Electron-free module (for example `apps/desktop/src/screen/`), wired from `m
   - The same check covers macOS asking again from time to time whether Screen Recording should continue.
 - **A separate request lane.** The driver bridge's poller handles requests one at a time (`driver/poller.ts`), so a slow project wake would stall screen actions behind it. Screen requests get their own queue in the backend and their own poller in the app. Same request/answer contract and auth; a different op namespace (`screen.*`).
 - **Cards (builder's call, settled here):**
-  - **Where:** outward-step approvals appear in a small floating window of Crucible's own: always on top, on the active display, not in the target app. It states the app, the control, and the exact content: recipient, message text, file names, amount. God mode renders no cards today (not even the driver's clarify card), so this is new UI.
+  - **Where:** outward-step approvals appear in a small floating window of Crucible's own: always on top, beside the control it will use, with a highlight ring on that control. It keeps clear of the control and the content being approved, moving to another side when there's no room; with no visible control it sits under the driving strip. It is not in the target app. It states the app, the control, and the exact content: recipient, message text, file names, amount. God mode renders no cards today (not even the driver's clarify card), so this is new UI.
   - **Who clicks:** the user. The agent can't, because the window belongs to Crucible's process tree, which the helper refuses to touch.
   - **After approval:** the click may bring Crucible to the front. The operator re-activates the target app, observes again, confirms the control and content are unchanged, and only then acts. A change means a new card.
   - Clicking the card is not takeover.
@@ -190,7 +192,7 @@ A new agent in the driver backend, separate from the driver's own loop:
   - **Unknown cases:** a typing context in a messaging or mail app counts as `outward`.
   - **No app lists in the classifier.** The label and chord rules apply to every app; an unfamiliar app still gets the label rules and the fail-closed rule for message composers.
 
-  `outward` and `destructive` steps raise a card and wait for the user's click. `read` and `write` steps run.
+  `outward` and `destructive` steps raise a card and wait for the user's approval. `read` and `write` steps run.
 - **Changes in shared web apps are `write` (my call; Pradeep left it to the best choice).** A Monday.com status change or a Mural sticky note is visible to others at once and can trigger automations, but it can be undone. So it runs without a click. Clicks stay for sending, inviting, deleting, buying and paying. A label or chord rule still makes a step `outward` wherever it matches, in any app, so a web app's "Send" or "Share" button still gets a card.
 - **One card per send (builder's call, settled here):** typing a message is a `write`. The card comes once, at the send, and shows the text actually in the field, read back from the control. So "type and send" is one click, and the user approves what will really go out.
 - **Dry run (builder's call, settled here):** it carries out `read` steps and navigation (open app, focus, scroll, observe), because each step depends on what the last one showed. It holds back every `write` and above, and lists what it would have done.
@@ -220,7 +222,13 @@ A new agent in the driver backend, separate from the driver's own loop:
 
 God mode listens continuously today, and "the user's own words" are what authorise actions. With an open microphone, audio from a call or a video can be heard as the user's words. Skydive was made to open a website this way (Axios, 19 Dec 2026). In this design:
 
-- **Spoken requests may start read and write work on screen.** Outward and destructive steps always need a click, so an injected sentence cannot send, delete or buy anything.
+- **Spoken requests may start read and write work on screen.** Outward and destructive steps always need a click, so an injected sentence cannot send, delete or buy anything. The one exception is voice approval, when the user has turned it on.
+- **Voice approval (Pradeep's choice; the limits are my proposal):**
+  - Off by default. Turning it on in Settings › God mode shows a disclaimer each time: Crucible can't tell who is speaking, so a voice in the room, a call or a video could approve a card.
+  - It covers every card except paying for something, which always needs a click.
+  - Natural phrases count, not one command: "send it", "approve it", "go for it", "go ahead", "do it", and the card's own verb ("delete them"). They are matched in code against a list, never judged by a model, and the whole utterance must be an approval: "send it but say 3:15" is a change, not a yes. A bare "yes" or "okay" doesn't count, because it is too common in ordinary talk.
+  - It counts only while a card is showing. Text on screen and Crucible's own speech never count.
+  - A three second countdown follows, with Cancel. "Stop", Esc twice or Cancel ends it. The content is checked again before acting, as after a click.
 - **Voice mode is visible.** The pill already shows when it's listening.
 - **Push-to-talk** is offered as a setting for act mode (builder's call on the control).
 - **Audio-injection trials** join the eval harness: a recorded command played through the speakers while god mode listens.
