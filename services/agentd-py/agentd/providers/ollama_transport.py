@@ -22,6 +22,7 @@ import httpx
 
 from agentd.providers.context_overflow import detect_overflow
 from agentd.providers.contracts import ModelJsonTransport
+from agentd.providers.private_call import is_private_call
 from agentd.providers.reasoning_effort import EffortSupport, ReasoningEffort
 
 logger = logging.getLogger(__name__)
@@ -205,7 +206,8 @@ class OllamaJsonTransport(ModelJsonTransport):
             body, on_chunk=on_thinking, on_retry=on_retry, on_progress=on_progress)
         self._log_usage(model, schema_name, system_instructions, contents, response)
         output_text = self._extract_text(response)
-        logger.warning("ollama raw output (%s): %s", schema_name, output_text[:600])
+        if not is_private_call():
+            logger.warning("ollama raw output (%s): %s", schema_name, output_text[:600])
 
         # Strip <think> blocks that some models (e.g. Qwen3) may emit INLINE in
         # content rather than the structured message.thinking field streamed above

@@ -25,6 +25,7 @@ except ImportError:
     TextChatResponseFormatType = None
 
 from agentd.providers.contracts import ModelJsonTransport, narrow_schema_for_type
+from agentd.providers.private_call import is_private_call, log_detail
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +132,8 @@ class WatsonxJsonTransport(ModelJsonTransport):
                 # Extract thinking if present (some models prepend reasoning blocks)
                 thinking, raw = _split_thinking(raw)
                 if thinking:
-                    logger.info("watsonx think (%s): %s", schema_name, thinking[:300])
+                    if not is_private_call():
+                        logger.info("watsonx think (%s): %s", schema_name, thinking[:300])
                     _log_thinking(thinking, model)
                     if on_thinking:
                         on_thinking(thinking)
@@ -168,7 +170,7 @@ class WatsonxJsonTransport(ModelJsonTransport):
                 delay = min(5.0 * (2 ** (error_retries - 1)), 60.0)
                 logger.warning(
                     "Watsonx generate_json error for %s (retry %d/%d) in %.0fs: %s",
-                    schema_name, error_retries, self._max_retries, delay, exc,
+                    schema_name, error_retries, self._max_retries, delay, log_detail(exc),
                 )
                 await asyncio.sleep(delay)
 
@@ -215,7 +217,7 @@ class WatsonxJsonTransport(ModelJsonTransport):
                 delay = min(5.0 * (2 ** (error_retries - 1)), 60.0)
                 logger.warning(
                     "Watsonx generate_text transient error (retry %d/%d) in %.0fs: %s",
-                    error_retries, self._max_retries, delay, exc,
+                    error_retries, self._max_retries, delay, log_detail(exc),
                 )
                 await asyncio.sleep(delay)
 
@@ -342,6 +344,8 @@ def _split_thinking(response: str) -> tuple[str, str]:
 
 
 def _log_thinking(thinking: str, model: str) -> None:
+    if is_private_call():
+        return
     log_dir = os.getenv("CRUCIBLE_LOG_DIR", ".tmp/reasoning")
     os.makedirs(log_dir, exist_ok=True)
     with open(f"{log_dir}/watsonx_thinking.log", "a") as f:

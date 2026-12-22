@@ -13,6 +13,7 @@ except ImportError:
 
 from agentd.providers.context_overflow import raise_if_overflow
 from agentd.providers.contracts import ModelJsonTransport
+from agentd.providers.private_call import is_private_call
 from agentd.providers.token_progress import ProgressTicker, approx_prompt_tokens
 from agentd.providers.reasoning_effort import EffortSupport, ReasoningEffort
 from agentd.runtime.artifacts import provider_debug_root
@@ -162,13 +163,14 @@ class GroqJsonTransport(ModelJsonTransport):
 
         # Debug: dump request
         out_dir = provider_debug_root("groq")
-        try:
-            out_dir.mkdir(parents=True, exist_ok=True)
-            (out_dir / f"debug-req-{safe_schema_name}.json").write_text(
-                json.dumps(create_kwargs, indent=2, default=str), encoding="utf-8"
-            )
-        except Exception:
-            pass
+        if not is_private_call():
+            try:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / f"debug-req-{safe_schema_name}.json").write_text(
+                    json.dumps(create_kwargs, indent=2, default=str), encoding="utf-8"
+                )
+            except Exception:
+                pass
 
         last_parse_exc: Exception | None = None
         for attempt in range(self._max_retries + 1):
@@ -197,7 +199,7 @@ class GroqJsonTransport(ModelJsonTransport):
                     continue
                 raise
             except Exception as exc:
-                if hasattr(exc, "body"):
+                if hasattr(exc, "body") and not is_private_call():
                     try:
                         (out_dir / f"debug-err-{safe_schema_name}.json").write_text(
                             json.dumps(exc.body, indent=2), encoding="utf-8"

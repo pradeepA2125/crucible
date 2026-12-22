@@ -26,6 +26,7 @@ from agentd.providers.contracts import (
 )
 from agentd.providers.image_capabilities import require_image_capability
 from agentd.providers.image_parts import history_messages, redact_image_parts
+from agentd.providers.private_call import error_kinds, is_private_call, log_detail
 from agentd.providers.reasoning_effort import LADDER, EffortSupport, ReasoningEffort
 from agentd.runtime.artifacts import provider_debug_root
 
@@ -293,7 +294,8 @@ async def _within_deadline(stream: Any, seconds: float) -> AsyncIterator[Any]:
             try:
                 await close()
             except Exception:  # best effort: the stream is being abandoned anyway
-                logger.debug("closing an abandoned stream failed", exc_info=True)
+                logger.debug("closing an abandoned stream failed",
+                             exc_info=not is_private_call())
         raise
 
 
@@ -907,7 +909,7 @@ class OpenAICompatibleTransport(ModelJsonTransport):
                             "%s: strict json_schema call for %s was rejected over "
                             "reasoning_effort — retrying without it (json_mode "
                             "untouched): %s",
-                            self._label, schema_name, e,
+                            self._label, schema_name, log_detail(e),
                         )
                     # Fall back to json_object with schema injected into system prompt.
                     # Some models/providers don't support json_schema strict mode.
@@ -917,14 +919,14 @@ class OpenAICompatibleTransport(ModelJsonTransport):
                         logger.warning(
                             "%s: strict json_schema failed for %s — downgrading to "
                             "json_object for the rest of this process: %s",
-                            self._label, schema_name, e,
+                            self._label, schema_name, log_detail(e),
                         )
                         self._downgrade_json_mode()
                     else:
                         logger.warning(
                             "%s json_schema call failed transiently for %s, falling back "
                             "to json_object for this call only: %s",
-                            self._label, schema_name, e,
+                            self._label, schema_name, log_detail(e),
                         )
                     # The fallback below is a SEPARATE stream attempt from the
                     # strict one just abandoned (strict streamed fine here; only
@@ -977,6 +979,8 @@ class OpenAICompatibleTransport(ModelJsonTransport):
     def _dump_debug_request(self, create_kwargs: dict[str, Any], name: str) -> None:
         """Best-effort artifact of the exact request bytes. Never raises: a debug
         dump must not be able to fail a live call."""
+        if is_private_call():
+            return
         try:
             # Inside the try on purpose: provider_debug_root resolves paths against
             # the cwd and can itself raise OSError, which would break "never raises".
@@ -1057,7 +1061,9 @@ class OpenAICompatibleTransport(ModelJsonTransport):
                 cause = str(last_parse_exc) if last_parse_exc else "transient error"
                 logger.warning(
                     "%s transient failure for %s (%s) (attempt %d/%d), retrying in %.0fs",
-                    self._label, schema_name, cause, attempt, self._max_retries, delay,
+                    self._label, schema_name,
+                    error_kinds(last_parse_exc) if last_parse_exc and is_private_call() else cause,
+                    attempt, self._max_retries, delay,
                 )
                 # A retry cycle can run for minutes with the UI otherwise showing
                 # nothing — on_retry (structured, distinct from on_thinking) lets the
@@ -1276,7 +1282,7 @@ class OpenAICompatibleTransport(ModelJsonTransport):
                 nxt = _NEXT_USAGE_MODE[self._stream_usage_mode]
                 logger.info(
                     "%s: endpoint rejected stream usage mode %r, falling back to %r: %s",
-                    self._label, self._stream_usage_mode, nxt, exc,
+                    self._label, self._stream_usage_mode, nxt, log_detail(exc),
                 )
                 self._stream_usage_mode = nxt
         return await self._create_observed_stream(kwargs, on_context_input)
@@ -1549,15 +1555,20 @@ class OpenAICompatibleTransport(ModelJsonTransport):
     def _extract_text(self, response: Any) -> str:
         choices = getattr(response, "choices", None)
         if not isinstance(choices, list) or not choices:
-            try:
-                raw = response.model_dump() if hasattr(response, "model_dump") else vars(response)
-                logger.warning(
-                    "%s response missing choices — full response: %s", self._label, raw
-                )
-            except Exception:
-                logger.warning(
-                    "%s response missing choices — response: %r", self._label, response
-                )
+            if is_private_call():
+                logger.warning("%s response missing choices (%s)",
+                               self._label, type(response).__name__)
+            else:
+                try:
+                    raw = (response.model_dump() if hasattr(response, "model_dump")
+                           else vars(response))
+                    logger.warning(
+                        "%s response missing choices — full response: %s", self._label, raw
+                    )
+                except Exception:
+                    logger.warning(
+                        "%s response missing choices — response: %r", self._label, response
+                    )
             # EmptyResponseError, not a bare RuntimeError: no output is no evidence
             # about response_format support. Same message, same RuntimeError base.
             raise EmptyResponseError(f"{self._label} response missing choices")

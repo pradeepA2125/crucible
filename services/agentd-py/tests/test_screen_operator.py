@@ -12,6 +12,7 @@ import pytest
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.providers.openai_native import from_native_input, native_actions, to_native_input
 from agentd.providers.plan_access import PlanUsageLimitReached
+from agentd.providers.private_call import is_private_call
 from agentd.screen.operator import ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import (
     MAX_OBSERVATION_CHARS,
@@ -443,3 +444,54 @@ async def test_logs_never_carry_what_was_said_or_seen(caplog: pytest.LogCaptureF
     assert "unreadable answer to screen.observe" in caplog.text
     for private in (secret, "Say today's meetings.", "what meetings do I have today?"):
         assert private not in caplog.text
+
+
+# ------------------------------------------------------------------ private model calls
+
+
+class _PrivacyModel(_Model):
+    """Notes whether each call was marked private, also from a task started inside it."""
+
+    def __init__(self, *replies: Reply) -> None:
+        super().__init__(*replies)
+        self.private: list[bool] = []
+
+    async def generate_json(self, **kwargs: Any) -> dict[str, object]:
+        async def read() -> bool:
+            return is_private_call()
+
+        self.private += [is_private_call(), await asyncio.create_task(read())]
+        return await super().generate_json(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_model_calls_are_private_only_while_it_runs() -> None:
+    model = _PrivacyModel(_observe(), _done())
+    await _run(model, _App(observe=[_screen()]))
+    assert model.private == [True] * 4
+    assert not is_private_call()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_run_leaves_calls_not_private() -> None:
+    class _Hanging(_PrivacyModel):
+        async def generate_json(self, **kwargs: Any) -> dict[str, object]:
+            self.private.append(is_private_call())
+            started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    async def run_then_read() -> tuple[ScreenOutcome, bool]:
+        outcome = await _run(model, _App())
+        return outcome, is_private_call()  # the same context the run used
+
+    started = asyncio.Event()
+    model = _Hanging()
+    task = asyncio.create_task(run_then_read())
+    await started.wait()
+    task.cancel()
+    outcome, still_private = await task
+
+    assert outcome.state == "stopped"
+    assert model.private == [True]
+    assert not still_private

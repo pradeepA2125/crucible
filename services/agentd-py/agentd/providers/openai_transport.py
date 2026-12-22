@@ -62,6 +62,7 @@ from agentd.providers.plan_access import (
     PlanUnsupportedCapability,
     classify_plan_error,
 )
+from agentd.providers.private_call import is_private_call
 from agentd.providers.reasoning_effort import EFFORT_OVERRIDE, EffortSupport, ReasoningEffort
 from agentd.providers.token_progress import ProgressTicker, int_or_none
 from agentd.providers.usage import METER, USAGE_OWNER
@@ -723,6 +724,8 @@ def _answer_text(texts: dict[str | None, list[str]], phases: dict[str | None, st
 def _dump_native_request(schema_name: str, body: dict[str, Any]) -> None:
     """The exact native request (no credentials: those ride the HTTP header), so what
     the model saw stays inspectable next to the engine's own turn artifacts."""
+    if is_private_call():
+        return
     try:
         directory = provider_debug_root("chatgpt")
         directory.mkdir(parents=True, exist_ok=True)
@@ -746,7 +749,8 @@ async def _close(stream: Any) -> None:
         try:
             await close()
         except Exception:  # noqa: BLE001 — abandoning the stream anyway
-            logger.debug("closing an abandoned response stream failed", exc_info=True)
+            logger.debug("closing an abandoned response stream failed",
+                         exc_info=not is_private_call())
 
 
 def _failed_error(error: Any) -> Exception:

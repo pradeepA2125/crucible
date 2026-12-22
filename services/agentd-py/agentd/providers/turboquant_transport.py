@@ -42,6 +42,7 @@ from typing import Any
 import httpx
 
 from agentd.providers.contracts import ModelJsonTransport
+from agentd.providers.private_call import is_private_call
 from agentd.providers.token_progress import ProgressTicker, approx_prompt_tokens
 from agentd.providers.reasoning_effort import EffortSupport, ReasoningEffort
 
@@ -345,7 +346,7 @@ class TurboQuantTransport(ModelJsonTransport):
                 await asyncio.sleep(delay)
             try:
                 thinking_buf, output_text = await self._stream_with_retry(body, schema_name, on_thinking, on_progress, on_usage)
-                if thinking_buf:
+                if thinking_buf and not is_private_call():
                     logger.info("turboquant think (%s): %s", schema_name, thinking_buf[:300])
                 logger.info(
                     "turboquant call: model=%s schema=%s sys_chars=%d user_chars=%d",

@@ -17,6 +17,7 @@ from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.providers.availability import find_context_overflow, is_provider_unavailable
 from agentd.providers.contracts import ModelJsonTransport
 from agentd.providers.plan_access import describe_access_stop, find_access_stop
+from agentd.providers.private_call import error_kinds, private_call
 from agentd.providers.side_calls import record_usage
 from agentd.reasoning.react_common import accepts_kwarg, assistant_turn
 from agentd.screen.prompts import (
@@ -117,19 +118,6 @@ def _is_unusable_output(exc: Exception) -> bool:
     return True
 
 
-def _error_kinds(exc: BaseException) -> str:
-    """The types and statuses behind a failure, for the log. Never a message: a parse error,
-    and some providers' errors, quote the model's reply, which can quote the user's screen."""
-    kinds: list[str] = []
-    current: BaseException | None = exc
-    while current is not None:
-        status = getattr(current, "status_code", getattr(current, "status", None))
-        kinds.append(type(current).__name__
-                     + (f" (status {status})" if isinstance(status, int) else ""))
-        current = current.__cause__
-    return " from ".join(kinds)
-
-
 def _untrusted(tool: str, args: dict[str, object], text: str) -> str:
     if not is_injection_defense_enabled():
         return text
@@ -159,7 +147,8 @@ class ScreenOperator:
             goal, utterance, mode, on_step,
             system_prompt=screen_system_prompt(mode, framed=is_injection_defense_enabled()))
         try:
-            summary = await self._work(run)
+            with private_call():  # its requests and replies hold what is on the screen
+                summary = await self._work(run)
         except _RunFailed as exc:
             return ScreenOutcome("failed", str(exc), run.steps)
         except asyncio.CancelledError:
@@ -207,7 +196,7 @@ class ScreenOperator:
             unusable = _is_unusable_output(exc)
             logger.warning("[screen] %s: model=%s mode=%s step=%d/%d error=%s",
                            "unusable reply" if unusable else "provider error",
-                           self._model, run.mode, run.steps, self._max_steps, _error_kinds(exc))
+                           self._model, run.mode, run.steps, self._max_steps, error_kinds(exc))
             if unusable:
                 raise _UnusableReply(UNREADABLE_REPLY) from exc
             raise _RunFailed(_PROVIDER_FAILED) from exc
