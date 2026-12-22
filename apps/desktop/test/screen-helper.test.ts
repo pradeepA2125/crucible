@@ -37,8 +37,8 @@ describe("screen helper client", () => {
     expect(channels[0]!.sent).toEqual(['{"type":"hello","ownPid":42}']);
     channels[0]!.line(ready);
     expect(requests(channels[0]!)).toEqual([{ app: "Calendar", type: "observe", id: "s1" }]);
-    channels[0]!.line({ type: "observation", id: "s1", window: { frame: { width: 1 } } });
-    await expect(answer).resolves.toEqual({ type: "observation", id: "s1", window: { frame: { width: 1 } } });
+    channels[0]!.line({ type: "observation", id: "s1", window: { frame: { width: 1 } }, groups: [{ id: "g1", parent: "e1" }] });
+    await expect(answer).resolves.toEqual({ type: "observation", id: "s1", window: { frame: { width: 1 } }, groups: [{ id: "g1", parent: "e1" }] });
     await helper.close();
   });
 

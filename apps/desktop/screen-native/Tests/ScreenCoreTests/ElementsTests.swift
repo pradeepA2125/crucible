@@ -4,7 +4,7 @@ import XCTest
 final class ElementsTests: XCTestCase {
     func testSecureFieldWithholdsValue() {
         let root = FakeElement(role: "AXWindow", children: [FakeElement(role: "AXTextField", subrole: "AXSecureTextField", value: "hunter2")])
-        let (records, _, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let records = serialize(root: root, maxElements: 400, maxDepth: 30).records
         XCTAssertEqual(records[1].secure, true)
         XCTAssertNil(records[1].value)
     }
@@ -13,14 +13,16 @@ final class ElementsTests: XCTestCase {
         let field = FakeElement(role: "AXTextField", subrole: "AXSecureTextField",
                                 children: [FakeElement(role: "AXStaticText", value: "hunter2")])
         let root = FakeElement(role: "AXWindow", children: [field, FakeElement(role: "AXButton", label: "OK")])
-        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let listing = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let (records, truncated) = (listing.records, listing.truncated)
         XCTAssertEqual(records.map(\.role), ["AXWindow", "AXTextField", "AXButton"])
         XCTAssertFalse(truncated)
     }
 
     func testTruncatesAtMaxElements() {
         let root = FakeElement(role: "AXWindow", children: (0..<1000).map { FakeElement(role: "AXStaticText", value: "row \($0)") })
-        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let listing = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let (records, truncated) = (listing.records, listing.truncated)
         XCTAssertEqual(records.count, 400)
         XCTAssertTrue(truncated)
         XCTAssertEqual(records[0].id, "e1")
@@ -28,7 +30,8 @@ final class ElementsTests: XCTestCase {
 
     func testDepthLimitTruncates() {
         let deep = FakeElement(role: "AXGroup", label: "a", children: [FakeElement(role: "AXGroup", label: "b", children: [FakeElement(role: "AXButton")])])
-        let (records, truncated, _) = serialize(root: deep, maxElements: 400, maxDepth: 1)
+        let listing = serialize(root: deep, maxElements: 400, maxDepth: 1)
+        let (records, truncated) = (listing.records, listing.truncated)
         XCTAssertEqual(records.count, 2)
         XCTAssertTrue(truncated)
     }
@@ -38,7 +41,8 @@ final class ElementsTests: XCTestCase {
             FakeElement(role: "AXGroup", label: "g", children: [FakeElement(role: "AXButton", label: "a")]),
             FakeElement(role: "AXButton", label: "b"),
         ])
-        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let listing = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let (records, truncated) = (listing.records, listing.truncated)
         XCTAssertEqual(records.map { $0.id }, ["e1", "e2", "e3", "e4"])
         XCTAssertEqual(records.map { $0.label }, [nil, "g", "a", "b"])
         XCTAssertFalse(truncated)
@@ -48,14 +52,14 @@ final class ElementsTests: XCTestCase {
     func testClipsLongValueAndLabelAndMarksIt() {
         let long = String(repeating: "x", count: 5000)
         let root = FakeElement(role: "AXStaticText", label: long, value: long)
-        let (records, _, _) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        let records = serialize(root: root, maxElements: 400, maxDepth: 30).records
         XCTAssertEqual(records[0].value?.count, defaultMaxTextLength)
         XCTAssertEqual(records[0].label?.count, defaultMaxTextLength)
         XCTAssertTrue(records[0].clipped)
     }
 
     func testShortTextIsNotClipped() {
-        let (records, _, _) = serialize(root: FakeElement(role: "AXStaticText", value: "hi"), maxElements: 400, maxDepth: 30)
+        let records = serialize(root: FakeElement(role: "AXStaticText", value: "hi"), maxElements: 400, maxDepth: 30).records
         XCTAssertEqual(records[0].value, "hi")
         XCTAssertFalse(records[0].clipped)
     }
@@ -63,7 +67,8 @@ final class ElementsTests: XCTestCase {
     func testStopsAndTruncatesWhenTimeBudgetRunsOut() {
         let root = FakeElement(role: "AXWindow", children: (0..<10).map { FakeElement(role: "AXButton", label: "b\($0)") })
         var calls = 0
-        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { calls += 1; return calls > 3 })
+        let listing = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { calls += 1; return calls > 3 })
+        let (records, truncated) = (listing.records, listing.truncated)
         XCTAssertLessThan(records.count, 11)
         XCTAssertGreaterThan(records.count, 0)
         XCTAssertTrue(truncated)
@@ -83,7 +88,8 @@ final class ElementsTests: XCTestCase {
         let root = FakeElement(role: "AXWindow", children: [
             FakeElement(role: "AXButton", label: "a"), HungElement(budget: budget), FakeElement(role: "AXButton", label: "b"),
         ])
-        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { budget.isSpent })
+        let listing = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { budget.isSpent })
+        let (records, truncated) = (listing.records, listing.truncated)
         // The half-read element is left out: what it did not say must not look like an answer.
         XCTAssertEqual(records.map(\.label), [nil, "a"])
         XCTAssertTrue(truncated)
@@ -110,7 +116,8 @@ final class ElementsTests: XCTestCase {
         let text = nested(25, FakeElement(role: "AXStaticText", value: "Hello from the page"))
         let page = nested(6, FakeElement(role: "AXWebArea", label: "Page", children: [text]))
         let window = FakeElement(role: "AXWindow", children: [toolbar, page])
-        let (records, truncated, hasWebContent) = serialize(root: window, maxElements: 400, maxDepth: 30)
+        let listing = serialize(root: window, maxElements: 400, maxDepth: 30)
+        let (records, truncated, hasWebContent) = (listing.records, listing.truncated, listing.hasWebContent)
         XCTAssertEqual(records.last?.value, "Hello from the page")
         XCTAssertEqual(records.count, 64) // window, toolbar and its 60, web area, text
         XCTAssertEqual(records.last?.id, "e64")
@@ -120,7 +127,8 @@ final class ElementsTests: XCTestCase {
 
     func testBareGroupsDoNotUseUpTheElementLimit() {
         let rows = (0..<300).map { nested(3, FakeElement(role: "AXStaticText", value: "row \($0)")) }
-        let (records, truncated, _) = serialize(root: FakeElement(role: "AXWindow", children: rows), maxElements: 400, maxDepth: 30)
+        let listing = serialize(root: FakeElement(role: "AXWindow", children: rows), maxElements: 400, maxDepth: 30)
+        let (records, truncated) = (listing.records, listing.truncated)
         XCTAssertEqual(records.count, 301)
         XCTAssertFalse(truncated)
     }
@@ -141,7 +149,8 @@ final class ElementsTests: XCTestCase {
     }
 
     func testEndlessBareGroupsEndTheWalk() {
-        let (records, truncated, _) = serialize(root: EndlessGroup(), maxElements: 400, maxDepth: 30)
+        let listing = serialize(root: EndlessGroup(), maxElements: 400, maxDepth: 30)
+        let (records, truncated) = (listing.records, listing.truncated)
         XCTAssertEqual(records.count, 1) // the root is always listed
         XCTAssertTrue(truncated)
     }
@@ -156,7 +165,8 @@ final class ElementsTests: XCTestCase {
             var children: [RawElement] { XCTFail("read children after the app stopped answering"); return [] }
         }
         let root = FakeElement(role: "AXWindow", children: [HungGroup(budget: budget)])
-        let (records, truncated, _) = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { budget.isSpent })
+        let listing = serialize(root: root, maxElements: 400, maxDepth: 30, shouldStop: { budget.isSpent })
+        let (records, truncated) = (listing.records, listing.truncated)
         XCTAssertEqual(records.count, 1)
         XCTAssertTrue(truncated)
     }
@@ -246,7 +256,7 @@ final class ElementsTests: XCTestCase {
             FakeElement(role: "AXButton", label: "c"),
         ])
         var listed: [String?] = []
-        let (records, _, _) = serialize(root: root, maxElements: 400, maxDepth: 30, onListed: { record, _ in listed.append(record.parent) })
+        let records = serialize(root: root, maxElements: 400, maxDepth: 30, onListed: { record, _ in listed.append(record.parent) }).records
         XCTAssertEqual(records.map(\.role), ["AXWindow", "AXRow", "AXCell", "AXStaticText", "AXButton", "AXButton"])
         // The bare groups around the cell aren't listed, so the row holds it.
         XCTAssertEqual(records.map(\.parent), [nil, "e1", "e2", "e3", "e2", "e1"])
@@ -262,5 +272,56 @@ final class ElementsTests: XCTestCase {
         XCTAssertFalse(whole.truncated)
         XCTAssertTrue(serialize(root: root, maxElements: 6, maxDepth: 30).truncated)
         XCTAssertTrue(serialize(root: root, maxElements: 400, maxDepth: 1).truncated)
+    }
+
+    private func group(_ children: RawElement..., frame: Rect = Rect(x: 0, y: 0, width: 10, height: 10)) -> RawElement {
+        FakeElement(role: "AXGroup", frame: frame, children: children)
+    }
+
+    func testTellsWhichGroupsItLeftOut() {
+        let entry = Rect(x: 1, y: 2, width: 30, height: 40)
+        let root = FakeElement(role: "AXWindow", children: [group(
+            FakeElement(role: "AXStaticText", value: "Members"),
+            group(FakeElement(role: "AXStaticText", value: "Anna"), FakeElement(role: "AXButton", label: "Remove"), frame: entry),
+            FakeElement(role: "AXList", children: [group(FakeElement(role: "AXStaticText", value: "a"), FakeElement(role: "AXStaticText", value: "b"))]))])
+        let listing = serialize(root: root, maxElements: 400, maxDepth: 30)
+        XCTAssertEqual(listing.records.map(\.id), ["e1", "e2", "e3", "e4", "e5", "e6", "e7"])
+        XCTAssertEqual(listing.records.map(\.parent), [nil, "e1", "e1", "e1", "e1", "e5", "e5"])
+        XCTAssertEqual(listing.records.map(\.group), [nil, "g1", "g2", "g2", "g1", "g3", "g3"])
+        XCTAssertEqual(listing.groups.map(\.id), ["g1", "g2", "g3"])
+        XCTAssertEqual(listing.groups.map(\.parent), ["e1", "g1", "e5"])
+        XCTAssertEqual(listing.groups[1].frame, entry)
+    }
+
+    func testAGroupAroundOneThingIsNotMentioned() {
+        let one = nested(3, FakeElement(role: "AXStaticText", value: "a"))
+        let listing = serialize(root: FakeElement(role: "AXWindow", children: [nested(4, group(one, group(), nested(2, group(one, one))))]),
+                                maxElements: 400, maxDepth: 30)
+        XCTAssertEqual(listing.groups.map(\.id), ["g1", "g2"])
+        XCTAssertEqual(listing.groups.map(\.parent), ["e1", "g1"])
+        XCTAssertEqual(listing.records.map(\.group), [nil, "g1", "g2", "g2"])
+    }
+
+    /// Each one divides what it holds, so there are fewer of them than elements, whatever the page does.
+    func testThereAreFewerGroupsThanElements() {
+        func halved(_ count: Int) -> RawElement {
+            count == 1 ? nested(5, FakeElement(role: "AXStaticText", value: "a")) : nested(5, group(halved(count / 2), halved(count - count / 2)))
+        }
+        let listing = serialize(root: FakeElement(role: "AXWindow", children: [halved(1000)]), maxElements: 400, maxDepth: 30)
+        XCTAssertEqual(listing.records.count, 400)
+        XCTAssertTrue(listing.truncated)
+        XCTAssertLessThan(listing.groups.count, 400)
+        let known = Set(listing.groups.map(\.id) + listing.records.map(\.id))
+        XCTAssertTrue(listing.groups.allSatisfy { known.contains($0.parent) })
+        XCTAssertTrue(listing.records.allSatisfy { $0.group.map(known.contains) ?? true })
+    }
+
+    func testMarksDialogs() {
+        let listed = records([
+            FakeElement(role: "AXSheet"), FakeElement(role: "AXGroup", subrole: "AXApplicationDialog"),
+            FakeElement(role: "AXWindow", subrole: "AXSystemDialog"), FakeElement(role: "AXGroup", label: "a"),
+        ])
+        XCTAssertEqual(listed.map(\.dialog), [nil, true, true, true, nil])
+        XCTAssertEqual(listed.map(\.role), ["AXWindow", "AXSheet", "AXGroup", "AXWindow", "AXGroup"])
     }
 }

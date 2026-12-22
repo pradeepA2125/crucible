@@ -15,7 +15,7 @@ Build: `bash build.sh <output-dir>` (or `npm run build:screen` in `apps/desktop`
 | `{"type":"hello","ownPid":123}` | `{"type":"ready","version":1}` |
 | `{"type":"permissions","id":"…"}` | `{"type":"permissions","id":"…","accessibility":true}` |
 | `{"type":"apps","id":"…"}` | `{"type":"apps","id":"…","apps":[{"name","bundleId","pid","frontmost","refused"}]}` (regular apps only) |
-| `{"type":"observe","id":"…","app":"Calendar","maxElements":400}` | `{"type":"observation","id":"…","app":{"name","bundleId","pid"},"window":{"title","frame"},"elements":[{"id","parent","role","label","value","enabled","frame","secure","clipped","selected"}],"truncated":false,"focused":"e3","observation":1}` |
+| `{"type":"observe","id":"…","app":"Calendar","maxElements":400}` | `{"type":"observation","id":"…","app":{"name","bundleId","pid"},"window":{"title","frame"},"elements":[{"id","parent","group","role","label","value","enabled","frame","secure","clipped","selected","dialog"}],"groups":[{"id","parent","frame"}],"truncated":false,"focused":"e3","observation":1}` |
 | `{"type":"point","id":"…","rect":{"x":0,"y":0,"w":120,"h":24},"note":"Here"}` | `{"type":"pointed","id":"…"}` |
 | `{"type":"clear","id":"…"}` | `{"type":"cleared","id":"…"}` |
 | `{"type":"drive","id":"…","state":"on"}` (or `resting`, `off`) | `{"type":"driving","id":"…"}` |
@@ -35,7 +35,14 @@ holding static text. A search field's `role` is `AXSearchField`. A value is cut 
 4,000 in a text field, text area, combo box or search field.
 Element ids are `e1`, `e2`, … in depth-first order. `parent` is the id of the nearest listed element
 that holds this one, left out for the first; everything a listed element holds follows it directly. An `AXGroup` without label, value or subrole is
-left out and counts for no cap (nesting has its own, 200). Caps: 400 elements, depth 30, and
+left out of `elements` and counts for no cap (nesting has its own, 200).
+`groups` tells which of these left-out groups hold two or more things, as `g1`, `g2`, … in reading
+order; one around a single thing says nothing and isn't mentioned. A group's `parent` is the group or
+listed element it is directly in, and an element's `group` is the nearest such group between it and
+its `parent`, left out when there is none. Each group divides what it holds, so there are always fewer
+groups than elements (at most 399) and the list needs no cut or mark of its own. `dialog` is true
+for a sheet (`AXSheet`) or a dialog (by subrole) and left out otherwise. All ids are good for that
+look only. Caps: 400 elements, depth 30, and
 5 seconds, with 1 second for a single read. A read the app doesn't answer in time ends the walk. A
 listing cut short by any of these says `truncated: true`; an app that doesn't even give its window
 is reported as "Calendar isn't responding."

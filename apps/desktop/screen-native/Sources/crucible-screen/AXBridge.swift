@@ -207,7 +207,7 @@ enum Observer {
         guard let root, let info else { return failure("\(target.name) has no open window.") }
         // Its own budget: an app slow to say what has the keyboard must not cost the listing.
         let keyboard = AXElement(element: application.element, budget: ReadBudget(seconds: observeBudgetSeconds))
-        func walk() -> (records: [ElementRecord], truncated: Bool, hasWebContent: Bool, focusedId: String?,
+        func walk() -> (listing: Listing, focusedId: String?,
                         focused: AXUIElement?, elements: [String: ListedElement]) {
             // Asked for on every walk: a web page's focused element appears with the rest of its tree.
             let focused = keyboard.focusedElement
@@ -219,25 +219,26 @@ enum Observer {
                 elements[record.id] = ListedElement(element: element, role: record.role, label: record.label)
                 if let focused, CFEqual(element, focused) { focusedId = record.id }
             })
-            return (listing.records, listing.truncated, listing.hasWebContent, focusedId, focused, elements)
+            return (listing, focusedId, focused, elements)
         }
         var seen = walk()
         if let family = family(target.pid) {
-            let isOn = isAlreadyOn(family, attribute: application.isSwitchOn(family), hasWebContent: seen.hasWebContent)
+            let isOn = isAlreadyOn(family, attribute: application.isSwitchOn(family), hasWebContent: seen.listing.hasWebContent)
             // An app that stopped answering didn't say whether it was on, so it is left alone.
             if !isOn && !budget.isSpent {
                 switched.turnOn(pid: target.pid, family: family)
             }
             let wait = ContentWait()
-            while let pause = wait.pause(hasWebContent: seen.hasWebContent, isListFull: seen.records.count >= maxElements, budget: budget) {
+            while let pause = wait.pause(hasWebContent: seen.listing.hasWebContent, isListFull: seen.listing.records.count >= maxElements, budget: budget) {
                 Thread.sleep(forTimeInterval: pause)
                 let next = walk()
                 // A walk the time limit cut short can hold less than the one before it.
-                if !budget.isSpent || next.records.count >= seen.records.count { seen = next }
+                if !budget.isSpent || next.listing.records.count >= seen.listing.records.count { seen = next }
             }
-            if !seen.hasWebContent { seen.truncated = true }
+            if !seen.listing.hasWebContent { seen.listing.truncated = true }
         }
-        let answer = Response.observation(id: id, app: target, window: info, elements: seen.records, truncated: seen.truncated,
+        let answer = Response.observation(id: id, app: target, window: info, elements: seen.listing.records,
+                                          groups: seen.listing.groups, truncated: seen.listing.truncated,
                                           focused: seen.focusedId, observation: observation)
         return (answer, Look(app: target, window: root.element, info: info, elements: seen.elements, focused: seen.focused))
     }

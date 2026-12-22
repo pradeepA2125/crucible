@@ -13,7 +13,9 @@ function harness(answer: Record<string, unknown> | Error = { type: "done" }) {
 
 describe("screen operations", () => {
   it("maps observe to the helper", async () => {
-    const result = { type: "observation", elements: [] };
+    // Passed on as it is, with the groups the helper left out of the elements.
+    const result = { type: "observation", elements: [{ id: "e2", parent: "e1", group: "g1", dialog: true }],
+      groups: [{ id: "g1", parent: "e1", frame: { x: 0, y: 0, width: 5, height: 6 } }] };
     const { handle, request } = harness(result);
     expect(await handle("screen.observe", { app: "Calendar" })).toEqual({ ok: true, result });
     expect(request).toHaveBeenCalledWith("observe", { app: "Calendar", maxElements: 400 });

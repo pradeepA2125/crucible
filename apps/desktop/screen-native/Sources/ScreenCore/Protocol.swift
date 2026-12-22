@@ -148,7 +148,8 @@ public enum Response: Encodable {
     case permissions(id: String, accessibility: Bool)
     case apps(id: String, apps: [AppInfo])
     /// `observation` rises with every look, so an action can say which look it was chosen from.
-    case observation(id: String, app: AppRef, window: WindowInfo, elements: [ElementRecord], truncated: Bool,
+    case observation(id: String, app: AppRef, window: WindowInfo, elements: [ElementRecord],
+                     groups: [GroupRecord], truncated: Bool,
                      focused: String?, observation: Int)
     case pointed(id: String)
     case cleared(id: String)
@@ -159,7 +160,7 @@ public enum Response: Encodable {
     case event(HelperEvent)
     case error(id: String?, error: String)
 
-    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, truncated, focused, observation, ok, reason, sentence, event, error }
+    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, groups, truncated, focused, observation, ok, reason, sentence, event, error }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
@@ -171,10 +172,10 @@ public enum Response: Encodable {
             try c.encode(accessibility, forKey: .accessibility)
         case let .apps(id, apps):
             try c.encode("apps", forKey: .type); try c.encode(id, forKey: .id); try c.encode(apps, forKey: .apps)
-        case let .observation(id, app, window, elements, truncated, focused, observation):
+        case let .observation(id, app, window, elements, groups, truncated, focused, observation):
             try c.encode("observation", forKey: .type); try c.encode(id, forKey: .id)
             try c.encode(app, forKey: .app); try c.encode(window, forKey: .window)
-            try c.encode(elements, forKey: .elements); try c.encode(truncated, forKey: .truncated)
+            try c.encode(elements, forKey: .elements); try c.encode(groups, forKey: .groups); try c.encode(truncated, forKey: .truncated)
             try c.encodeIfPresent(focused, forKey: .focused); try c.encode(observation, forKey: .observation)
         case let .pointed(id):
             try c.encode("pointed", forKey: .type); try c.encode(id, forKey: .id)
@@ -202,7 +203,7 @@ public enum Response: Encodable {
     private var id: String? {
         switch self {
         case .ready, .event: return nil
-        case let .permissions(id, _), let .apps(id, _), let .observation(id, _, _, _, _, _, _),
+        case let .permissions(id, _), let .apps(id, _), let .observation(id, _, _, _, _, _, _, _),
              let .pointed(id), let .cleared(id), let .acted(id, _), let .driving(id), let .resumed(id),
              let .halted(id): return id
         case let .error(id, _): return id

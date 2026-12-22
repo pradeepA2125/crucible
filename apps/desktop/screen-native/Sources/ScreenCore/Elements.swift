@@ -32,6 +32,8 @@ public struct ElementRecord: Codable, Equatable {
     public var id: String
     /// The id of the nearest listed element that holds this one; nil for the first.
     public var parent: String?
+    /// The nearest left-out group between it and its parent; nil when there is none.
+    public var group: String?
     public var role: String
     public var label: String?
     public var value: String?
@@ -41,11 +43,31 @@ public struct ElementRecord: Codable, Equatable {
     /// True when `label` or `value` was cut: at 1,500 characters, or 4,000 for the value of an editable field.
     public var clipped: Bool
     public var selected: Bool
+    /// True for a sheet or a dialog, else nil, so that it is only sent then.
+    public var dialog: Bool?
     public init(id: String, parent: String? = nil, role: String, label: String?, value: String?, enabled: Bool, frame: Rect, secure: Bool, clipped: Bool = false,
-                selected: Bool = false) {
+                selected: Bool = false, dialog: Bool? = nil) {
+        self.dialog = dialog
         self.id = id; self.parent = parent; self.role = role; self.label = label; self.value = value
         self.enabled = enabled; self.frame = frame; self.secure = secure; self.clipped = clipped; self.selected = selected
     }
+}
+
+/// A group that isn't listed because it says nothing itself, but that tells what belongs together.
+public struct GroupRecord: Codable, Equatable {
+    public var id: String
+    /// The group or listed element it is directly in.
+    public var parent: String
+    public var frame: Rect
+    public init(id: String, parent: String, frame: Rect) { self.id = id; self.parent = parent; self.frame = frame }
+}
+
+public struct Listing {
+    public var records: [ElementRecord] = []
+    /// In reading order. Always fewer than `records`: a group around a single thing is left out here too.
+    public var groups: [GroupRecord] = []
+    public var truncated = false
+    public var hasWebContent = false
 }
 
 public let secureSubrole = "AXSecureTextField"
@@ -59,6 +81,7 @@ public let defaultMaxEditableTextLength = 4000
 /// Lists, tables and outlines say on these which item is selected.
 private let selectableRoles: Set<String> = ["AXRow", "AXCell", "AXOutlineRow"]
 private let staticTextRole = "AXStaticText"
+private let dialogSubroles: Set<String> = ["AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXApplicationAlertDialog"]
 
 /// The role an element is listed with: a search field is one by its subrole.
 public func listedRole(role: String, subrole: String?) -> String {
@@ -88,11 +111,29 @@ public final class ReadBudget {
 /// How deep elements may be nested in all, bare groups included, so a tree that loops still ends.
 let maxNesting = 200
 
+/// A bare group met on the walk.
+private final class BareGroup {
+    let outer: BareGroup?
+    /// The listed element it is in.
+    let holder: String
+    /// How many of its children are listed or hold something listed.
+    var branches = 0
+    var frame: Rect?
+    var id: String?
+    init(outer: BareGroup?, holder: String) { self.outer = outer; self.holder = holder }
+
+    /// Whether it tells anything: one around a single thing doesn't.
+    var divides: Bool { branches > 1 }
+    /// Itself or the nearest one around it that tells something.
+    var nearestDividing: BareGroup? { divides ? self : outer?.nearestDividing }
+}
+
 /// Depth-first walk. A secure field is reported but its value and what is inside it are never read,
 /// so a password cannot reach the model whatever the caller does with the result.
 ///
 /// A group without name, value or subrole says nothing, and web pages nest dozens of them: it is
 /// left out and counts for neither limit, only for `maxNesting`. The root is always listed.
+/// The ones that hold two or more things are told in `groups`. The frame is read only for those.
 /// `hasWebContent` is true when a web area had something listed inside it. `onListed` is called for
 /// each element as it is listed, so the caller can find it again by its id. `selected` of an element
 /// holding static text isn't known yet then; the returned record has it.
@@ -100,16 +141,19 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
                       maxTextLength: Int = defaultMaxTextLength,
                       shouldStop: () -> Bool = { false },
                       onListed: (ElementRecord, RawElement) -> Void = { _, _ in })
-    -> (records: [ElementRecord], truncated: Bool, hasWebContent: Bool) {
+    -> Listing {
     var records: [ElementRecord] = []
     var truncated = false
     var hasWebContent = false
+    /// For each record the bare group it is directly in.
+    var bareGroups: [BareGroup?] = []
     /// Records whose selection the app was already asked for: each read is a call into the app.
     var askedSelection: Set<Int> = []
 
     /// `parent` is the listed element this one is directly inside, with its place in `records`;
     /// `holder` is the id of the nearest listed one, also through bare groups.
-    func visit(_ element: RawElement, depth: Int, nesting: Int, isInWebArea: Bool, parent: (RawElement, Int)?, holder: String?) {
+    func visit(_ element: RawElement, depth: Int, nesting: Int, isInWebArea: Bool, parent: (RawElement, Int)?, holder: String?,
+               bareGroup: BareGroup?) {
         if records.count >= maxElements || shouldStop() { truncated = true; return }
         let subrole = element.subrole
         let role = listedRole(role: element.role, subrole: subrole)
@@ -120,15 +164,28 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
         let isBareGroup = nesting > 0 && role == "AXGroup" && subrole == nil && label.text == nil && value.text == nil
         var listed: (RawElement, Int)?
         var childHolder = holder
+        let ownGroup = isBareGroup ? holder.map { BareGroup(outer: bareGroup, holder: $0) } : nil
+        defer {
+            if let ownGroup, ownGroup.branches > 0 {
+                bareGroup?.branches += 1
+                if ownGroup.divides {
+                    ownGroup.frame = element.frame
+                    if shouldStop() { truncated = true }
+                }
+            }
+        }
         if !isBareGroup {
             let record = ElementRecord(
                 id: "e\(records.count + 1)", parent: holder, role: role, label: label.text,
                 value: value.text, enabled: element.enabled,
                 frame: element.frame, secure: isSecure, clipped: label.clipped || value.clipped,
-                selected: selectableRoles.contains(role) && element.selected)
+                selected: selectableRoles.contains(role) && element.selected,
+                dialog: role == "AXSheet" || subrole.map(dialogSubroles.contains) == true ? true : nil)
             // Stopped part-way through this element: it may be half read, so leave it out.
             if shouldStop() { truncated = true; return }
             records.append(record)
+            bareGroups.append(bareGroup)
+            bareGroup?.branches += 1
             listed = (element, records.count - 1)
             childHolder = record.id
             if selectableRoles.contains(role) { askedSelection.insert(records.count - 1) }
@@ -152,9 +209,26 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
         for child in children {
             if records.count >= maxElements || shouldStop() { truncated = true; return }
             visit(child, depth: isBareGroup ? depth : depth + 1, nesting: nesting + 1,
-                  isInWebArea: isInWebArea || role == webAreaRole, parent: listed, holder: childHolder)
+                  isInWebArea: isInWebArea || role == webAreaRole, parent: listed, holder: childHolder,
+                  bareGroup: ownGroup)
         }
     }
-    visit(root, depth: 0, nesting: 0, isInWebArea: false, parent: nil, holder: nil)
-    return (records, truncated, hasWebContent)
+    visit(root, depth: 0, nesting: 0, isInWebArea: false, parent: nil, holder: nil, bareGroup: nil)
+    let groups = numberGroups(of: &records, in: bareGroups)
+    return Listing(records: records, groups: groups, truncated: truncated, hasWebContent: hasWebContent)
+}
+
+/// Gives the groups that tell something their ids, in reading order, and each record its group.
+private func numberGroups(of records: inout [ElementRecord], in bareGroups: [BareGroup?]) -> [GroupRecord] {
+    var groups: [GroupRecord] = []
+    func id(of group: BareGroup) -> String {
+        if let id = group.id { return id }
+        let parent = group.outer?.nearestDividing.map(id) ?? group.holder
+        let record = GroupRecord(id: "g\(groups.count + 1)", parent: parent, frame: group.frame ?? Rect(x: 0, y: 0, width: 0, height: 0))
+        groups.append(record)
+        group.id = record.id
+        return record.id
+    }
+    for index in records.indices { records[index].group = bareGroups[index]?.nearestDividing.map(id) }
+    return groups
 }

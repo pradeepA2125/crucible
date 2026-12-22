@@ -65,13 +65,14 @@ final class ProtocolTests: XCTestCase {
         let line = try object(.observation(
             id: "o1", app: AppRef(name: "Calendar", bundleId: "com.apple.iCal", pid: 7),
             window: WindowInfo(title: "December", frame: Rect(x: .nan, y: 1, width: 3, height: 4)),
-            elements: [record], truncated: true, focused: "e1", observation: 7))
+            elements: [record], groups: [GroupRecord(id: "g1", parent: "e1", frame: Rect(x: 1, y: .nan, width: 3, height: 4))], truncated: true, focused: "e1", observation: 7))
         XCTAssertEqual(line, [
             "type": "observation", "id": "o1", "truncated": true, "focused": "e1", "observation": 7,
             "app": ["name": "Calendar", "bundleId": "com.apple.iCal", "pid": 7] as NSDictionary,
             "window": ["title": "December", "frame": ["x": 0, "y": 1, "width": 3, "height": 4]] as NSDictionary,
             "elements": [["id": "e1", "role": "AXButton", "label": "OK", "enabled": true, "secure": false, "clipped": false, "selected": false,
                           "frame": ["x": 0, "y": 2, "width": 0, "height": 0]] as NSDictionary],
+            "groups": [["id": "g1", "parent": "e1", "frame": ["x": 1, "y": 0, "width": 3, "height": 4]] as NSDictionary],
         ])
     }
 
