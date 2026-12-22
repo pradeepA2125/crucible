@@ -24,6 +24,7 @@ MAX_CHANGE_CHARS = 2_000
 
 CARD_NOT_SHOWN = "I couldn't show you the approval card, so I stopped."
 NO_ANSWER = "You didn't answer, so I stopped. Nothing was sent."
+NO_ANSWER_THIS_TIME = "You didn't answer, so I stopped. Nothing more was sent."
 # Card titles that never quote the screen. The others can: a list row is named by its text.
 _FIXED_TITLES = frozenset({"send", "buy", "share"})
 _NEUTRAL_TITLE = "Go on with this step?"
@@ -107,6 +108,7 @@ class ScreenGate(ApprovalGate):
         self._step = ""
         self._open: _OpenCard | None = None
         self._is_closed = False
+        self._has_approved = False  # some step of this run
         self._is_paused = asyncio.Event()
         self._is_free = asyncio.Event()
         self._is_free.set()
@@ -122,6 +124,7 @@ class ScreenGate(ApprovalGate):
         if waiting is None or waiting.card.id != card_id or waiting.answer.done():
             raise UnknownCard(card_id)
         self._open = None
+        self._has_approved = self._has_approved or decision.kind == "approve"
         waiting.answer.set_result(decision)
 
     def pause(self, reason: PauseReason) -> None:
@@ -206,7 +209,7 @@ class ScreenGate(ApprovalGate):
         finally:
             self._open = None
         if decision is None:
-            raise RunStopped(NO_ANSWER)
+            raise RunStopped(NO_ANSWER_THIS_TIME if self._has_approved else NO_ANSWER)
         return decision
 
     async def _show(self, card: ApprovalCard) -> None:

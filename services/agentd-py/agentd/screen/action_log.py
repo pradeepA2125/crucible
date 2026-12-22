@@ -9,16 +9,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from agentd.runtime.artifacts import chat_turn_artifacts_root
+from agentd.screen.names import repeatable_name
+from agentd.screen.prompts import KEYS
 from agentd.screen.run import ActionRecord
 
 logger = logging.getLogger(__name__)
 
-# A longer name is a sentence: some apps name a list row by the message in it.
-_MAX_NAME_WORDS = 4
 
-
-def _short_name(target: str) -> str:
-    return target if len(target.split()) <= _MAX_NAME_WORDS else ""
+def _loggable_target(record: ActionRecord) -> str:
+    if record.action == "key":  # the model chose it, so it could be any text
+        return record.target if record.target in KEYS else ""
+    return repeatable_name(record.target, record.role) or ""
 
 
 class ActionLog:
@@ -29,7 +30,7 @@ class ActionLog:
 
     def append(self, thread_id: str, task_id: str, record: ActionRecord) -> None:
         line = {"at": datetime.now(UTC).isoformat(timespec="seconds"), **asdict(record),
-                "target": _short_name(record.target)}
+                "target": _loggable_target(record)}
         try:
             folder = chat_turn_artifacts_root(thread_id, "screen", self._workspace_path)
             folder.mkdir(parents=True, exist_ok=True)

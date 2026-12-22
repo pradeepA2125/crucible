@@ -20,6 +20,7 @@ from agentd.providers.plan_access import describe_access_stop, find_access_stop
 from agentd.providers.side_calls import record_usage
 from agentd.reasoning.react_common import accepts_kwarg
 from agentd.screen.driving import ApprovalGate, Driver
+from agentd.screen.names import name_or_kind
 from agentd.screen.prompts import (
     ACTING_STEPS,
     CLEARED,
@@ -285,7 +286,7 @@ class ScreenOperator:
                    if run.look is not None else None)
         if element is None:
             raise UnusableReply(UNKNOWN_ELEMENT, reply)
-        run.announce(f"Pointing at {element.label or element.role}")
+        run.announce(f"Pointing at {name_or_kind(element.label or '', element.role)}")
         await self._requests.call(
             "screen.point", {"rect": element.frame, "note": reply["note"]})
         return POINTED

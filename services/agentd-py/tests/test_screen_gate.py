@@ -54,6 +54,7 @@ class _App:
         self.draft = ""
         self.looks = 0
         self.handled: list[tuple[str, Args]] = []
+        self.unanswered: list[str] = []  # the lane up to a request that never gets its answer
 
     def of(self, op: str) -> list[Args]:
         return [args for name, args in self.handled if name == op]
@@ -65,6 +66,10 @@ class _App:
                 for op, args in self.handled if op != "screen.status"]
 
     @property
+    def ops_but_looks(self) -> list[str]:
+        return [op for op in self.ops if op != "observe"]
+
+    @property
     def strip(self) -> list[tuple[object, object]]:
         return [(args["state"], args["detail"]) for args in self.of("screen.status")]
 
@@ -72,6 +77,8 @@ class _App:
         while True:
             for request in await self.lane.take(1):
                 self.handled.append((request.op, request.args))
+                if self.unanswered and self.ops_but_looks == self.unanswered:
+                    continue  # `drive off` overtakes it, as in the app
                 answer = self.answers.get(request.op) or self._carry_out(request.op, request.args)
                 error = str(answer.get("error", ""))
                 self.lane.answer(request.id, ok=not error, result=answer, error=error)
@@ -306,22 +313,38 @@ async def test_a_pause_nobody_heard_of_does_not_hold_the_run_up() -> None:
 # ------------------------------------------------------------------ the action log
 
 
-def _record(target: str = "Send", action: str = "press") -> ActionRecord:
-    return ActionRecord(3, action, "outward", "Slack", target, "done")
+def _record(target: str = "Send", action: str = "press", role: str = "") -> ActionRecord:
+    return ActionRecord(3, action, "outward", "Slack", target, "done", role=role)
 
 
-def test_the_log_has_a_line_per_action_and_no_long_names(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("CRUCIBLE_ARTIFACTS_ROOT", raising=False)
-    log = ActionLog(tmp_path)
-    log.append("chat-1", "scr-1", _record())
-    log.append("chat-1", "scr-1", _record("Dana: I was fired this morning"))
-    path = tmp_path / ".crucible/state/artifacts/chat/chat-1/screen/scr-1.jsonl"
-    first, second = (json.loads(line) for line in path.read_text().splitlines())
+def _logged(folder: Path, *records: ActionRecord) -> list[Args]:
+    log = ActionLog(folder)
+    for record in records:
+        log.append("chat-1", "scr-1", record)
+    path = folder / ".crucible/state/artifacts/chat/chat-1/screen/scr-1.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_the_log_has_a_line_per_action(tmp_path: Path) -> None:
+    first, second = _logged(
+        tmp_path, _record(role="AXButton"), _record("cmd+shift+delete", action="key"))
     assert first.pop("at")
     assert first == {"step": 3, "action": "press", "effect": "outward", "app": "Slack",
-                     "target": "Send", "result": "done"}
-    assert second["target"] == ""
+                     "target": "Send", "role": "AXButton", "result": "done"}
+    assert second["target"] == "cmd+shift+delete"
+
+
+@pytest.mark.parametrize(("target", "action", "role", "logged"), [
+    ("Dana: I was fired this morning", "press", "AXRow", ""),
+    ("今日会社をクビになりました。誰にも言わないで", "press", "AXCell", ""),
+    ("Dana", "press", "AXRow", ""), ("Dana", "press", "", ""),
+    ("Dana: I was fired this morning", "press", "AXButton", ""),
+    ("Message", "type", "AXTextArea", "Message"),
+    ("I was fired this morning", "key", "", "")])
+def test_the_log_names_only_what_may_be_repeated(
+        tmp_path: Path, target: str, action: str, role: str, logged: str) -> None:
+    (line,) = _logged(tmp_path, _record(target, action, role))
+    assert line["target"] == logged
 
 
 def test_a_log_that_cannot_be_written_is_only_noted(
@@ -424,7 +447,7 @@ async def test_type_card_approve_sent(
             card = await session.open_card()
             assert card == {"id": card["id"], "kind": "send", "title": "Send this message?"}
             assert session.view["running"] is True
-            for private in (DRAFT, "Salary"):
+            for private in (DRAFT, "Salary", "Anna"):
                 assert private not in json.dumps(session.view)
             assert [act["action"] for act in app.of("screen.act")] == ["type"]
             assert await session.decide(card["id"]) == 200
@@ -433,16 +456,17 @@ async def test_type_card_approve_sent(
             await _until(lambda: app.strip[-1] == ("idle", ""))
     assert (view["state"], view["card"]) == ("done", None)
     assert view["summary"] == "With your approval I pressed “Send” in Slack. Anna knows."
-    acting = [op for op in app.ops if op != "observe"]
-    assert acting == ["drive on", "act", "drive resting", "card", "card_clear", "drive on",
-                      "act", "drive off"]
+    assert app.ops_but_looks == ["drive on", "act", "drive resting", "card", "card_clear",
+                                 "drive on", "act", "drive off"]
     # The strip goes last, so nothing of this run stays on the screen.
     assert app.handled[-1][0] == "screen.status"
     assert app.strip[0] == ("driving", "")
     log = (session.log_folder / f"{task_id}.jsonl").read_text()
     lines = [json.loads(line) for line in log.splitlines()]
-    assert [(line["action"], line["target"], line["result"]) for line in lines] == [
-        ("type", "Message", "done"), ("press", "Send", "done")]
+    assert [(line["action"], line["result"]) for line in lines] == [
+        ("type", "done"), ("press", "done")]
+    # Nothing that could be a message or a name stays on /live, also not the goal.
+    assert (view["step"], view["goal"]) == ("", None)
     for private in (DRAFT, "Salary"):
         assert private not in log + caplog.text + json.dumps(app.strip)
 
@@ -479,6 +503,71 @@ async def test_an_approval_that_arrives_while_stopping_is_refused(tmp_path: Path
             session.tasks.decide(str(card["id"]), APPROVE)
         assert await stopping
         assert len(session.app.of("screen.act")) == 1
+
+
+_TO_CARD = ["drive on", "act", "drive resting"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reached", [
+    _TO_CARD, [*_TO_CARD, "card", "card_clear"],
+    [*_TO_CARD, "card", "card_clear", "drive on"]])
+async def test_a_stop_around_the_card_never_sends(tmp_path: Path, reached: list[str]) -> None:
+    session = _Session(tmp_path)
+    app = session.app
+    app.unanswered = reached
+    async with _polling(app):
+        session.start()
+        if "card" in reached:
+            assert await session.decide((await session.open_card())["id"]) == 200
+        await _until(lambda: app.ops_but_looks == reached)
+        assert await session.post("stop", {}) == 200
+        assert app.ops_but_looks == [*reached, "drive off"]
+        assert (session.view["state"], session.view["summary"]) == ("stopped", "I stopped.")
+        for card in app.of("screen.card"):
+            assert isinstance(card["card"], dict)
+            assert await session.decide(card["card"]["id"]) == 404
+
+
+@pytest.mark.asyncio
+async def test_a_stop_right_after_an_approval_wins(tmp_path: Path) -> None:
+    session = _Session(tmp_path)
+    async with _polling(session.app):
+        session.start()
+        card = await session.open_card()
+        session.tasks.decide(str(card["id"]), APPROVE)
+        assert await session.tasks.stop("the app")  # before the run heard of the approval
+        assert session.view["state"] == "stopped"
+        assert len(session.app.of("screen.act")) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_answer_after_an_approved_step_does_not_deny_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _Session(tmp_path, *_STEPS[:3], *_STEPS[1:3])
+    async with _polling(session.app):
+        session.start()
+        assert await session.decide((await session.open_card())["id"]) == 200
+        monkeypatch.setattr("agentd.screen.gate.CARD_TIMEOUT_SEC", 0.02)
+        view = await session.ended()
+    assert view["state"] == "stopped"
+    assert str(view["summary"]).startswith(
+        "You didn't answer, so I stopped. Nothing more was sent. Before that, with your "
+        "approval I pressed “Send” in Slack")
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_card_is_not_an_approved_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = _App(HostRequests())
+    gate = ScreenGate(app.lane)
+    async with _polling(app):
+        asking = asyncio.create_task(gate.ask(_card()))
+        await _until(lambda: gate.state == "waiting")
+        gate.decide("c1", Decision("change", "Shorter"))
+        await asking
+        monkeypatch.setattr("agentd.screen.gate.CARD_TIMEOUT_SEC", 0.01)
+        with pytest.raises(RunStopped, match=f"^{NO_ANSWER}$"):
+            await gate.ask(_card("c2"))
 
 
 @pytest.mark.asyncio

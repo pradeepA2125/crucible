@@ -64,12 +64,14 @@ class _ScreenTask:
             self.gate.note_step(text)
 
     def view(self) -> dict[str, object]:
-        """`running` is true in every state in which the task has not ended."""
+        """For /live. `running` is true in every state in which the task has not ended. The goal
+        of a driving task can hold the message to write, so it is left out."""
         running, state, card = self.state == "running", str(self.state), None
         if running and self.gate is not None:
             state, card = self.gate.state, self.gate.card_view()
-        return {"id": self.id, "goal": self.goal, "mode": self.mode, "state": state,
-                "running": running, "step": self.step, "summary": self.summary, "card": card}
+        return {"id": self.id, "goal": self.goal if self.gate is None else None,
+                "mode": self.mode, "state": state, "running": running,
+                "step": self.step, "summary": self.summary, "card": card}
 
 
 def _usage_owner(thread_id: str) -> str:
@@ -201,6 +203,7 @@ class ScreenTasks:
         self._running = None
         if task.gate is not None:
             task.gate.end()
+            task.step = ""  # it says what was done in the user's apps
         task.state, task.summary = outcome.state, outcome.summary
         self._results[task.thread_id] = outcome.summary
         try:

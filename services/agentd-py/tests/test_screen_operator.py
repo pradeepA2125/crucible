@@ -376,8 +376,19 @@ async def test_point_sends_the_frame_unchanged() -> None:
     outcome = await _run(model, app, mode="guide", steps=steps)
     assert outcome.state == "done"
     assert app.calls[1] == ("screen.point", {"rect": FRAME, "note": "Click here"})
-    assert steps[1].startswith("Pointing at New yyy")
-    assert len(steps[1]) == 80 and "\n" not in steps[1]
+    assert steps[1] == "Pointing at a button"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("label", "role", "said"), [
+    ("New message", "AXButton", "New message"),
+    ("Dana: I was fired this morning", "AXRow", "a list item")])
+async def test_the_step_names_a_command_but_no_content(label: str, role: str, said: str) -> None:
+    steps: list[str] = []
+    element = {**_element("e1", label), "role": role}
+    await _run(_Model(_observe(), _point(), _done()), _App(observe=[_screen(element)]),
+               mode="guide", steps=steps)
+    assert steps[1] == f"Pointing at {said}"
 
 
 @pytest.mark.asyncio

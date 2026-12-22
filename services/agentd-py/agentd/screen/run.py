@@ -72,6 +72,7 @@ class ActionRecord:
     app: str
     target: str
     result: str
+    role: str = ""  # the control's; without it the name isn't repeated anywhere (names.py)
 
 
 @dataclass
