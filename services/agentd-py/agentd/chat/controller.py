@@ -550,6 +550,7 @@ class ChatController:
         vision_capable: bool = False,
         sandbox_runtime: SandboxRuntime | None = None,
         driver_requests: HostRequests | None = None,
+        screen_requests: HostRequests | None = None,
         voice_decide_rules: str = "",
     ) -> None:
         self._workspace_path = workspace_path
@@ -557,6 +558,8 @@ class ChatController:
         # Set only on the god mode driver backend: this controller's agent reads and
         # drives chats through the desktop app and has no other tool (see agentd/driver).
         self.driver_requests = driver_requests
+        # Driver mode only: a second lane to the app for screen operations.
+        self.screen_requests = screen_requests
         # Driver mode: what the user said most recently when that was an answer to a
         # clarify card, which is stored as a breadcrumb and not as a user message.
         self._driver_utterance: dict[str, str] = {}

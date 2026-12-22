@@ -196,6 +196,7 @@ def select_chat_handler(
                 MemoryConfig.from_env(os.environ), transport, model, workspace_path=None,
                 local_models=local_models),
             driver_requests=HostRequests(),
+            screen_requests=HostRequests(),
             voice_decide_rules=DRIVER_VOICE_RULES,
         )
     if is_controller_enabled():

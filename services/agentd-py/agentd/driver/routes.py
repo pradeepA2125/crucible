@@ -10,11 +10,10 @@ from agentd.driver.requests import AlreadyAnswered, HostRequests, UnknownRequest
 from agentd.driver.thread import driver_thread_id, reset_driver_thread
 
 
-def build_driver_router(requests: HostRequests, store: ChatThreadStore,
-                        workspace: str) -> APIRouter:
-    router = APIRouter(prefix="/v1/driver")
+def _add_request_routes(router: APIRouter, requests: HostRequests, base: str) -> None:
+    """One lane of requests to the app: take what is waiting, answer by id."""
 
-    @router.post("/requests/take")
+    @router.post(f"{base}/take")
     async def take_requests(
             request: Request, body: dict[str, object] | None = None) -> dict[str, object]:
         """Requests waiting for the app. `wait` (seconds) holds the call open until one
@@ -30,7 +29,7 @@ def build_driver_router(requests: HostRequests, store: ChatThreadStore,
             return {"requests": []}
         return {"requests": [{"id": r.id, "op": r.op, "args": r.args} for r in taken]}
 
-    @router.post("/requests/{request_id}/result")
+    @router.post(f"{base}/{{request_id}}/result")
     async def answer_request(request_id: str, body: dict[str, object]) -> dict[str, object]:
         ok, result, error = body.get("ok"), body.get("result"), body.get("error", "")
         if (not isinstance(ok, bool) or not isinstance(error, str)
@@ -46,6 +45,16 @@ def build_driver_router(requests: HostRequests, store: ChatThreadStore,
         except UnknownRequest as exc:
             raise HTTPException(status_code=404, detail="no such request") from exc
         return {}
+
+
+def build_driver_router(requests: HostRequests, store: ChatThreadStore,
+                        workspace: str, *,
+                        screen_requests: HostRequests | None = None) -> APIRouter:
+    router = APIRouter(prefix="/v1/driver")
+    _add_request_routes(router, requests, "/requests")
+    if screen_requests is not None:
+        # Its own lane: reading the screen is slow and must not hold up project requests.
+        _add_request_routes(router, screen_requests, "/screen/requests")
 
     @router.post("/thread")
     async def current_thread() -> dict[str, str]:

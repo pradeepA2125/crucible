@@ -227,6 +227,8 @@ def test_the_factory_builds_a_driver_that_writes_no_memories(
     handler = _handler(tmp_path)
     assert isinstance(handler, ChatController)
     assert isinstance(handler.driver_requests, HostRequests)
+    assert isinstance(handler.screen_requests, HostRequests)
+    assert handler.screen_requests is not handler.driver_requests
     tid = handler._store.create_thread(str(tmp_path), "God mode").thread_id
     assert sorted(d.name for d in handler._build_registry(thread_id=tid).definitions()) == (
         sorted(DRIVER_TOOLS))
@@ -249,6 +251,7 @@ def test_an_ordinary_backend_is_untouched(
     monkeypatch.setenv("CRUCIBLE_CHAT_CONTROLLER", "1")
     handler = _handler(tmp_path)
     assert handler.driver_requests is None
+    assert handler.screen_requests is None
     tid = handler._store.create_thread(str(tmp_path), "A").thread_id
     names = {d.name for d in handler._build_registry(thread_id=tid).definitions()}
     assert "read_file" in names

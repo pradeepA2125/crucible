@@ -100,10 +100,69 @@ async def test_thread_is_stable_until_reset_and_survives_a_restart(tmp_path: Pat
     assert store.get_thread(first["thread_id"]) is not None  # the old conversation is kept
 
 
+def _two_lane_app(tmp_path: Path) -> tuple[FastAPI, HostRequests, HostRequests]:
+    projects, screen = HostRequests(), HostRequests()
+    app = FastAPI()
+    app.include_router(build_driver_router(
+        projects, ChatThreadStore(tmp_path / "chat.sqlite3"), str(tmp_path),
+        screen_requests=screen))
+    return app, projects, screen
+
+
+@pytest.mark.asyncio
+async def test_screen_lane_take_and_answer(tmp_path: Path) -> None:
+    app, _, screen = _two_lane_app(tmp_path)
+    assert await _post(app, "/screen/requests/take", {}) == (200, {"requests": []})
+    call = asyncio.create_task(screen.call("screen.observe", {"app": "Finder"}))
+    status, body = await _post(app, "/screen/requests/take", {"wait": 1})
+    assert status == 200
+    (request,) = body["requests"]
+    assert (request["op"], request["args"]) == ("screen.observe", {"app": "Finder"})
+    answer = {"ok": True, "result": {"elements": []}}
+    path = f"/screen/requests/{request['id']}/result"
+    assert await _post(app, path, answer) == (200, {})
+    assert await call == {"elements": []}
+    assert (await _post(app, path, answer))[0] == 409
+    assert (await _post(app, "/screen/requests/nope/result", answer))[0] == 404
+
+
+@pytest.mark.asyncio
+async def test_screen_lane_is_separate(tmp_path: Path) -> None:
+    app, projects, screen = _two_lane_app(tmp_path)
+    await _post(app, "/requests/take", {})
+    assert not screen.host_attached()  # polling one lane does not connect the other
+    await _post(app, "/screen/requests/take", {})
+    observe = asyncio.create_task(screen.call("screen.observe", {}))
+    await asyncio.sleep(0.01)
+    assert await _post(app, "/requests/take", {}) == (200, {"requests": []})
+    listing = asyncio.create_task(projects.call("list_projects", {}))
+    await asyncio.sleep(0.01)
+    _, taken = await _post(app, "/screen/requests/take", {})
+    (screen_request,) = taken["requests"]
+    assert screen_request["op"] == "screen.observe"
+    _, taken = await _post(app, "/requests/take", {})
+    (project_request,) = taken["requests"]
+    assert project_request["op"] == "list_projects"
+    answer = {"ok": True, "result": {}}
+    # An id is only known to the lane that issued it.
+    wrong_lane = f"/requests/{screen_request['id']}/result"
+    assert (await _post(app, wrong_lane, answer))[0] == 404
+    await _post(app, f"/screen/requests/{screen_request['id']}/result", answer)
+    await _post(app, f"/requests/{project_request['id']}/result", answer)
+    assert await observe == {}
+    assert await listing == {}
+
+
+@pytest.mark.asyncio
+async def test_no_screen_routes_without_a_screen_lane(tmp_path: Path) -> None:
+    app, _, _ = _app(tmp_path)
+    assert (await _post(app, "/screen/requests/take", {}))[0] == 404
+
+
 def test_every_driver_route_is_a_post(tmp_path: Path) -> None:
     """A GET must never write (cross-site GETs carry no Origin). Taking requests and
     creating the thread both change state, so nothing here is a GET."""
-    app, _, _ = _app(tmp_path)
+    app, _, _ = _two_lane_app(tmp_path)
     methods = {method for route in app.routes for method in getattr(route, "methods", set())
                if getattr(route, "path", "").startswith("/v1/driver")}
     assert methods == {"POST"}
