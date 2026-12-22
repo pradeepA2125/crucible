@@ -48,4 +48,44 @@ final class ProtocolTests: XCTestCase {
             XCTAssertEqual(object, ["type": type, "id": "p1"])
         }
     }
+
+    private func object(_ response: Response) throws -> NSDictionary {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(response.line().utf8)) as? NSDictionary)
+    }
+
+    func testReadyAndErrorLines() throws {
+        XCTAssertEqual(try object(.ready), ["type": "ready", "version": 1])
+        XCTAssertEqual(try object(.error(id: "r1", error: "No.")), ["type": "error", "id": "r1", "error": "No."])
+        XCTAssertEqual(try object(.error(id: nil, error: "No.")), ["type": "error", "error": "No."])
+    }
+
+    func testObservationLineReplacesNonFiniteFrameValuesWithZero() throws {
+        let record = ElementRecord(id: "e1", role: "AXButton", label: "OK", value: nil, enabled: true,
+                                   frame: Rect(x: .infinity, y: 2, width: .nan, height: -.infinity), secure: false)
+        let line = try object(.observation(
+            id: "o1", app: AppRef(name: "Calendar", bundleId: "com.apple.iCal", pid: 7),
+            window: WindowInfo(title: "December", frame: Rect(x: .nan, y: 1, width: 3, height: 4)),
+            elements: [record], truncated: true))
+        XCTAssertEqual(line, [
+            "type": "observation", "id": "o1", "truncated": true,
+            "app": ["name": "Calendar", "bundleId": "com.apple.iCal", "pid": 7] as NSDictionary,
+            "window": ["title": "December", "frame": ["x": 0, "y": 1, "width": 3, "height": 4]] as NSDictionary,
+            "elements": [["id": "e1", "role": "AXButton", "label": "OK", "enabled": true, "secure": false, "clipped": false,
+                          "frame": ["x": 0, "y": 2, "width": 0, "height": 0]] as NSDictionary],
+        ])
+    }
+
+    func testAnAnswerThatCannotBeEncodedKeepsItsId() throws {
+        let line = encodedLine(["value": Double.nan], id: "o1")
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? NSDictionary,
+                       ["type": "error", "id": "o1", "error": "Could not encode the answer."])
+    }
+
+    func testHelloNeedsAUsablePid() {
+        // Nothing descends from these, so Crucible's own windows would not be recognised.
+        for pid in ["0", "1", "-5", "4294967296"] {
+            XCTAssertEqual(decodeRequest(#"{"type":"hello","ownPid":\#(pid)}"#),
+                           .invalid(id: nil, error: "The hello request has no usable ownPid."), pid)
+        }
+    }
 }

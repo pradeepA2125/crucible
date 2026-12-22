@@ -9,6 +9,15 @@ final class ElementsTests: XCTestCase {
         XCTAssertNil(records[1].value)
     }
 
+    func testDoesNotWalkIntoASecureField() {
+        let field = FakeElement(role: "AXTextField", subrole: "AXSecureTextField",
+                                children: [FakeElement(role: "AXStaticText", value: "hunter2")])
+        let root = FakeElement(role: "AXWindow", children: [field, FakeElement(role: "AXButton", label: "OK")])
+        let (records, truncated) = serialize(root: root, maxElements: 400, maxDepth: 30)
+        XCTAssertEqual(records.map(\.role), ["AXWindow", "AXTextField", "AXButton"])
+        XCTAssertFalse(truncated)
+    }
+
     func testTruncatesAtMaxElements() {
         let root = FakeElement(role: "AXWindow", children: (0..<1000).map { FakeElement(role: "AXStaticText", value: "row \($0)") })
         let (records, truncated) = serialize(root: root, maxElements: 400, maxDepth: 30)

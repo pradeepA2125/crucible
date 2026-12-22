@@ -5,6 +5,16 @@ public struct Rect: Codable, Equatable {
     public init(x: Double, y: Double, width: Double, height: Double) {
         self.x = x; self.y = y; self.width = width; self.height = height
     }
+
+    private enum CodingKeys: String, CodingKey { case x, y, width, height }
+
+    /// Some apps report infinite or NaN frames, which JSON can't carry; those values become 0.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        for (value, key) in [(x, CodingKeys.x), (y, .y), (width, .width), (height, .height)] {
+            try c.encode(value.isFinite ? value : 0, forKey: key)
+        }
+    }
 }
 
 public protocol RawElement {
@@ -44,7 +54,7 @@ public func clip(_ text: String?, maxLength: Int) -> (text: String?, clipped: Bo
     return (String(text.prefix(maxLength)), true)
 }
 
-/// Depth-first walk. A secure field is reported but its value is never read into a record,
+/// Depth-first walk. A secure field is reported but its value and what is inside it are never read,
 /// so a password cannot reach the model whatever the caller does with the result.
 public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
                       maxTextLength: Int = defaultMaxTextLength,
@@ -61,6 +71,7 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
             id: "e\(records.count + 1)", role: element.role, label: label.text,
             value: value.text, enabled: element.enabled,
             frame: element.frame, secure: isSecure, clipped: label.clipped || value.clipped))
+        if isSecure { return }
         let children = element.children
         if children.isEmpty { return }
         if depth >= maxDepth { truncated = true; return }

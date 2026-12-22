@@ -22,10 +22,12 @@ public func decodeRequest(_ line: String) -> Request {
     func requireId() -> String? { id }
     switch type {
     case "hello":
-        guard let pid = object["ownPid"] as? Int else {
-            return .invalid(id: id, error: "The hello request has no ownPid.")
+        // Nothing descends from pid 0 or 1 in the ancestry lookup, so refusing them keeps
+        // Crucible's own process tree recognisable.
+        guard let pid = (object["ownPid"] as? Int).flatMap(Int32.init(exactly:)), pid > 1 else {
+            return .invalid(id: id, error: "The hello request has no usable ownPid.")
         }
-        return .hello(ownPid: Int32(truncatingIfNeeded: pid))
+        return .hello(ownPid: pid)
     case "permissions", "apps", "observe", "point", "clear":
         guard let id = requireId() else {
             return .invalid(id: nil, error: "The \(type) request has no id.")
@@ -111,10 +113,25 @@ public enum Response: Encodable {
         }
     }
 
-    public func line() -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
-        let data = (try? encoder.encode(self)) ?? Data(#"{"type":"error","error":"Could not encode the answer."}"#.utf8)
-        return String(decoding: data, as: UTF8.self)
+    private var id: String? {
+        switch self {
+        case .ready: return nil
+        case let .permissions(id, _), let .apps(id, _), let .observation(id, _, _, _, _),
+             let .pointed(id), let .cleared(id): return id
+        case let .error(id, _): return id
+        }
     }
+
+    public func line() -> String { encodedLine(self, id: id) }
+}
+
+/// `value` as one JSON line. When it can't be encoded, an error that keeps the request's id:
+/// without the id the app could not match it and would wait for its time limit.
+func encodedLine(_ value: some Encodable, id: String?) -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+    if let data = try? encoder.encode(value) { return String(decoding: data, as: UTF8.self) }
+    let fallback = Response.error(id: id, error: "Could not encode the answer.")
+    guard let data = try? encoder.encode(fallback) else { return #"{"type":"error","error":"Could not encode the answer."}"# }
+    return String(decoding: data, as: UTF8.self)
 }
