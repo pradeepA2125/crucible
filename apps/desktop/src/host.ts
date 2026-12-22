@@ -34,7 +34,9 @@ import type { Payload } from "./contract.js";
 import type { VoiceThread } from "./voice/host.js";
 import type { ThemeSettings } from "../../vscode-extension/src/theme-settings.js";
 import type { Answer, BackendReply, DriverProject, ProjectFacts, RequestOptions } from "./driver/bridge.js";
-import { DriverPoller } from "./driver/poller.js";
+import { DriverPoller, SCREEN_PATHS, type PollerPorts } from "./driver/poller.js";
+import type { ScreenHelper } from "./screen/helper.js";
+import { screenOps } from "./screen/ops.js";
 import { driverHandlerFor } from "./driver/wiring.js";
 export interface HostPorts {
   draftPersistence(): boolean;
@@ -52,6 +54,8 @@ export interface HostPorts {
   /** Set only for god mode's own project: its backend is the driver, and this carries out
    *  the requests it hands to the app. */
   driver?: { handle(op: string, args: Record<string, unknown>): Promise<Answer> };
+  /** Asked for on the driver's first screen operation; null when this build has no helper. */
+  screenHelper?(): ScreenHelper | null;
 }
 /** `fields` are the provider's own settings beyond the key (OpenAI-compatible's Base URL,
  *  watsonx's Space ID and URL): without them its backend cannot start. */
@@ -123,16 +127,23 @@ export function createProjectHost(ports: HostPorts) {
   // God mode's own project is recognised by its folder, so it is opened by the same code
   // as every other project.
   const driver = ports.driver ?? driverHandlerFor(root);
-  const poller = driver ? new DriverPoller({
+  const pollerPorts = (handle: PollerPorts["handle"]): PollerPorts => ({
     request: async (_method, path, body, signal) => {
       const base=backendURL; if(!base)throw new Error("The driver backend is not running.");
       const response=await gate.authedFetchFor(base)(`${base}${path}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.any([signal,AbortSignal.timeout(40000)])});
       return {status:response.status,body:await response.json().catch(()=>null)};
     },
-    handle: driver.handle, log: ports.log,
+    handle, log: ports.log,
     delay: (ms, signal) => new Promise<void>((resolve, reject) => {
       const timer=setTimeout(resolve,ms); signal.addEventListener("abort",()=>{clearTimeout(timer);reject(new Error("stopped"));},{once:true}); }),
-  }) : undefined;
+  });
+  const poller = driver ? new DriverPoller(pollerPorts(driver.handle)) : undefined;
+  // Screen operations have their own lane, so a slow one never holds up the driver's requests.
+  let screenHelper: ScreenHelper | null = null;
+  const screenPoller = driver ? new DriverPoller(
+    pollerPorts(screenOps(() => screenHelper ??= ports.screenHelper?.() ?? null)), undefined, SCREEN_PATHS) : undefined;
+  const startPolling = () => { poller?.start(); screenPoller?.start(); };
+  const stopPolling = async () => { await Promise.all([poller?.stop(), screenPoller?.stop()]); };
   const driverPort = (): Omit<DriverProject,"id"|"name"|"open"> => ({
     root, running: () => !!backendURL, refreshed: () => { void listPoller?.refresh(true); },
     facts: async () => {
@@ -231,7 +242,7 @@ export function createProjectHost(ports: HostPorts) {
   });
   controller.onBackendReachable(() => { void controller.pushPreferences({ autoAccept: !runtime.getStepReview(), planMode: runtime.getPlanMode() }); });
   controller.onAttention(thread => ports.log(`[attention] Thread ${thread} needs a decision.\n`));
-  runtime.onBackendReady(() => { ++backendGeneration; backendURL = runtime.backendUrl(root) ?? ""; ports.backendReady(backendURL); void readAccess(); if(backendURL)poller?.start(); });
+  runtime.onBackendReady(() => { ++backendGeneration; backendURL = runtime.backendUrl(root) ?? ""; ports.backendReady(backendURL); void readAccess(); if(backendURL)startPolling(); });
   const settingsDeps = createHostSettingsDeps({ runtimeManager: runtime, workspacePath: root, clientFactory,
     resolveBackendUrl: () => backendURL, setSandboxEnabled: enabled => controller.setSandboxEnabled(enabled),
     openExternal: ports.openExternal, native: {
@@ -499,10 +510,10 @@ export function createProjectHost(ports: HostPorts) {
     pause: async () => {
       if (!canDetach() || (await activity()).state!=="idle" || !ownerFor(backendURL)) return false;
       // The driver's requests stop with its backend; a pause that does not happen resumes them.
-      await poller?.stop();
+      await stopPolling();
       // Whatever the pause does, a backend that is still running keeps being polled.
       try { const paused=await runtime.pause(root); if(paused){backendURL="";projectTrusted=false;} return paused; }
-      finally { if(backendURL)poller?.start(); }
+      finally { if(backendURL)startPolling(); }
     }, inspectorSource: () => ({ client: controller.configClient(), threadId: controller.memoryThreadId(), root,
       buildIndex: () => controller.buildDependencyIndex(() => requestProjectIndex(gate, backendURL, root)) }), baselineBackend: currentBaselineBackend(() => controller.configClient()), rejectDraft, hasDraftSubmission: () => drafts.hasSubmission,
     rejectBoundaryDraft: (id: string) => drafts.rejectPrepared(id),
@@ -561,7 +572,9 @@ export function createProjectHost(ports: HostPorts) {
       if(discardDrafts)vault.discardPending();
       else {try{vault.dispose();}catch(error){throw new AggregateError([error],"Project draft cleanup failed. Drafts and work remain available; retry saving or explicitly discard unsaved edits.");}}
       disposed = true; const errors: unknown[] = [];
-      try { await poller?.stop(); } catch (error) { errors.push(error); }
+      try { await stopPolling(); } catch (error) { errors.push(error); }
+      // After the polls: a request made on a closed helper would start a new process.
+      try { await screenHelper?.close(); } catch (error) { errors.push(error); }
       for (const clean of [() => listPoller?.dispose(), () => controller.dispose(),
         () => view.disposeViewState(), () => files.dispose(), () => drafts.dispose()]) {
         try { clean(); } catch (error) { errors.push(error); }

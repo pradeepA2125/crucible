@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Answer, BackendReply } from "../src/driver/bridge.js";
-import { DriverPoller, RETRY_DELAYS_MS, TAKE_WAIT_SEC } from "../src/driver/poller.js";
+import { DriverPoller, RETRY_DELAYS_MS, SCREEN_PATHS, TAKE_WAIT_SEC, type PollerPaths } from "../src/driver/poller.js";
 
 type Take = BackendReply | Error | "hang";
 function harness(takes: Take[], handle = vi.fn(async (): Promise<Answer> => ({ ok: true, result: {} })),
-  options: { handleTimeoutMs?: number; resultStatus?: number; logThrows?: boolean } = {}) {
+  options: { handleTimeoutMs?: number; resultStatus?: number; logThrows?: boolean; paths?: PollerPaths } = {}) {
   const calls: Array<{ path: string; body: unknown }> = [], delays: number[] = [];
   const log = vi.fn((_text: string) => { if (options.logThrows) throw new Error("disk full"); });
   let n = 0;
@@ -21,7 +21,7 @@ function harness(takes: Take[], handle = vi.fn(async (): Promise<Answer> => ({ o
     },
     handle, log,
     delay: async ms => { delays.push(ms); },
-  }, options.handleTimeoutMs);
+  }, options.handleTimeoutMs, options.paths);
   return { poller, calls, delays, log, handle, idle };
 }
 const take = (...requests: Array<{ id: string; op: string; args?: object }>): BackendReply =>
@@ -41,6 +41,13 @@ describe("god mode poller", () => {
     expect(calls.slice(1, 3)).toEqual([
       { path: "/v1/driver/requests/a1/result", body: { ok: true, result: { op: "list_chats" } } },
       { path: "/v1/driver/requests/a2/result", body: { ok: false, error: "That chat no longer exists." } }]);
+  });
+
+  it("takes and answers on the paths it was given", async () => {
+    const { poller, calls } = harness([take({ id: "a1", op: "screen.apps" })], undefined, { paths: SCREEN_PATHS });
+    poller.start(); await settle(); await poller.stop();
+    expect(calls.slice(0, 2).map(c => c.path)).toEqual([
+      "/v1/driver/screen/requests/take", "/v1/driver/screen/requests/a1/result"]);
   });
 
   it("backs off on failures, logs once per run of failures, and recovers", async () => {

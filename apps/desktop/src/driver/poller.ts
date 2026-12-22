@@ -19,6 +19,12 @@ export const RETRY_DELAYS_MS = [1000, 2000, 5000];
  * driver hears from the app first; a wake or a project switch that hangs must not block
  * every later request, or keep the app from pausing or quitting. */
 export const HANDLE_TIMEOUT_MS = 80_000;
+/** The driver backend's two lanes: each is taken and answered on its own routes. */
+export interface PollerPaths { take: string; result(id: string): string }
+export const DRIVER_PATHS: PollerPaths = {
+  take: "/v1/driver/requests/take", result: id => `/v1/driver/requests/${id}/result` };
+export const SCREEN_PATHS: PollerPaths = {
+  take: "/v1/driver/screen/requests/take", result: id => `/v1/driver/screen/requests/${id}/result` };
 const FAILED: Answer = { ok: false, error: "Something went wrong in the app while doing that." };
 const TOO_LONG: Answer = { ok: false, error: "That took too long in the app. It may still have been done: check before trying again." };
 /** Request ids are the backend's own uuid hex; nothing else is put into a URL. */
@@ -37,7 +43,8 @@ export class DriverPoller {
   private abort: AbortController | undefined;
   private loop: Promise<void> | undefined;
 
-  constructor(private readonly ports: PollerPorts, private readonly handleTimeoutMs = HANDLE_TIMEOUT_MS) {}
+  constructor(private readonly ports: PollerPorts, private readonly handleTimeoutMs = HANDLE_TIMEOUT_MS,
+    private readonly paths: PollerPaths = DRIVER_PATHS) {}
 
   /** Logging must never end the loop: the log is a file and can fail. */
   private note(text: string): void {
@@ -83,7 +90,7 @@ export class DriverPoller {
     while (!signal.aborted) {
       let taken: Taken[];
       try {
-        const reply = await this.ports.request("POST", "/v1/driver/requests/take", { wait: TAKE_WAIT_SEC }, signal);
+        const reply = await this.ports.request("POST", this.paths.take, { wait: TAKE_WAIT_SEC }, signal);
         if (reply.status !== 200) throw new Error(`status ${reply.status}`);
         const body = reply.body as { requests?: unknown } | null;
         taken = Array.isArray(body?.requests) ? body.requests.filter(wellFormed) : [];
@@ -102,7 +109,7 @@ export class DriverPoller {
         if (signal.aborted) return;
         // Not retried: the driver times the request out and tells the user so.
         try {
-          const posted = await this.ports.request("POST", `/v1/driver/requests/${request.id}/result`, answer, signal);
+          const posted = await this.ports.request("POST", this.paths.result(request.id), answer, signal);
           if (posted.status !== 200) this.note(`the driver backend refused the answer to request ${request.id} (${posted.status})`);
         } catch (error) { if (!signal.aborted) this.note(`could not answer request ${request.id}: ${String(error)}`); }
       }

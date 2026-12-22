@@ -126,6 +126,45 @@ it("only god mode's own project polls for the driver's requests, from backend re
  expect(driver.godModePolling()).toBe(false);
 });
 
+it("god mode's screen requests are polled beside the driver's, and both stop before the helper closes",async()=>{
+ const dir=mkdtempSync(join(tmpdir(),"gm-screen-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
+ const port=55703,base=`http://127.0.0.1:${port}`;const owner=newOwner("first",root);owner.pid=63;registerOwner(port,owner);
+ const events:string[]=[],results:unknown[]=[];let screenTakes=0;
+ vi.stubGlobal("fetch",vi.fn(async(url:string,init?:RequestInit)=>{
+  if(url.includes("/health?")){const nonce=new URL(url).searchParams.get("nonce")!;return new Response(JSON.stringify({pid:owner.pid,proof:healthProof("token",nonce),bound:healthBound("token",nonce,owner.pid,root)}));}
+  const path=new URL(url).pathname;
+  if(path.endsWith("/requests/take")){
+   const lane=path.includes("/screen/")?"screen":"driver";events.push(`${lane} take`);
+   if(lane==="screen"&&++screenTakes===1)return new Response(JSON.stringify({requests:[{id:"a1",op:"screen.apps",args:{}}]}));
+   // The driver's poll stays open too: neither lane waits for the other.
+   return new Promise<Response>((_resolve,reject)=>init!.signal!.addEventListener("abort",()=>{events.push(`${lane} stopped`);reject(new DOMException("aborted","AbortError"));},{once:true}));}
+  if(path==="/v1/project/session")return new Response(JSON.stringify({protocol:1,workspace:root,process_id:"p",pid:owner.pid,client_id:owner.clientId,client_name:owner.name,role:"owner",trusted:true}));
+  if(path==="/v1/chat/lifecycle")return new Response(JSON.stringify({version:1,supported:true,request_id:new URL(url).searchParams.get("request_id"),requested_workspace:root,workspace_path:root,process_id:"p",threads:[]}));
+  if(path==="/v1/driver/screen/requests/a1/result"){results.push(JSON.parse(String(init?.body)));return new Response("{}");}
+  return new Response("{}",{status:503});}));
+ const helper={request:vi.fn(async()=>({type:"apps",apps:[]})),close:vi.fn(async()=>{events.push("helper closed");})};
+ const screenHelper=vi.fn(()=>helper);
+ const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenHelper});
+ vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);
+ const count=(event:string)=>events.filter(e=>e===event).length;
+ try{
+  expect(screenHelper).not.toHaveBeenCalled();
+  (h.runtime as any).readyListeners[0](root);
+  await vi.waitFor(()=>expect(results).toEqual([{ok:true,result:{type:"apps",apps:[]}}]));
+  await vi.waitFor(()=>expect(count("screen take")).toBe(2));
+  expect(count("driver take")).toBe(1);
+  // A pause stops both polls, and one that does not happen resumes both.
+  const pause=vi.spyOn(h.runtime,"pause").mockImplementation(async()=>{events.push("pausing");return false;});
+  expect(await h.pause()).toBe(false);
+  expect(events.indexOf("driver stopped")).toBeLessThan(events.indexOf("pausing"));
+  expect(events.indexOf("screen stopped")).toBeLessThan(events.indexOf("pausing"));
+  expect(pause).toHaveBeenCalledOnce();
+  await vi.waitFor(()=>{expect(count("driver take")).toBe(2);expect(count("screen take")).toBe(3);});
+ }finally{await h.dispose();forgetOwner(port,owner);}
+ expect(count("screen stopped")).toBe(2);expect(count("driver stopped")).toBe(2);
+ expect(events.at(-1)).toBe("helper closed");expect(screenHelper).toHaveBeenCalledOnce();
+});
+
 it("trust the user gave in this app run is applied again to a restarted backend, and only then",async()=>{
  const dir=mkdtempSync(join(tmpdir(),"cp-retrust-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
  const port=55687,base=`http://127.0.0.1:${port}`;let owner=newOwner("first",root);owner.pid=50;registerOwner(port,owner);
