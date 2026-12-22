@@ -7,6 +7,7 @@ import { createHash, createPublicKey } from "node:crypto";
 import { sealCommunityApp } from "./adhoc-sign.mjs";
 import { bundleLinks, fileManifest, makeOwnerWritable, packageArguments, validateReleaseManifest } from "./package-utils.mjs";
 import { missingReleaseVoice, thirdPartyNotices, voiceLicenses, voicePayload } from "./voice-payload.mjs";
+import { missingReleaseScreen, screenPayload } from "./screen-payload.mjs";
 import { nodePtyPayload } from "./node-pty-payload.mjs";
 import { existsSync } from "node:fs";
 const exec=promisify(execFile),root=import.meta.dirname,opts=packageArguments(process.argv.slice(2));
@@ -26,11 +27,16 @@ const manifest=opts.manifest?validateReleaseManifest(JSON.parse(await readFile(o
 if(!manifest&&!opts.preview)throw new Error("Candidate packaging requires --manifest. Use --preview only for an explicitly non-release local build.");
 await fileManifest(dist); // source symlinks or unexpected specials cannot leak into a package
 const voiceRoot=join(dist,"voice-native");
-const voiceHelper=async name=>lstat(join(voiceRoot,name)).then(stat=>stat.isFile(),error=>{if(error.code==="ENOENT")return false;throw error;});
+const isFile=async path=>lstat(path).then(stat=>stat.isFile(),error=>{if(error.code==="ENOENT")return false;throw error;});
+const voiceHelper=async name=>isFile(join(voiceRoot,name));
 // A release candidate must carry voice; a local preview may leave it out.
 const presentVoice=new Set();for(const name of missingReleaseVoice(platform,()=>false))if(await voiceHelper(name))presentVoice.add(name);
 const missingVoice=missingReleaseVoice(platform,name=>presentVoice.has(name));
 if(!opts.preview&&missingVoice.length)throw new Error(`An Apple Silicon release must include local voice; missing ${missingVoice.join(", ")}. Run npm run -w @crucible/desktop build:voice and bash apps/desktop/voice-native/build-pocket.sh apps/desktop/dist/voice-native first.`);
+// The same for the screen helper, on every Mac. Seal time signs it with the app's other binaries.
+const screenFiles=[];for(const path of screenPayload(platform))if(await isFile(join(dist,path)))screenFiles.push(path);
+const missingScreen=missingReleaseScreen(platform,path=>screenFiles.includes(path));
+if(!opts.preview&&missingScreen.length)throw new Error(`A macOS release must include the screen helper; missing ${missingScreen.join(", ")}. Run npm run -w @crucible/desktop build:screen first.`);
 const voiceBundled=platform==="darwin-arm64" && await voiceHelper("crucible-whisper") &&
  (await voiceHelper("crucible-tts") || await voiceHelper("crucible-pocket-tts"));
 // Windows and Linux: voice ships when build-portable.mjs produced the whisper helper.
@@ -59,6 +65,7 @@ try{
   await writeFile(join(target,"voice-native/THIRD_PARTY_NOTICES"),thirdPartyNotices(pocketPack.attribution));
   for(const file of voiceLicenses(platform))await cp(join(root,"voice-native/licenses",file),join(target,"voice-native",file));
  }
+ for(const path of screenFiles){await mkdir(dirname(join(target,path)),{recursive:true});await cp(join(dist,path),join(target,path));}
  const ptyTarget=join(target,"node_modules/node-pty");await mkdir(ptyTarget,{recursive:true});for(const f of ["lib","package.json","LICENSE",pty.native])await cp(join(ptyRoot,f),join(ptyTarget,f),{recursive:true});
  if(pty.helper)await chmod(join(ptyTarget,pty.helper),0o755);
  if(opts["update-key"]){const keyText=await readFile(resolve(opts["update-key"]),"utf8");if(!keyText.includes("BEGIN PUBLIC KEY")||keyText.includes("PRIVATE KEY"))throw new Error("Provide only the public update verification key.");const key=createPublicKey(keyText);if(key.asymmetricKeyType!=="ed25519")throw new Error("Update verification requires an Ed25519 public key.");await writeFile(join(target,"resources/desktop-update-key.pem"),key.export({type:"spki",format:"pem"}));}

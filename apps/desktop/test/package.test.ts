@@ -31,3 +31,30 @@ it("copied voice files are made owner-writable for codesign, keeping their other
     expect(statSync(join(p, "Resources.bundle")).mode & 0o777).toBe(0o755);
   } finally { rmSync(p, { recursive: true, force: true }); }
 });
+
+// @ts-expect-error -- plain ESM module shared with package.mjs
+import { missingReleaseScreen, screenPayload } from "../screen-payload.mjs";
+it("a Mac package carries the screen helper and a Mac release cannot be made without it", () => {
+  for (const platform of ["darwin-arm64", "darwin-x64"]) {
+    expect(screenPayload(platform)).toEqual(["screen-native/crucible-screen"]);
+    expect(missingReleaseScreen(platform, () => false)).toEqual(["screen-native/crucible-screen"]);
+    expect(missingReleaseScreen(platform, () => true)).toEqual([]);
+  }
+});
+it("Windows and Linux packages have no screen helper and need none", () => {
+  for (const platform of ["win32-x64", "linux-x64"]) {
+    expect(screenPayload(platform)).toEqual([]);
+    expect(missingReleaseScreen(platform, () => false)).toEqual([]);
+  }
+});
+it("the helper is packaged where the app looks for it", async () => {
+  const { screenHelperPath } = await import("../src/screen/helper.js");
+  // main.cjs resolves it beside itself, in dist/.
+  expect(screenHelperPath("dist")).toBe(join("dist", ...String(screenPayload("darwin-arm64")[0]).split("/")));
+});
+it("the release workflow builds the screen helper before it packages", () => {
+  const workflow = readFileSync(join(import.meta.dirname, "../../../.github/workflows/desktop-package.yml"), "utf8");
+  const build = workflow.indexOf("npm run -w @crucible/desktop build:screen");
+  expect(build).toBeGreaterThan(-1);
+  expect(build).toBeLessThan(workflow.indexOf("npm run -w @crucible/desktop package --"));
+});

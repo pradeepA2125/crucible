@@ -37,6 +37,8 @@ jobs:
       # an Apple Silicon candidate without all three helpers.
       - run: npm run -w @crucible/desktop build:voice
       - run: bash apps/desktop/voice-native/build-pocket.sh apps/desktop/dist/voice-native
+      # Reads the screen for god mode. Release packaging refuses a macOS candidate without it.
+      - run: npm run -w @crucible/desktop build:screen
       - run: npm run typecheck
       - run: npm run -w @crucible/desktop test
       - run: node --test scripts/release/desktop-release.test.mjs scripts/release/desktop-gates.test.mjs
