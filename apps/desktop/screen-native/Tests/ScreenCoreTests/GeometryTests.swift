@@ -16,13 +16,13 @@ final class GeometryTests: XCTestCase {
 
     func testFrontAppWindowHidesTheOnesBehindIt() {
         let windows = [window(1, full), window(2, full)]
-        XCTAssertEqual(windowOwners(atCentreOf: target, frontToBack: windows, excluding: 99), [1])
+        XCTAssertEqual(windowsShown(atCentreOf: target, frontToBack: windows, excluding: 99).map(\.pid), [1])
     }
 
     func testReadsPastSystemOverlaysToTheAppWindow() {
         // The Dock keeps a transparent full-screen window above every app.
         let windows = [window(5, full, layer: 20), window(2, full), window(3, full)]
-        XCTAssertEqual(windowOwners(atCentreOf: target, frontToBack: windows, excluding: 99), [5, 2])
+        XCTAssertEqual(windowsShown(atCentreOf: target, frontToBack: windows, excluding: 99).map(\.pid), [5, 2])
     }
 
     func testIgnoresOwnInvisibleAndElsewhereWindows() {
@@ -32,12 +32,12 @@ final class GeometryTests: XCTestCase {
             window(6, Rect(x: 500, y: 500, width: 100, height: 100)),
             window(2, full),
         ]
-        XCTAssertEqual(windowOwners(atCentreOf: target, frontToBack: windows, excluding: 99), [2])
+        XCTAssertEqual(windowsShown(atCentreOf: target, frontToBack: windows, excluding: 99).map(\.pid), [2])
     }
 
     func testUsesTheCentreOfTheRect() {
         // Overlaps the rect's corner but not its centre.
         let windows = [window(1, Rect(x: 0, y: 0, width: 110, height: 105))]
-        XCTAssertEqual(windowOwners(atCentreOf: target, frontToBack: windows, excluding: 99), [])
+        XCTAssertEqual(windowsShown(atCentreOf: target, frontToBack: windows, excluding: 99).map(\.pid), [])
     }
 }

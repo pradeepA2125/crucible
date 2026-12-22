@@ -1,28 +1,35 @@
 import AppKit
 import ScreenCore
 
-/// What is on screen, for deciding whether a spot may be pointed at.
+/// What is on screen, front to back.
 enum WindowList {
-    static func onScreen() -> [ScreenWindow] {
-        let options: CGWindowListOption = [.optionOnScreenOnly]
-        let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as NSArray? as? [[String: Any]] ?? []
-        return list.compactMap { info in
-            guard let pid = info[kCGWindowOwnerPID as String] as? Int,
+    static let unavailable = "Crucible couldn't check what is on screen."
+
+    /// Nil when the list, or an entry in it, can't be read: whoever asks must then refuse, since
+    /// a window missing from the list could be one Crucible must stay away from.
+    /// Owner names, unlike window titles, need no Screen Recording permission.
+    static func onScreen() -> [ScreenWindow]? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        var windows: [ScreenWindow] = []
+        for info in list {
+            guard let pid = (info[kCGWindowOwnerPID as String] as? Int).flatMap(Int32.init(exactly:)),
                   let bounds = info[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
-            return ScreenWindow(
-                pid: Int32(pid),
+            windows.append(ScreenWindow(
+                pid: pid, ownerName: info[kCGWindowOwnerName as String] as? String,
                 frame: Rect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height),
                 layer: info[kCGWindowLayer as String] as? Int ?? 0,
-                alpha: info[kCGWindowAlpha as String] as? Double ?? 1)
+                alpha: info[kCGWindowAlpha as String] as? Double ?? 1))
         }
+        return windows
     }
 
     /// Why `rect` is off limits, or nil. The helper's own highlight is not counted.
     static func refusalReason(for rect: Rect, refusals: RefusalList) -> String? {
-        for pid in windowOwners(atCentreOf: rect, frontToBack: onScreen(), excluding: getpid()) {
-            let bundleId = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
-            if let reason = refusals.reason(bundleId: bundleId, pid: pid) { return reason }
+        guard let windows = onScreen() else { return unavailable }
+        for window in windowsShown(atCentreOf: rect, frontToBack: windows, excluding: getpid()) {
+            let bundleId = NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier
+            if let reason = refusals.reason(bundleId: bundleId, pid: window.pid, ownerName: window.ownerName) { return reason }
         }
         return nil
     }

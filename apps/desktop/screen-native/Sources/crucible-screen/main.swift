@@ -7,7 +7,9 @@ import ScreenCore
 // owns AppKit and the overlay windows.
 setvbuf(stdout, nil, _IOLBF, 0)
 
-var refusals = RefusalList(ownPid: 0, ancestry: Observer.ancestry)
+/// Unknown until `hello` says which process tree is Crucible's; nothing is looked at before that.
+var refusals: RefusalList?
+let noHello = "The screen helper has not been told which app is Crucible."
 let overlay = Overlay()
 
 func send(_ response: Response) {
@@ -23,12 +25,15 @@ func handle(_ request: Request) {
     case let .permissions(id):
         send(.permissions(id: id, accessibility: AXIsProcessTrusted()))
     case let .apps(id):
+        guard let refusals else { return send(.error(id: id, error: noHello)) }
         guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
         send(.apps(id: id, apps: Observer.appInfos(refusals: refusals)))
     case let .observe(id, app, maxElements):
+        guard let refusals else { return send(.error(id: id, error: noHello)) }
         guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
         send(Observer.observe(id: id, app: app, maxElements: maxElements, refusals: refusals))
     case let .point(id, rect, note):
+        guard let refusals else { return send(.error(id: id, error: noHello)) }
         if let reason = WindowList.refusalReason(for: rect, refusals: refusals) {
             return send(.error(id: id, error: reason))
         }

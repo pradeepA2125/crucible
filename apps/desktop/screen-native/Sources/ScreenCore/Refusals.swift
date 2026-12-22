@@ -17,13 +17,25 @@ public struct RefusalList {
         "com.bitwarden.desktop": "Bitwarden",
         "com.apple.Passwords": "Passwords",
         "com.apple.SecurityAgent": "the system security prompt",
+        "com.apple.LocalAuthentication.UIAgent": "the system authentication prompt",
+        // Not the installed bundle on macOS 26 (that is the line above); kept as well.
         "com.apple.coreautha": "the system authentication prompt",
         "com.apple.coreservices.uiagent": "a system permission prompt",
         "com.apple.UserNotificationCenter": "a system notification prompt",
     ]
 
-    /// One sentence naming why the app is off limits, or nil when it may be used.
-    public func reason(bundleId: String?, pid: Int32) -> String? {
+    /// The same system prompts by process name, lowercased: the system can fail to give a bundle id for them.
+    private static let systemProcesses: [String: String] = [
+        "securityagent": "the system security prompt",
+        "coreautha": "the system authentication prompt",
+        "coreservicesuiagent": "a system permission prompt",
+        "usernotificationcenter": "a system notification prompt",
+    ]
+
+    /// One sentence naming why the app is off limits, or nil when it may be used. `ownerName` is
+    /// the process name the window list gives. An app with neither name nor bundle id is not
+    /// refused for that alone: the Window Server's windows, which lie over every app, have no bundle id.
+    public func reason(bundleId: String?, pid: Int32, ownerName: String? = nil) -> String? {
         if let id = bundleId {
             if id == "io.crucible.desktop" || id == "io.crucible.desktop.preview"
                 || id.hasPrefix("io.crucible.desktop.helper") || id.hasPrefix("io.crucible.desktop.preview.helper") {
@@ -32,6 +44,9 @@ public struct RefusalList {
             if let name = RefusalList.exact[id] {
                 return "Crucible never looks at or controls \(name)."
             }
+        }
+        if let owner = ownerName?.lowercased(), let name = RefusalList.systemProcesses[owner] {
+            return "Crucible never looks at or controls \(name)."
         }
         if ancestry(pid).contains(ownPid) {
             return "Crucible can't look at or control itself."
