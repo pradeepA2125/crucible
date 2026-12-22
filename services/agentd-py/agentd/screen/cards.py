@@ -84,14 +84,18 @@ class ApprovalCard:
     content: tuple[str, ...]
     rect: dict[str, object] | None
     note: str = ""
-    # Affected but only counted on the card, or past the part of a text it shows, and all that a
-    # control belongs to. Never sent; a change in it still asks again.
+    # Affected but only counted on the card, or past the part of a text it shows. Never sent; a
+    # change in it still asks again.
     unlisted: tuple[str, ...] = ()
+    belonging: Belonging = Belonging()  # in full, and never sent either
+
+    def covers(self, later: ApprovalCard) -> bool:
+        """Whether an approval of this card is one of the later card too."""
+        return (self.fingerprint() == later.fingerprint()
+                and self.belonging.is_same_as(later.belonging))
 
     def fingerprint(self) -> str:
-        """The same for two cards that ask the user the same thing."""
-        # What stands next to a control is compared through `unlisted`: in full, and without a
-        # status such as "Saving…".
+        """All that must be the same, apart from what the control belongs to: see `covers`."""
         facts = [(label, _without_unread_count(value) if label == "Window" else value)
                  for label, value in self.facts if label != _NEXT_TO]
         asked = [self.kind, self.title, self.approve, self.reject, self.app, facts,
@@ -153,7 +157,8 @@ class _Subject:
     lost_field: Element | None = None  # the field whose text can be lost
     can_send_message: bool = False
     can_act_on_items: bool = True  # on the selected rows
-    unlisted: tuple[str, ...] = ()  # what it belongs to, as far as no fact says it
+    unlisted: tuple[str, ...] = ()  # affected or meant, without a fact that says it
+    belonging: Belonging = Belonging()
 
 
 def _press_subject(
@@ -181,15 +186,14 @@ def _press_subject(
         facts.append((_NEXT_TO, _shown(
             next_to[:MAX_NEXT_TO_CHARS],
             was_cut=belonging.was_cut or len(next_to) > MAX_NEXT_TO_CHARS)))
-    unlisted = [belonging.compared] if belonging.compared else []
     message = message_to_send(observation, element, last_typed, typed)
-    if message is not None:  # the card quotes it without its name
-        unlisted.append(field_key(message))
+    # The card quotes it without its name.
+    unlisted = () if message is None else (field_key(message),)
     return _Subject(
         kind=target.kind,
         title=f"Press “{label}”?" if label else "Press a button with no name?",
         label=label, facts=tuple(facts), element=target.element,
-        can_send_message=target.kind == "send", unlisted=tuple(unlisted))
+        can_send_message=target.kind == "send", unlisted=unlisted, belonging=belonging)
 
 
 def _chord_name(chord: Chord | None) -> str:
@@ -259,7 +263,7 @@ def _key_alone(
             return replace(pressed, facts=facts)
         # Return may press the window's default button instead, so the card names the key.
         return _Subject("other", title, "", facts, focused, can_send_message=True,
-                        unlisted=pressed.unlisted)
+                        unlisted=pressed.unlisted, belonging=pressed.belonging)
     if is_delete and focused is None:
         return _Subject("other", title, "", (fact, _UNKNOWN_CURSOR), None)
     can_lose_text = is_in_field and (is_space or is_delete)
@@ -476,7 +480,7 @@ def build_card(
     return ApprovalCard(
         id=uuid4().hex, kind=subject.kind, title=title, approve=approve, reject=reject,
         app=_name(observation.app.name), facts=tuple(facts), content=content,
-        rect=place.to_payload() if place else None,
+        rect=place.to_payload() if place else None, belonging=subject.belonging,
         note=_MAY_BE_MORE if observation.truncated else "",
         unlisted=(*subject.unlisted, *(item.text for item in items[MAX_LISTED_ITEMS:]),
                   *(content.text for _, content in others[MAX_FACT_FIELDS:]),

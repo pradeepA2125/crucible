@@ -29,6 +29,7 @@ from agentd.screen.reading import (
     LIST_ROLES,
     PRESSABLE_ROLES,
     SEARCH_FIELD_ROLE,
+    Belonging,
     Rect,
     element_by_id,
     equal_controls,
@@ -170,13 +171,13 @@ def _is_same_place(one: Rect | None, other: Rect | None) -> bool:
 
 def _alike(
     run: ScreenRun, before: Observation, element: Element, look: Observation,
-) -> list[tuple[Element, str]]:
+) -> list[tuple[Element, Belonging]]:
     """The controls in a look that equal this one of an earlier look, with what each belongs to."""
     controls = equal_controls(before, element, look)
     if not controls:
         return []
     belongings = what_they_belong_to(look, controls, run.last_typed, run.typed)
-    return [(control, belongings[control.id].compared) for control in controls]
+    return [(control, belongings[control.id]) for control in controls]
 
 
 def find_again(
@@ -185,9 +186,10 @@ def find_again(
     """The same control in a later look, where its id can be another one's. None when it is
     gone, belongs to something else, or can't be told apart."""
     equals = _alike(run, before, element, before)
-    text = next(around for control, around in equals if control.id == element.id)
-    was_one_of = [control for control, around in equals if around == text]
-    same = [control for control, around in _alike(run, before, element, after) if around == text]
+    own = next(belonging for control, belonging in equals if control.id == element.id)
+    was_one_of = [control for control, belonging in equals if own.is_same_as(belonging)]
+    same = [control for control, belonging in _alike(run, before, element, after)
+            if own.is_same_as(belonging)]
     if not same:
         return None
     is_named = bool((element.label or "").strip() or (element.value or "").strip()
@@ -419,7 +421,7 @@ class Driver:
             if judged in NEEDS_APPROVAL:
                 attempt.effect = judged
             approved, card = card, self._card(run, attempt, look)
-            if card.fingerprint() == approved.fingerprint():
+            if approved.covers(card):
                 return None
             if card.content == approved.content:
                 _count_expired(run, attempt)

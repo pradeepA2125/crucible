@@ -347,11 +347,22 @@ class _Text:
 @dataclass(frozen=True)
 class Belonging:
     """The texts that say what a control belongs to, nearest first."""
-    texts: tuple[_Text, ...]
+    texts: tuple[_Text, ...] = ()
+    can_grow: bool = False  # whether a text more leaves it the same
 
     @property
-    def compared(self) -> str:
-        return ", ".join(each.text for each in self.texts if not each.is_status)
+    def _compared(self) -> list[tuple[str, str]]:
+        return [(each.element.role, each.text) for each in self.texts if not each.is_status]
+
+    def is_same_as(self, later: Belonging) -> bool:
+        """The one comparison, for finding a control again and for its card. Beside a message
+        new texts may come in, since a chat goes on (R59); every text that was there must still
+        be there, unchanged and in its order. Where nothing was there, a new text can be the
+        name of another chat, so that counts as a change."""
+        if not (self.can_grow and later.can_grow and self._compared):
+            return self._compared == later._compared
+        rest = iter(later._compared)
+        return all(text in rest for text in self._compared)
 
     @property
     def was_cut(self) -> bool:
@@ -441,7 +452,8 @@ class _Search:
                 continue
             taken |= {holder.id, *(part.id for part in inside)}
             anchor = holder
-        return Belonging(tuple({each.element.id: each for each in texts}.values()))
+        return Belonging(tuple({each.element.id: each for each in texts}.values()),
+                         can_grow=self._is_message)
 
     def _ends_at(self, holder: Element) -> bool:
         return (holder.role in _PAGE_ROLES or holder.id in self._holds_written

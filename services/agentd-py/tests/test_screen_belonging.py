@@ -300,8 +300,8 @@ ROUND_3 = [
          "b2"),
 ]
 
-# The same layout as a row above that must drop, with a harmless text in place of the name or
-# amount. Nothing in a look tells the two apart, so the approval doesn't count here either.
+# The same layout as a row that must drop, with a harmless text in place of the name or amount.
+# Nothing in a look tells the two apart, so the approval doesn't count here either.
 SAFE_SIDE = [
     Case("a count directly above a group (like a name there)",
          (text("3 online"), group("", text("Lamp"), button("Buy now"))),
@@ -312,21 +312,56 @@ SAFE_SIDE = [
     Case("news directly above a group (like a name there)",
          (text("One"), group("", text(ANNA), button(), button())),
          (text("Two"), group("", text(ANNA), button(), button())), None, f"{ANNA}, One", "b2"),
-    Case("an amount directly above the field",
-         (group("", text("$50"), note(), button("Send")),),
-         (group("", text("$5,000"), note(), button("Send")),), None, "$50"),
-    Case("messages in the group of the field",
-         (group("Chat with Anna", text("Hi"), note(), button("Send")),),
-         (group("Chat with Anna", text("Hi"), text("There?"), note(), button("Send")),), None,
-         "Hi, Chat with Anna"),
-    Case("messages in a list, no group around field and Send",
-         (listing(text("Hi")), note(), button("Send")),
-         (listing(text("Hi"), text("There?")), note(), button("Send")), None, "Hi"),
+]
+
+
+def in_one_group(name: str, *texts: str, label: str = "Send") -> Nodes:
+    return group(name, *(text(each) for each in texts), note(), button(label)),
+
+
+def below_a_list(name: str, *texts: str, label: str = "Send") -> Nodes:
+    return (text(name), listing(*(text(each) for each in texts)), note(), button(label))
+
+
+# On a send with a known message field, texts may be added but not changed or removed (R59).
+ADDED = [case for where, layout, shown in (
+    ("in one group", in_one_group, "Hi, $50, Anna"),
+    ("below a list", below_a_list, "Hi, $50, Anna"))
+    for case in (
+        Case(f"{where}, a message is added", layout("Anna", "$50", "Hi"),
+             layout("Anna", "$50", "Hi", "There?"), "b1", shown),
+        Case(f"{where}, one is added above", layout("Anna", "$50", "Hi"),
+             layout("Anna", "Older", "$50", "Hi"), "b1", shown),
+        Case(f"{where}, the amount changes", layout("Anna", "$50", "Hi"),
+             layout("Anna", "$5,000", "Hi"), None, shown),
+        Case(f"{where}, the name changes", layout("Anna", "$50", "Hi"),
+             layout("Mallory", "$50", "Hi"), None, shown),
+        Case(f"{where}, one is added and one changes", layout("Anna", "$50", "Hi"),
+             layout("Anna", "$5,000", "Hi", "There?"), None, shown),
+        Case(f"{where}, one is added and one is gone", layout("Anna", "$50", "Hi"),
+             layout("Anna", "Hi", "There?"), None, shown),
+        Case(f"{where}, the order changes", layout("Anna", "$50", "Hi"),
+             layout("Anna", "Hi", "$50"), None, shown),
+        Case(f"{where}, Submit, a message is added", layout("Anna", "$50", "Hi", label="Submit"),
+             layout("Anna", "$50", "Hi", "There?", label="Submit"), None, shown))] + [
+    Case("the group's name changes and a message says the old one", in_one_group("Anna", "Hi"),
+         in_one_group("Mallory", "Hi", "Anna"), None, "Hi, Anna"),
+    Case("the group's name becomes a message in another chat", in_one_group("Anna"),
+         in_one_group("Mallory", "Anna"), None, "Anna"),
+    Case("a name appears where nothing was", in_one_group(""), in_one_group("Mallory"), None,
+         None),
+    Case("a message is added beside an open thread",
+         (*in_one_group("Anna", "Hi"), group("Thread", text("Lunch?"), button("Send"))),
+         (*in_one_group("Anna", "Hi", "There?"), group("Thread", text("Lunch?"), button("Send"))),
+         "b1", "Hi, Anna"),
+    Case("the chat closes and the other one has all its texts",
+         (*in_one_group("", "Hi"), group("", text("Hi"), text("Mallory"), button("Send"))),
+         in_one_group("", "Hi", "Mallory"), None, "Hi"),
 ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", [*ROUND_1, *ROUND_2, *ROUND_3, *SAFE_SIDE],
+@pytest.mark.parametrize("case", [*ROUND_1, *ROUND_2, *ROUND_3, *SAFE_SIDE, *ADDED],
                          ids=lambda case: case.name)
 async def test_an_approval_counts_for_what_the_button_belongs_to(case: Case) -> None:
     before, after = page(*case.before), page(*case.after)

@@ -581,7 +581,7 @@ def test_a_press_card_shows_what_the_button_belongs_to() -> None:
     look = _look(WINDOW, *_entry("a", "Anna: 2 days off"), *_entry("b", "Mallory", at=50))
     anna, mallory = _press(look, element_id="a"), _press(look)
     assert (_next_to(anna), _next_to(mallory)) == ("Anna: 2 days off", "Mallory")
-    assert anna.fingerprint() != mallory.fingerprint()
+    assert not anna.covers(mallory)
 
 
 def test_equal_texts_next_to_equal_buttons_are_told_apart_by_what_is_around_them() -> None:
@@ -612,7 +612,7 @@ def test_a_long_text_next_to_it_is_cut_and_still_counts() -> None:
     def card(end: str, **over: object) -> ApprovalCard:
         return _press(_look(WINDOW, *_entry("b", "x" * 400 + end)))
     assert _next_to(card("one")) == "x" * 300 + f" {SHORTENED}"
-    assert card("one").fingerprint() != card("two").fingerprint()
+    assert not card("one").covers(card("two"))
 
 
 def test_the_field_with_the_cursor_comes_first_unless_the_card_sends() -> None:
@@ -653,7 +653,7 @@ def test_the_texts_before_a_button_reach_back_to_a_button_command_or_heading() -
     cards = [_press(_look(WINDOW, part("t0", "AXStaticText", name), part(
         "t1", "AXStaticText", "x" * 310), button)) for name in ("Anna", "Mallory")]
     assert _next_to(cards[0]) == "x" * 300 + f" {SHORTENED}"
-    assert cards[0].fingerprint() != cards[1].fingerprint()
+    assert not cards[0].covers(cards[1])
 
 
 def test_other_entries_of_a_list_are_not_next_to_the_button() -> None:
