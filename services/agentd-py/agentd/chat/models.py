@@ -80,6 +80,10 @@ def is_voice_message(message: ChatMessage) -> bool:
     return message.metadata.get("voice") in VOICE_MESSAGE_KINDS
 
 
+# Starts the stored content of a screen task's message.
+SCREEN_MARKER = "🖥 "
+
+
 def is_screen_message(message: ChatMessage) -> bool:
     """What a screen task found, written for the user to read. The text comes from their
     screen, so no model may get it as the agent's own words: the driver reads it only

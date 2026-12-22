@@ -9,7 +9,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from agentd.chat.models import ChatMessage, ChatThread, TurnOutcome
+from agentd.chat.models import (
+    SCREEN_MARKER,
+    ChatMessage,
+    ChatThread,
+    TurnOutcome,
+    is_screen_message,
+)
 from agentd.chat.storage import ChatThreadStore
 
 MESSAGE_CLIP = 600
@@ -127,6 +133,14 @@ def list_chats(store: ChatThreadStore, workspace: str, *, exclude_thread_id: str
     return kept, max(0, len(listings) - start - len(kept))
 
 
+def _shown_text(message: ChatMessage) -> str:
+    """A page's text is shown to the user (god mode's Stage), where the marker on a screen
+    result is noise. The stored message keeps it."""
+    if is_screen_message(message):
+        return message.content.removeprefix(SCREEN_MARKER)
+    return message.content
+
+
 def read_page(thread: ChatThread, *, before: int | None = None,
               limit: int = PAGE_DEFAULT) -> ChatPage:
     """One page of a chat, newest first. `before` is a message position from an earlier
@@ -141,7 +155,7 @@ def read_page(thread: ChatThread, *, before: int | None = None,
                   for message in thread.messages[lowest:end])
     return ChatPage(
         messages=[PageMessage(index=index, role=message.role,
-                              text=clip(one_line(message.content), MESSAGE_CLIP),
+                              text=clip(one_line(_shown_text(message)), MESSAGE_CLIP),
                               timestamp=message.timestamp)
                   for index, message in reversed(chosen)],
         next_before=lowest if len(candidates) > len(chosen) else None,

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Literal
 
-from agentd.chat.models import ChatMessage
+from agentd.chat.models import SCREEN_MARKER, ChatMessage
 from agentd.chat.storage import ChatThreadStore
 from agentd.providers.usage import METER, USAGE_OWNER
 from agentd.screen.operator import STOPPED, ScreenOperator, ScreenOutcome
@@ -129,7 +129,7 @@ class ScreenTasks:
             self._store.add_thread_usage(
                 task.thread_id, METER.take(_usage_owner(task.thread_id)))
             self._store.append_message(task.thread_id, ChatMessage(
-                role="agent", content=f"🖥 {outcome.summary}",
+                role="agent", content=f"{SCREEN_MARKER}{outcome.summary}",
                 metadata={"screen_task": task.id, "state": outcome.state}))
         except Exception as exc:  # noqa: BLE001 — the task has ended; only its record is lost
             logger.error("[screen] could not save the result of task %s: %s",
