@@ -149,7 +149,9 @@ class _Subject:
     unlisted: tuple[str, ...] = ()  # what it belongs to, as far as no fact says it
 
 
-def _press_subject(observation: Observation, element: Element) -> _Subject:
+def _press_subject(
+    observation: Observation, element: Element, last_typed: str | None, typed: Mapping[str, str],
+) -> _Subject:
     target = press_target(observation, element)
     label = _name(target.name) if target.name else ""
     names = control_names(target.element)
@@ -164,18 +166,22 @@ def _press_subject(observation: Observation, element: Element) -> _Subject:
     if item.text:
         facts.append(("Row", _shown(item.text, was_cut=item.was_cut)))
     equals = equal_controls(observation, target.element, observation)
-    around = surroundings_of(observation, equals)[target.element.id]
+    message = message_to_send(observation, element, last_typed, typed)
+    around = surroundings_of(observation, equals, message)[target.element.id]
     is_shown = bool(around.text) and not item.text and not around.is_own
     if is_shown:
         facts.append(("Next to it", _shown(
             around.text[:MAX_NEXT_TO_CHARS],
             was_cut=around.was_cut or len(around.text) > MAX_NEXT_TO_CHARS)))
     is_all_shown = not around.text or (is_shown and len(around.text) <= MAX_NEXT_TO_CHARS)
+    unlisted = [] if is_all_shown else [around.text]
+    if message is not None:  # the card quotes it without its name
+        unlisted.append(field_key(message))
     return _Subject(
         kind=target.kind,
         title=f"Press “{label}”?" if label else "Press a button with no name?",
         label=label, facts=tuple(facts), element=target.element,
-        can_send_message=target.kind == "send", unlisted=() if is_all_shown else (around.text,))
+        can_send_message=target.kind == "send", unlisted=tuple(unlisted))
 
 
 def _chord_name(chord: Chord | None) -> str:
@@ -219,7 +225,7 @@ def _key_subject(
     if is_reload(chord):
         return _reload_subject(title, fact, observation, typed)
     if focused is not None and not is_in_field and (is_space or is_return):
-        pressed = _press_subject(observation, focused)
+        pressed = _press_subject(observation, focused, last_typed, typed)
         facts = (fact, *pressed.facts)
         if is_space:
             return replace(pressed, facts=facts)
@@ -267,7 +273,7 @@ def _subject(
         return _key_subject(step.get("keys"), observation, last_typed, typed)
     element = element_by_id(observation, step.get("element_id"))
     if kind == "press" and element is not None:
-        return _press_subject(observation, element)
+        return _press_subject(observation, element, last_typed, typed)
     if kind == "type" and element is not None:
         return _type_subject(step, element)
     app = step.get("app")
@@ -310,6 +316,17 @@ def _message_candidates(
         if len(same_text) == 1:
             return same_text
     return [element for element, _ in same_name]
+
+
+def message_to_send(
+    observation: Observation, element: Element, last_typed: str | None, typed: Mapping[str, str],
+) -> Element | None:
+    """The field that a press on this element sends. None for a press that sends nothing, or
+    when it can't be told which field it is."""
+    if press_target(observation, element).kind != "send":
+        return None
+    candidates = _message_candidates(observation, _filled_fields(observation), last_typed, typed)
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _field_facts(fields: _Fields) -> tuple[Fact, ...]:

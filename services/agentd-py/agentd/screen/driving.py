@@ -15,8 +15,8 @@ from typing import Literal, Protocol, TypeVar
 from pydantic import BaseModel
 
 from agentd.driver.requests import HostRequestError, HostRequests
-from agentd.screen.cards import ApprovalCard, build_card
-from agentd.screen.effects import Effect, classify
+from agentd.screen.cards import ApprovalCard, build_card, message_to_send
+from agentd.screen.effects import Effect, classify, parse_chord
 from agentd.screen.prompts import (
     UNKNOWN_ELEMENT,
     Element,
@@ -28,11 +28,13 @@ from agentd.screen.reading import (
     PRESSABLE_ROLES,
     SEARCH_FIELD_ROLE,
     Rect,
+    Surroundings,
     element_by_id,
     equal_controls,
     field_key,
     focused_element,
     has_same_text,
+    is_address_bar,
     is_editable,
     place_of,
     read_field,
@@ -162,28 +164,49 @@ def _is_same_place(one: Rect | None, other: Rect | None) -> bool:
         (one.height, other.height)))
 
 
-def find_again(element: Element, before: Observation, after: Observation) -> Element | None:
+def _alike(
+    run: ScreenRun, before: Observation, element: Element, look: Observation,
+) -> list[tuple[Element, Surroundings]]:
+    """The controls in a look that equal this one of an earlier look, with what each belongs to."""
+    controls = equal_controls(before, element, look)
+    if not controls:
+        return []
+    message = message_to_send(look, controls[0], run.last_typed, run.typed)
+    texts = surroundings_of(look, controls, message)
+    return [(control, texts[control.id]) for control in controls]
+
+
+def _are_in_one_item(controls: list[tuple[Element, Surroundings]]) -> bool:
+    return len({around.item for _, around in controls}) == 1 and bool(controls[0][1].item)
+
+
+def find_again(
+    run: ScreenRun, element: Element, before: Observation, after: Observation,
+) -> Element | None:
     """The same control in a later look, where its id can be another one's. None when it is
     gone, belongs to something else, or can't be told apart."""
-    texts_before = surroundings_of(before, equal_controls(before, element, before))
-    around = texts_before[element.id].text
-    was_one_of = [text for text in texts_before.values() if text.text == around]
-    equals = equal_controls(before, element, after)
-    texts_after = surroundings_of(after, equals)
-    same = [other for other in equals if texts_after[other.id].text == around]
-    has_equals = len(was_one_of) > 1 or len(same) > 1
+    equals = _alike(run, before, element, before)
+    text = next(around.text for control, around in equals if control.id == element.id)
+    was_one_of = [each for each in equals if each[1].text == text]
+    same = [each for each in _alike(run, before, element, after) if each[1].text == text]
+    if not same:
+        return None
     is_named = bool((element.label or "").strip() or (element.value or "").strip()
                     or texts_inside(before, element))
-    if len(same) == 1 and is_named and not has_equals:
-        return same[0]
-    if has_equals and not around and is_changed(before, after, with_places=True):
-        return None  # an entry may have moved up or down into its place
-    there = [other for other in same if _is_same_place(place_of(other), place_of(element))]
+    has_equals = len(was_one_of) > 1 or len(same) > 1
+    if is_named and not has_equals:
+        return same[0][0]
+    # An entry may have moved up or down into its place, unless one unchanged item holds all.
+    is_in_place = _are_in_one_item(was_one_of) and _are_in_one_item(same)
+    if has_equals and not is_in_place and is_changed(before, after, with_places=True):
+        return None
+    there = [control for control, _ in same
+             if _is_same_place(place_of(control), place_of(element))]
     return there[0] if len(there) == 1 else None
 
 
 def _moved_to(
-    step: dict[str, object], before: Observation, after: Observation,
+    run: ScreenRun, step: dict[str, object], before: Observation, after: Observation,
 ) -> dict[str, object] | None:
     """The step for a later look; None when what it acts on isn't there any more."""
     if step["type"] == "key":
@@ -192,11 +215,11 @@ def _moved_to(
         if old is None or new is None:
             return step if old is new else None
         if not is_editable(old):  # Return and Space press it
-            found = find_again(old, before, after)
+            found = find_again(run, old, before, after)
             return step if found is not None and found.id == new.id else None
         return step if field_key(old) == field_key(new) else None
     element = element_by_id(before, step["element_id"])
-    found = find_again(element, before, after) if element else None
+    found = find_again(run, element, before, after) if element else None
     return {**step, "element_id": found.id} if found else None
 
 
@@ -351,7 +374,7 @@ class Driver:
                 attempt.result = "rejected"
                 raise RunStopped(NOT_SENT if card.kind == "send" else LEFT_ALONE)
             fresh = await look_at(self._requests, look.app.bundle_id or look.app.name)
-            step = _moved_to(attempt.step, look, fresh)
+            step = _moved_to(run, attempt.step, look, fresh)
             run.look = fresh
             if step is None or fresh.observation is None:
                 return _Result(_NOT_FOUND, fresh)
@@ -384,6 +407,8 @@ class Driver:
         before = attempt.look
         if attempt.kind == "type":
             _note_typing(run, attempt)
+        elif _opens_an_address(attempt):
+            run.addresses_opened.append(run.steps)
         attempt.result = "uncertain"  # from here on it may happen, whatever comes back
         try:
             acted = await ask(self._requests, _Acted, "screen.act", _act_args(attempt))
@@ -531,6 +556,15 @@ def _act_args(attempt: _Attempt) -> dict[str, object]:
     return args
 
 
+def _opens_an_address(attempt: _Attempt) -> bool:
+    """Return in an address bar, which never sends a draft."""
+    if attempt.kind != "key" or attempt.look is None:
+        return False
+    chord, field = parse_chord(attempt.step["keys"]), focused_element(attempt.look)
+    return (chord is not None and chord.key == "return" and field is not None
+            and is_address_bar(attempt.look, field))
+
+
 def _typed_field(attempt: _Attempt) -> tuple[Observation, Element]:
     assert attempt.look is not None  # checked before the attempt
     field = element_by_id(attempt.look, attempt.step["element_id"])
@@ -540,12 +574,13 @@ def _typed_field(attempt: _Attempt) -> tuple[Observation, Element]:
 
 def _note_typing(run: ScreenRun, attempt: _Attempt) -> None:
     """Before the text goes out: from now on the field may hold some of it."""
-    _, field = _typed_field(attempt)
+    look, field = _typed_field(attempt)
     run.last_typed = field_key(field)
     run.typed.setdefault(run.last_typed, "")
     text = str(attempt.step["text"])
     run.typed_texts.append(text)
-    if text.strip() and field.role != SEARCH_FIELD_ROLE:
+    if (text.strip() and field.role != SEARCH_FIELD_ROLE
+            and not is_address_bar(look, field)):
         run.drafted_at = run.steps
 
 

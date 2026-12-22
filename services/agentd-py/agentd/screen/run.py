@@ -92,8 +92,9 @@ class ScreenRun:
     typed: dict[str, str] = field(default_factory=dict)  # by field_key
     last_typed: str | None = None
     typed_texts: list[str] = field(default_factory=list)
-    # The step that last typed something that could be sent, not just a search.
+    # The step that last typed something that could be sent: not a search or an address.
     drafted_at: int | None = None
+    addresses_opened: list[int] = field(default_factory=list)  # the steps that did
     unchanged: int = 0  # acting steps in a row
     refusals: int = 0  # in a row
     was_claim_corrected: bool = False

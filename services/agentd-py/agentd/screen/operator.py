@@ -149,7 +149,8 @@ class ScreenOperator:
             state, sentence = "stopped", STOPPED_WHILE_ACTING
         else:
             return ScreenOutcome("done", finished_summary(
-                summary, run.actions, drafted_at=run.drafted_at), run.steps)
+                summary, run.actions, drafted_at=run.drafted_at,
+                addresses_opened=run.addresses_opened), run.steps)
         finally:
             await self._driver.switch_off()
         return ScreenOutcome(state, ended_summary(sentence, run.actions), run.steps)
@@ -182,7 +183,8 @@ class ScreenOperator:
         if (run.mode != "drive" or run.was_claim_corrected
                 or run.steps >= self._steps_allowed(run)
                 or not is_unbacked_claim(
-                    str(reply["summary"]), run.actions, drafted_at=run.drafted_at)):
+                    str(reply["summary"]), run.actions, drafted_at=run.drafted_at,
+                    addresses_opened=run.addresses_opened)):
             return True
         run.was_claim_corrected = True
         run.record(reply, "done", CLAIM_CORRECTION)

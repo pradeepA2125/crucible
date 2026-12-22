@@ -360,41 +360,84 @@ class Surroundings:
     text: str  # empty when nothing around it says anything
     was_cut: bool = False
     is_own: bool = False  # it is the text of the element itself
+    item: str = ""  # the id of the item that says it; empty for a text beside it on a page
 
 
-def _texts_around(observation: Observation, element: Element) -> dict[str, Surroundings]:
-    """By the id of the item that says it, nearest first."""
-    texts: dict[str, Surroundings] = {}
-    for item in _items_around(observation, element):
-        beside = _text_beside(observation, item, element)
+def _closest_text(
+    observation: Observation, control: Element, message: Element | None,
+) -> Surroundings:
+    """For a control in no item that says anything: the closest text before it with the same
+    parent, else the closest after it. If it is in an item, that item's neighbours count."""
+    for anchor in (control, *_items_around(observation, control)):
+        if not anchor.parent:
+            break
+        siblings = [other for other in observation.elements if other.parent == anchor.parent]
+        at = next(at for at, other in enumerate(siblings) if other.id == anchor.id)
+        if message is not None and _holds_any(observation, siblings, message):
+            break  # the texts beside it are the conversation
+        for sibling in (*reversed(siblings[:at]), *siblings[at + 1:]):
+            if sibling.role in _SAYS_NOTHING_ABOUT_AN_ITEM or is_editable(sibling):
+                continue
+            beside = _text_beside(observation, sibling, control)
+            if beside.text:
+                return Surroundings(beside.text, beside.was_cut)
+    return Surroundings("")
+
+
+def _holds_any(observation: Observation, items: list[Element], element: Element) -> bool:
+    chain = {element.id, *(around.id for around in elements_around(observation, element))}
+    return any(item.id in chain for item in items)
+
+
+def _texts_around(
+    observation: Observation, control: Element, message: Element | None,
+) -> list[Surroundings]:
+    """Nearest first. In the item that also holds the message, other texts come and go with the
+    conversation, so only the item's own name counts and nothing further out."""
+    texts: list[Surroundings] = []
+    for item in _items_around(observation, control):
+        has_message = message is not None and _holds_any(observation, [item], message)
+        beside = (Item(one_line(_part_text(item)), item.clipped) if has_message
+                  else _text_beside(observation, item, control))
         if beside.text:
-            texts[item.id] = Surroundings(beside.text, beside.was_cut, item.id == element.id)
-    return texts
+            texts.append(Surroundings(
+                beside.text, beside.was_cut, item.id == control.id, item.id))
+        if has_message:
+            return texts
+    return texts or [_closest_text(observation, control, message)]
 
 
 def _nearest_of_its_own(
-    around: dict[str, Surroundings], others: list[dict[str, Surroundings]],
+    around: list[Surroundings], others: list[list[Surroundings]],
 ) -> Surroundings:
     nearest = Surroundings("")
-    for item_id, nearest in around.items():
+    for nearest in around:
         others = [other for other in others if any(
-            other_id != item_id and text.text == nearest.text
-            for other_id, text in other.items())]
+            text.item != nearest.item and text.text == nearest.text for text in other)]
         if not others:
             break
     return nearest
 
 
 def surroundings_of(
-    observation: Observation, controls: list[Element],
+    observation: Observation, controls: list[Element], message: Element | None = None,
 ) -> dict[str, Surroundings]:
     """For each of several equal controls (all there are, see `equal_controls`), by its id: the
     text of the nearest item it belongs to. Where another one has the same text next to it, that
-    of the item around that, until they differ."""
-    around = {control.id: _texts_around(observation, control) for control in controls}
+    of the item around that, until they differ. `message` is the field that they would send."""
+    around = {control.id: _texts_around(observation, control, message) for control in controls}
     return {control_id: _nearest_of_its_own(
         texts, [other for other_id, other in around.items() if other_id != control_id])
         for control_id, texts in around.items()}
+
+
+def is_address_bar(observation: Observation, field: Element) -> bool:
+    """A single-line field in the toolbar of a window that shows a web page. A toolbar on the
+    page itself is not the browser's."""
+    around = {other.role for other in elements_around(observation, field)}
+    return (is_editable(field) and field.role != "AXTextArea"
+            and "AXToolbar" in around and "AXWebArea" not in around
+            and any(other.role == "AXWebArea" for other in observation.elements))
 
 
 def selected_items(observation: Observation) -> list[Item]:

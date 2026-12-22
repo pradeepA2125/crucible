@@ -6,7 +6,7 @@ that no step can have brought about is never repeated."""
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from agentd.screen.effects import Effect
 from agentd.screen.run import ActionRecord
@@ -108,15 +108,19 @@ def _approved_sentence(steps: Sequence[ActionRecord]) -> str:
     return " ".join(["With your approval " + named[0], *named[1:]])
 
 
-def _may_have_sent(step: ActionRecord, drafted_at: int | None) -> bool:
-    """A press before the latest text was typed at most opened the draft."""
-    return (step.action != "type" and step.effect == "outward"
-            and (drafted_at is None or step.step > drafted_at))
+def _may_have_sent(
+    steps: Sequence[ActionRecord], drafted_at: int | None, addresses_opened: Collection[int],
+) -> bool:
+    """Whether one of them can have sent something. A press before the latest text was typed at
+    most opened the draft, and Return in an address bar only opens a page."""
+    return any(step.action != "type" and step.effect == "outward"
+               and (drafted_at is None or step.step > drafted_at)
+               and step.step not in addresses_opened for step in steps)
 
 
-def _is_backed(claim: str, steps: Sequence[ActionRecord], drafted_at: int | None) -> bool:
+def _is_backed(claim: str, steps: Sequence[ActionRecord], *, has_sent: bool) -> bool:
     if _SENDS.fullmatch(claim):
-        return any(_may_have_sent(step, drafted_at) for step in steps)
+        return has_sent
     # Typing can only have replaced a text.
     return any(step.action != "type" for step in steps) or (
         bool(steps) and _REMOVES.fullmatch(claim) is not None)
@@ -124,16 +128,17 @@ def _is_backed(claim: str, steps: Sequence[ActionRecord], drafted_at: int | None
 
 def is_unbacked_claim(
     summary: str, actions: Sequence[ActionRecord], *, drafted_at: int | None,
+    addresses_opened: Collection[int] = (),
 ) -> bool:
     """Whether a text claims something that no approved step can have done. `drafted_at` is the
-    step that last typed a text that could be sent."""
+    step that last typed a text that could be sent; `addresses_opened` are the steps that
+    pressed Return in an address bar."""
     steps = sent_steps(actions)
-    return any(not _is_backed(claim, steps, drafted_at) for claim in _claims(summary))
+    has_sent = _may_have_sent(steps, drafted_at, addresses_opened)
+    return any(not _is_backed(claim, steps, has_sent=has_sent) for claim in _claims(summary))
 
 
-def _unsent_draft(steps: Sequence[ActionRecord], drafted_at: int | None) -> str:
-    if drafted_at is None or any(_may_have_sent(step, drafted_at) for step in steps):
-        return ""
+def _unsent_draft(steps: Sequence[ActionRecord], drafted_at: int) -> str:
     last = steps[-1].step
     if drafted_at == last:
         return _DRAFT_ITSELF
@@ -142,20 +147,24 @@ def _unsent_draft(steps: Sequence[ActionRecord], drafted_at: int | None) -> str:
 
 def finished_summary(
     summary: str, actions: Sequence[ActionRecord], *, drafted_at: int | None,
+    addresses_opened: Collection[int] = (),
 ) -> str:
     """For a run that ended with `done`: what the records show, then those of the model's own
     words that they don't contradict."""
     steps = sent_steps(actions)
+    has_sent = _may_have_sent(steps, drafted_at, addresses_opened)
     parts = _sentences(summary)
-    kept = [part for part in parts if not is_unbacked_claim(part, actions, drafted_at=drafted_at)]
+    dropped = [part for part in parts if any(
+        not _is_backed(claim, steps, has_sent=has_sent) for claim in _claims(part))]
+    kept = [part for part in parts if part not in dropped]
     if not steps:
-        has_claimed = len(kept) < len(parts)
         return spoken(" ".join(
-            [NOTHING_SENT, *kept] if has_claimed or drafted_at is not None else kept))
-    hedge = _unsent_draft(steps, drafted_at)
-    dropped = [claim for part in parts if part not in kept for claim in _claims(part)]
-    if not hedge and any(_SENDS.fullmatch(claim) and not _is_backed(claim, steps, drafted_at)
-                         for claim in dropped):
+            [NOTHING_SENT, *kept] if dropped or drafted_at is not None else kept))
+    hedge = ""
+    if not has_sent and drafted_at is not None:
+        hedge = _unsent_draft(steps, drafted_at)
+    elif not has_sent and any(_SENDS.fullmatch(claim) for part in dropped
+                              for claim in _claims(part)):
         hedge = _NOT_SENT
     return spoken(" ".join(part for part in (_approved_sentence(steps), hedge, *kept) if part))
 

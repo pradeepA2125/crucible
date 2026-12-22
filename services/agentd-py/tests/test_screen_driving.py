@@ -680,13 +680,15 @@ async def test_an_approval_is_not_spent_on_the_entry_that_took_its_place(has_gro
     model = _Model(OBSERVE, _press("b1"), _done("Not done."))
     await _run(model, mac, user)
     pressed = [act["element"] for act in mac.acts]
-    assert pressed == (["b2"] if has_group else [])  # where Anna's is now, or nothing at all
-    assert (("Next to it", ANNA) in user.cards[0].facts) is has_group
+    assert pressed == ["b2"]  # where Anna's is now
+    assert ("Next to it", ANNA) in user.cards[0].facts
 
 
 @pytest.mark.asyncio
-async def test_an_approval_is_not_spent_on_an_entry_that_was_replaced() -> None:
-    mac = _Mac(_page(*_request(1, ANNA)), _page(*_request(1, MALLORY)))
+@pytest.mark.parametrize("has_group", [True, False])
+async def test_an_approval_is_not_spent_on_an_entry_that_was_replaced(has_group: bool) -> None:
+    mac = _Mac(_page(*_request(1, ANNA, has_group=has_group)),
+               _page(*_request(1, MALLORY, has_group=has_group)))
     user = _User(APPROVE, REJECT)
     model = _Model(OBSERVE, _press("b1"), _press("b1"))
     await _run(model, mac, user)
@@ -699,6 +701,19 @@ async def test_the_last_of_several_equal_buttons_is_not_taken_for_the_approved_o
     """Without a group around them, only the other entry's button is left."""
     before = _page(*_request(1, ANNA, has_group=False), *_request(2, BOB, has_group=False))
     mac = _Mac(before, _page(*_request(1, BOB, has_group=False)))
+    await _run(_Model(OBSERVE, _press("b1"), _done("Not done.")), mac, _User(APPROVE))
+    assert mac.acts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_group", [True, False])
+async def test_equal_entries_that_moved_are_not_told_apart(has_group: bool) -> None:
+    """The names stand apart, so the text next to each button is the same."""
+    def people(*names: str) -> Look:
+        return _page(*(part for at, name in enumerate(names, start=1) for part in (
+            _element(f"n{at}", "AXStaticText", value=name, y=100 * at - 20, parent="w"),
+            *_request(at, "3 days off", has_group=has_group))))
+    mac = _Mac(people("Anna", "Bob"), people("Mallory", "Anna", "Bob"))
     await _run(_Model(OBSERVE, _press("b1"), _done("Not done.")), mac, _User(APPROVE))
     assert mac.acts == []
 
@@ -737,6 +752,65 @@ async def test_a_send_is_not_held_up_by_messages_elsewhere() -> None:
     await _run(_Model(OBSERVE, _press(), _done()), mac, user)
     assert len(mac.acts) == 1
     assert dict(user.cards[0].facts)["Next to it"] == "Message to Anna"
+
+
+def _busy_chat(*messages: str, group: str | None, draft: str = DRAFT, field: str = "Message",
+               ) -> Look:
+    """The messages, the field and Send in one group, or directly on the page."""
+    parent = "c" if group is not None else "w"
+    return {"app": {"name": "Slack"}, "window": {"title": "Anna"}, "focused": "e1",
+            "truncated": False, "elements": [
+                _element("e0", "AXWindow", parent=None), _element("w", "AXWebArea", "Slack"),
+                *([_element("c", "AXGroup", group, parent="w")] if group is not None else []),
+                *(_element(f"n{at}", "AXStaticText", value=text, parent=parent)
+                  for at, text in enumerate(messages)),
+                _element("e1", "AXTextArea", field, draft, y=80, parent=parent),
+                _element("e2", "AXButton", "Send", y=130, parent=parent)]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group", ["", "Chat with Anna", None])
+async def test_a_send_goes_out_on_one_approval_while_messages_arrive(group: str | None) -> None:
+    mac = _Mac(_busy_chat("Hi", group=group),
+               _busy_chat("Hi", "Are you there?", "Anna is typing…", group=group), _chat())
+    user = _User(APPROVE)
+    await _run(_Model(OBSERVE, _press(), _done()), mac, user)
+    assert len(user.cards) == 1 and len(mac.acts) == 1
+    assert "Hi" not in str(user.cards[0].to_payload())
+
+
+@pytest.mark.asyncio
+async def test_a_count_in_the_name_of_an_outer_group_holds_up_no_send() -> None:
+    def chat(name: str) -> Look:
+        look = _busy_chat("Hi", group="")
+        elements = look["elements"]
+        assert isinstance(elements, list)
+        inner = {**elements[2], "parent": "o"}
+        outer = _element("o", "AXGroup", name, parent="w")
+        return {**look, "elements": [*elements[:2], outer, inner, *elements[3:]]}
+    mac = _Mac(chat("Anna"), chat("Anna, 1 new message"), _chat())
+    await _run(_Model(OBSERVE, _press(), _done()), mac, _User(APPROVE))
+    assert len(mac.acts) == 1
+
+
+@pytest.mark.asyncio
+async def test_equal_buttons_in_one_unchanged_group_are_told_apart_by_place() -> None:
+    def page(news: str) -> Look:
+        return _page(_element("n", "AXStaticText", value=news, parent="w"),
+                     *_request(1, ANNA), _element("b9", "AXButton", "Approve", y=300, parent="g1"))
+    mac = _Mac(page("One"), page("Two"), _page())
+    await _run(_Model(OBSERVE, _press("b9"), _done("Done.")), mac, _User(APPROVE))
+    assert [act["element"] for act in mac.acts] == ["b9"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after", [
+    _busy_chat("Hi", group="", draft="Lunch at one"),
+    _busy_chat("Hi", group="", field="Message to everyone")])
+async def test_a_send_in_a_busy_chat_still_depends_on_the_message(after: Look) -> None:
+    mac, user = _Mac(_busy_chat("Hi", group=""), after), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, _press()), mac, user)
+    assert len(user.cards) == 2 and mac.acts == []
 
 
 # ------------------------------------------------------------------ what a claim rests on
@@ -795,6 +869,57 @@ async def test_a_search_after_sending_is_no_unsent_draft() -> None:
     model = _Model(OBSERVE, _press(), _type("Bob", "e3"), _done("I sent it."))
     outcome = await _run(model, mac, _User(APPROVE))
     assert outcome.summary == "With your approval I pressed “Send” in Slack. I sent it."
+
+
+def _browser(address: str = "", *page: dict[str, object], focused: str = "a") -> Look:
+    return {"app": {"name": "Safari"}, "window": {"title": "Chat"}, "focused": focused,
+            "truncated": False, "elements": [
+                _element("e0", "AXWindow", parent=None),
+                _element("bar", "AXToolbar", y=0),
+                _element("a", "AXTextField", "Address", address, y=5, parent="bar"),
+                _element("w", "AXWebArea", "Chat", y=60), *page]}
+
+
+def _on_page(element: dict[str, object]) -> dict[str, object]:
+    return {**element, "parent": "w"}
+
+
+FIELD = _on_page(_element("e1", "AXTextArea", "Message", y=100))
+PAGE_SEND = _on_page(_element("e2", "AXButton", "Send", y=150))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_return", [True, False])
+async def test_an_address_typed_after_a_send_is_no_unsent_draft(has_return: bool) -> None:
+    ready = _browser("", {**FIELD, "value": DRAFT}, PAGE_SEND, focused="e1")
+    typed = _browser("example.org", FIELD, PAGE_SEND)
+    mac = _Mac(ready, ready, _browser("", FIELD, PAGE_SEND), typed, typed, _browser("x"))
+    more = [_key("return")] if has_return else []
+    model = _Model(OBSERVE, _press(), _type("example.org", "a"), *more, _done("I sent it."))
+    outcome = await _run(model, mac, _User(APPROVE, APPROVE))
+    assert outcome.summary.endswith("I sent it.") and "not sent" not in outcome.summary
+
+
+@pytest.mark.asyncio
+async def test_opening_an_address_sends_no_draft() -> None:
+    drafted = _browser("", {**FIELD, "value": DRAFT}, PAGE_SEND)
+    typed = _browser("example.org", {**FIELD, "value": DRAFT}, PAGE_SEND)
+    mac = _Mac(_browser("", FIELD, PAGE_SEND), drafted, typed, typed, _browser("x"))
+    model = _Model(OBSERVE, _type(), _type("example.org", "a"), _key("return"),
+                   _done("I sent it."), _done("I sent it."))
+    outcome = await _run(model, mac, _User(APPROVE))
+    assert outcome.summary == (
+        "With your approval I pressed “return” in Safari. The text I typed was not sent, as far "
+        "as I can tell.")
+
+
+@pytest.mark.asyncio
+async def test_a_field_in_a_toolbar_on_the_page_is_no_address_bar() -> None:
+    bar = _on_page(_element("tb", "AXToolbar", y=90))
+    field = _element("e1", "AXTextField", "Reply", y=100, parent="tb")
+    mac = _Mac(_browser("", bar, field), _browser("", bar, {**field, "value": DRAFT}))
+    outcome = await _run(_Model(OBSERVE, _type(), _done("It is ready.")), mac)
+    assert outcome.summary == "As far as I can tell, nothing was sent or deleted. It is ready."
 
 
 def _acted(action: str, effect: Effect, step: int = 2) -> ActionRecord:

@@ -619,3 +619,17 @@ def test_the_field_with_the_cursor_comes_first_unless_the_card_sends() -> None:
     look = _look(*fields, BODY, _element("b", "AXButton", "Accept"), focused="m")
     names = [name for name, _ in _press(look).facts if name.startswith("Field")]
     assert names[:2] == ["Field “Message”", "Field “F0”"] and len(names) == 6
+
+
+def test_without_a_group_the_closest_text_beside_the_button_is_next_to_it() -> None:
+    def text(name: str, value: str, parent: str = "w") -> Element:
+        return _element(name, "AXStaticText", value=value, parent=parent)
+    group = _element("g", "AXGroup", "Bob", parent="w")
+    button = _element("b", "AXButton", "Approve", parent="w")
+    other = _element("o", "AXButton", "Deny", parent="w")
+    before, after = text("t1", "Anna"), text("t2", "Mallory")
+    assert _next_to(_press(_look(WINDOW, text("t0", "Hi"), before, other, button, after))) == "Anna"
+    assert _next_to(_press(_look(WINDOW, before, group, text("x", "3 days", "g"), button))) == (
+        "Bob, 3 days")
+    assert _next_to(_press(_look(WINDOW, other, button, after, text("t3", "Bob")))) == "Mallory"
+    assert _next_to(_press(_look(WINDOW, other, button))) is None
