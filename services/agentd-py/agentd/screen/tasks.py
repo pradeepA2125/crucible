@@ -18,13 +18,23 @@ from typing import Literal
 
 from agentd.chat.models import SCREEN_MARKER, ChatMessage
 from agentd.chat.storage import ChatThreadStore
+from agentd.driver.requests import HostRequests
 from agentd.providers.usage import METER, USAGE_OWNER
+from agentd.screen.action_log import ActionLog
+from agentd.screen.driving import ApprovalGate, Decision
+from agentd.screen.gate import PauseReason, ScreenGate, UnknownCard
 from agentd.screen.operator import STOPPED, ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
+from agentd.screen.run import ActionRecord
+from agentd.screen.summary import ended_summary
 
 logger = logging.getLogger(__name__)
 
 _FAILED = "Something went wrong while I was looking at the screen."
+
+# Builds the operator for one task. The gate is there only when the task drives.
+OperatorFactory = Callable[
+    [ApprovalGate | None, Callable[[ActionRecord], None]], ScreenOperator]
 
 
 class ScreenBusy(Exception):
@@ -41,17 +51,25 @@ class _ScreenTask:
     thread_id: str
     goal: str
     mode: ScreenMode
+    gate: ScreenGate | None  # only while driving; kept after the task ends
     state: Literal["running", "done", "failed", "stopped"] = "running"
     step: str = ""
     summary: str = ""
+    actions: list[ActionRecord] = field(default_factory=list)
     started: float = field(default_factory=lambda: time.monotonic())
 
     def note_step(self, text: str) -> None:
         self.step = text
+        if self.gate is not None:
+            self.gate.note_step(text)
 
     def view(self) -> dict[str, object]:
-        return {"id": self.id, "goal": self.goal, "mode": self.mode, "state": self.state,
-                "step": self.step, "summary": self.summary}
+        """`running` is true in every state in which the task has not ended."""
+        running, state, card = self.state == "running", str(self.state), None
+        if running and self.gate is not None:
+            state, card = self.gate.state, self.gate.card_view()
+        return {"id": self.id, "goal": self.goal, "mode": self.mode, "state": state,
+                "running": running, "step": self.step, "summary": self.summary, "card": card}
 
 
 def _usage_owner(thread_id: str) -> str:
@@ -62,6 +80,8 @@ async def _look(operator: ScreenOperator, task: _ScreenTask, utterance: str) -> 
     # Local to this asyncio task: the driver's turn keeps its own owner, and with it its own
     # counts and prompt-cache stream.
     USAGE_OWNER.set(_usage_owner(task.thread_id))
+    if task.gate is not None:
+        task.gate.note_step("")  # the strip is there while the model thinks about its first step
     return await operator.run(task.goal, utterance, task.mode, task.note_step)
 
 
@@ -72,14 +92,17 @@ def _outcome(task: _ScreenTask, ended: asyncio.Task[ScreenOutcome]) -> ScreenOut
     if error is not None:
         # The type only: a message can quote text from the user's screen.
         logger.error("[screen] task %s failed: %s", task.id, type(error).__name__)
-        return ScreenOutcome("failed", _FAILED, 0)
+        return ScreenOutcome("failed", ended_summary(_FAILED, task.actions), 0)
     return ended.result()
 
 
 class ScreenTasks:
-    def __init__(self, operator: Callable[[], ScreenOperator], store: ChatThreadStore) -> None:
+    def __init__(self, operator: OperatorFactory, store: ChatThreadStore,
+                 requests: HostRequests, log: ActionLog) -> None:
         self._operator = operator
         self._store = store
+        self._requests = requests
+        self._log = log
         # The running task; holding the asyncio task keeps it from being collected.
         self._running: tuple[_ScreenTask, asyncio.Task[ScreenOutcome]] | None = None
         self._closed = False
@@ -93,8 +116,9 @@ class ScreenTasks:
             raise ScreenClosed
         if self._running is not None:
             raise ScreenBusy(self._running[0].goal)
-        operator = self._operator()
-        task = _ScreenTask(f"scr-{uuid.uuid4().hex[:8]}", thread_id, goal, mode)
+        gate = ScreenGate(self._requests) if mode == "drive" else None
+        task = _ScreenTask(f"scr-{uuid.uuid4().hex[:8]}", thread_id, goal, mode, gate)
+        operator = self._operator(gate, partial(self._note_action, task))
         running = asyncio.create_task(_look(operator, task, utterance))
         self._running = (task, running)
         self._latest[thread_id] = task
@@ -112,9 +136,32 @@ class ScreenTasks:
         task, running = self._running
         logger.info("[screen] stopping task %s of %s, asked from %s",
                     task.id, task.thread_id, asked_from)
+        if task.gate is not None:
+            task.gate.close()  # first, so an approval that arrives now is refused
         running.cancel()
         await asyncio.wait({running})
         return task.state == "stopped"  # it may have ended by itself just before
+
+    def decide(self, card_id: str, decision: Decision) -> None:
+        """The user's answer to the open card; UnknownCard when it isn't open (any more)."""
+        gate = self._running_gate()
+        if gate is None:
+            raise UnknownCard(card_id)
+        gate.decide(card_id, decision)
+
+    def pause(self, reason: PauseReason) -> None:
+        """The user took over. Nothing happens when no task drives."""
+        gate = self._running_gate()
+        if gate is not None:
+            gate.pause(reason)
+
+    def resume(self) -> None:
+        gate = self._running_gate()
+        if gate is not None:
+            gate.resume()
+
+    def _running_gate(self) -> ScreenGate | None:
+        return self._running[0].gate if self._running is not None else None
 
     async def close(self, asked_from: str) -> bool:
         """The user left god mode: stop looking, and start nothing until `reopen`, since a
@@ -145,9 +192,15 @@ class ScreenTasks:
         """The summary of the thread's last ended task."""
         return self._results.get(thread_id)
 
+    def _note_action(self, task: _ScreenTask, record: ActionRecord) -> None:
+        task.actions.append(record)
+        self._log.append(task.thread_id, task.id, record)
+
     def _finish(self, task: _ScreenTask, ended: asyncio.Task[ScreenOutcome]) -> None:
         outcome = _outcome(task, ended)
         self._running = None
+        if task.gate is not None:
+            task.gate.end()
         task.state, task.summary = outcome.state, outcome.summary
         self._results[task.thread_id] = outcome.summary
         try:

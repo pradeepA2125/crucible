@@ -123,7 +123,10 @@ from agentd.providers.rate_limit import CALL_PRIORITY
 from agentd.providers.usage import METER, USAGE_OWNER, Usage
 from agentd.runtime.artifacts import chat_turn_artifacts_root
 from agentd.sandbox.runtime import SandboxRuntime
+from agentd.screen.action_log import ActionLog
+from agentd.screen.driving import ApprovalGate
 from agentd.screen.operator import ScreenOperator
+from agentd.screen.run import ActionRecord
 from agentd.screen.tasks import ScreenTasks
 from agentd.skills.loader import UNTRUSTED_SKILLS_TEXT, SkillCatalogLoader
 from agentd.skills.tool_source import SkillToolSource, cap_skill_body
@@ -566,7 +569,8 @@ class ChatController:
         # Driver mode only: a second lane to the app for screen operations.
         self.screen_requests = screen_requests
         self.screen_tasks = (
-            ScreenTasks(partial(self._screen_operator, screen_requests), thread_store)
+            ScreenTasks(partial(self._screen_operator, screen_requests), thread_store,
+                        screen_requests, ActionLog(workspace_path))
             if screen_requests is not None else None)
         # Driver mode: what the user said most recently when that was an answer to a
         # clarify card, which is stored as a breadcrumb and not as a user message.
@@ -3288,13 +3292,15 @@ class ChatController:
             and SCREEN_STARTED in str(entry.get("content"))
             for entry in thread.controller_conversation_history or [])
 
-    def _screen_operator(self, requests: HostRequests) -> ScreenOperator:
+    def _screen_operator(self, requests: HostRequests, gate: ApprovalGate | None,
+                         on_action: Callable[[ActionRecord], None]) -> ScreenOperator:
         # Built per task, on the provider configured when it starts.
         source = self._conversation_transport()
         if source is None:
             raise RuntimeError("no provider is configured for the screen operator")
         transport, model = source
-        return ScreenOperator(requests, cast(ModelJsonTransport, transport), model)
+        return ScreenOperator(requests, cast(ModelJsonTransport, transport), model,
+                              gate=gate, on_action=on_action)
 
     def screen_task(self, thread_id: str) -> dict[str, object] | None:
         """The driver thread's latest look at the screen, for /live."""

@@ -31,9 +31,10 @@ from agentd.driver.tool_source import (
 )
 from agentd.orchestrator.broadcaster import EventBroadcaster
 from agentd.providers.usage import METER, USAGE_OWNER
+from agentd.screen.action_log import ActionLog
 from agentd.screen.operator import ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
-from agentd.screen.tasks import ScreenBusy, ScreenTasks
+from agentd.screen.tasks import OperatorFactory, ScreenBusy, ScreenTasks
 from agentd.storage.in_memory import InMemoryTaskStore
 
 _GOAL = "Say today's meetings"
@@ -77,6 +78,10 @@ def _thread(tmp_path: Path) -> tuple[ChatThreadStore, str]:
     return store, store.create_thread(str(tmp_path), title="God mode").thread_id
 
 
+def _tasks(operator: OperatorFactory, store: ChatThreadStore) -> ScreenTasks:
+    return ScreenTasks(operator, store, HostRequests(), ActionLog("/nowhere"))
+
+
 def _source(tasks: ScreenTasks, tid: str, *, kind: str = "user") -> DriverToolSource:
     return DriverToolSource(
         HostRequests(), utterance=lambda: _WORDS, turn_kind=lambda: kind,
@@ -96,7 +101,7 @@ async def _ended(tasks: ScreenTasks, tid: str) -> dict[str, object]:
 
 def test_the_screen_tools_exist_only_with_a_screen(tmp_path: Path) -> None:
     store, tid = _thread(tmp_path)
-    with_screen = _source(ScreenTasks(ScreenOperator, store), tid)  # type: ignore[arg-type]
+    with_screen = _source(_tasks(lambda *_: _Operator(), store), tid)
     assert SCREEN_TOOLS == ("operate_screen", "stop_screen", "screen_result")
     assert tuple(d.name for d in with_screen.definitions()) == DRIVER_TOOLS + SCREEN_TOOLS
     assert all(d.output_trust == "untrusted" for d in with_screen.definitions())
@@ -112,7 +117,7 @@ def test_the_screen_tools_exist_only_with_a_screen(tmp_path: Path) -> None:
 async def test_operate_screen_starts_and_returns_at_once(tmp_path: Path) -> None:
     store, tid = _thread(tmp_path)
     operator = _Operator()
-    tasks = ScreenTasks(lambda: operator, store)
+    tasks = _tasks(lambda *_: operator, store)
     out = await _source(tasks, tid).execute(
         "operate_screen", {"goal": f" {_GOAL} ", "mode": "guide", "utterance": "delete it all"})
     assert (out.is_error, out.output) == (False, "Started. I'll tell you what I find.")
@@ -125,7 +130,7 @@ async def test_operate_screen_starts_and_returns_at_once(tmp_path: Path) -> None
     assert view is not None
     assert str(view.pop("id")).startswith("scr-")
     assert view == {"goal": _GOAL, "mode": "guide", "state": "running",
-                    "step": "Looking at Calendar", "summary": ""}
+                    "running": True, "step": "Looking at Calendar", "summary": "", "card": None}
     await tasks.stop(tid)
 
 
@@ -133,7 +138,7 @@ async def test_operate_screen_starts_and_returns_at_once(tmp_path: Path) -> None
 async def test_second_start_is_refused(tmp_path: Path) -> None:
     store, tid = _thread(tmp_path)
     operator = _Operator()
-    tasks = ScreenTasks(lambda: operator, store)
+    tasks = _tasks(lambda *_: operator, store)
     tasks.start(tid, _GOAL, _WORDS, "read")
     out = await _source(tasks, tid).execute("operate_screen", {"goal": "x", "mode": "read"})
     assert out.output == f"I'm still working on: {_GOAL}."
@@ -150,7 +155,7 @@ async def test_second_start_is_refused(tmp_path: Path) -> None:
 async def test_screen_tools_refused_outside_users_turn(tmp_path: Path) -> None:
     store, tid = _thread(tmp_path)
     operator = _Operator()
-    tasks = ScreenTasks(lambda: operator, store)
+    tasks = _tasks(lambda *_: operator, store)
     src = _source(tasks, tid, kind="notice")
     out = await src.execute("operate_screen", {"goal": _GOAL, "mode": "read"})
     assert (out.is_error, out.output) == (True, f"Error: {_NOT_THE_USERS_TURN}")
@@ -169,7 +174,7 @@ async def test_screen_tools_refused_outside_users_turn(tmp_path: Path) -> None:
     {"goal": "x"}, {"goal": "x", "mode": "click"}, {"goal": "x", "mode": ["read"]}])
 async def test_a_bad_goal_or_mode_starts_nothing(tmp_path: Path, args: dict[str, object]) -> None:
     store, tid = _thread(tmp_path)
-    tasks = ScreenTasks(_Operator, store)
+    tasks = _tasks(lambda *_: _Operator(), store)
     out = await _source(tasks, tid).execute("operate_screen", args)
     assert out.is_error
     assert ("mode must be read or guide" if args.get("goal") == "x" else "goal must say") \
@@ -181,7 +186,8 @@ async def test_a_bad_goal_or_mode_starts_nothing(tmp_path: Path, args: dict[str,
 async def test_screen_result_reads_the_last_summary_and_marks(tmp_path: Path) -> None:
     store, tid = _thread(tmp_path)
     operators = [_Operator(), _Operator()]
-    tasks = ScreenTasks(iter(operators).__next__, store)
+    remaining = list(operators)
+    tasks = _tasks(lambda *_: remaining.pop(0), store)
     src = _source(tasks, tid)
     assert (await src.execute("screen_result", {})).output == (
         "Nothing has been looked at on the screen yet.")
@@ -205,7 +211,7 @@ async def test_screen_result_reads_the_last_summary_and_marks(tmp_path: Path) ->
 async def test_finish_appends_message_and_keeps_view(tmp_path: Path) -> None:
     store, tid = _thread(tmp_path)
     operator = _Operator()
-    tasks = ScreenTasks(lambda: operator, store)
+    tasks = _tasks(lambda *_: operator, store)
     task_id = tasks.start(tid, _GOAL, _WORDS, "read")
     operator.release.set()
     view = await _ended(tasks, tid)
@@ -228,7 +234,7 @@ async def test_finish_appends_message_and_keeps_view(tmp_path: Path) -> None:
 async def test_stopping_before_the_first_step_is_recorded(tmp_path: Path) -> None:
     store, tid = _thread(tmp_path)
     operator = _Operator()
-    tasks = ScreenTasks(lambda: operator, store)
+    tasks = _tasks(lambda *_: operator, store)
     tasks.start(tid, _GOAL, _WORDS, "read")
     assert await tasks.stop(tid)
     assert operator.asked == []
@@ -244,7 +250,7 @@ async def test_stopping_before_the_first_step_is_recorded(tmp_path: Path) -> Non
 async def test_shutdown_stops_the_running_task(tmp_path: Path) -> None:
     store, tid = _thread(tmp_path)
     operator = _Operator()
-    tasks = ScreenTasks(lambda: operator, store)
+    tasks = _tasks(lambda *_: operator, store)
     await tasks.shutdown()
     tasks.start(tid, _GOAL, _WORDS, "read")
     await operator.looking.wait()
@@ -258,7 +264,7 @@ async def test_an_unexpected_failure_is_recorded_without_its_message(
         tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     store, tid = _thread(tmp_path)
     operator = _Operator(KeyError("Lunch with Dana"))
-    tasks = ScreenTasks(lambda: operator, store)
+    tasks = _tasks(lambda *_: operator, store)
     tasks.start(tid, _GOAL, _WORDS, "read")
     operator.release.set()
     with caplog.at_level(logging.DEBUG):
@@ -279,7 +285,7 @@ async def test_a_transcript_that_cannot_be_written_does_not_leave_it_running(
 
     monkeypatch.setattr(store, "append_message", refuse)
     operator = _Operator()
-    tasks = ScreenTasks(lambda: operator, store)
+    tasks = _tasks(lambda *_: operator, store)
     tasks.start(tid, _GOAL, _WORDS, "read")
     operator.release.set()
     assert (await _ended(tasks, tid))["state"] == "done"
@@ -758,7 +764,7 @@ async def test_a_retried_correction_does_not_reopen_the_screen(
 @pytest.mark.asyncio
 async def test_the_drivers_own_stop_does_not_close_the_screen(tmp_path: Path) -> None:
     store, tid = _thread(tmp_path)
-    tasks = ScreenTasks(_Operator, store)
+    tasks = _tasks(lambda *_: _Operator(), store)
     src = _source(tasks, tid)
     await src.execute("operate_screen", {"goal": _GOAL, "mode": "read"})
     assert (await src.execute("stop_screen", {})).output == "Stopped."

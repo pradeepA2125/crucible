@@ -13,6 +13,7 @@ from agentd.chat.storage import ChatThreadStore
 from agentd.driver.requests import HostRequests
 from agentd.driver.routes import build_driver_router
 from agentd.driver.thread import DRIVER_THREAD_TITLE
+from agentd.screen.action_log import ActionLog
 from agentd.screen.operator import ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
 from agentd.screen.tasks import ScreenClosed, ScreenTasks
@@ -126,7 +127,7 @@ def _two_lane_app(tmp_path: Path) -> tuple[FastAPI, HostRequests, HostRequests]:
     app = FastAPI()
     app.include_router(build_driver_router(
         projects, store, str(tmp_path), screen_requests=screen,
-        screen_tasks=ScreenTasks(_Looking, store)))
+        screen_tasks=ScreenTasks(lambda *_: _Looking(), store, screen, ActionLog("/nowhere"))))
     return app, projects, screen
 
 
@@ -186,7 +187,7 @@ async def test_screen_stop_ends_the_running_task(tmp_path: Path) -> None:
     store = ChatThreadStore(tmp_path / "chat.sqlite3")
     thread_id = store.create_thread(str(tmp_path), title="God mode").thread_id
     operator = _Looking()
-    tasks = ScreenTasks(lambda: operator, store)
+    tasks = ScreenTasks(lambda *_: operator, store, HostRequests(), ActionLog("/nowhere"))
     app = FastAPI()
     app.include_router(build_driver_router(
         HostRequests(), store, str(tmp_path), screen_requests=HostRequests(), screen_tasks=tasks))
@@ -202,6 +203,27 @@ async def test_screen_stop_ends_the_running_task(tmp_path: Path) -> None:
         tasks.start(thread_id, "read Safari", "what does Safari say?", "read")
 
 
+@pytest.mark.asyncio
+async def test_what_the_user_does_when_no_task_runs(tmp_path: Path) -> None:
+    app, _, _ = _two_lane_app(tmp_path)
+    assert await _post(app, "/screen/pause", {"reason": "user_input"}) == (200, {})
+    assert await _post(app, "/screen/pause", {"reason": "secure_input"}) == (200, {})
+    assert await _post(app, "/screen/resume", {}) == (200, {})
+    approve = {"card_id": "c1", "decision": "approve"}
+    assert (await _post(app, "/screen/decision", approve))[0] == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("path", "body"), [
+    ("pause", {}), ("pause", {"reason": "bored"}),
+    ("decision", {"decision": "approve"}), ("decision", {"card_id": 7, "decision": "approve"}),
+    ("decision", {"card_id": "c1", "decision": "yes"})])
+async def test_a_malformed_screen_message_is_422(
+        tmp_path: Path, path: str, body: dict[str, object]) -> None:
+    app, _, _ = _two_lane_app(tmp_path)
+    assert (await _post(app, f"/screen/{path}", body))[0] == 422
+
+
 def test_every_driver_route_is_a_post(tmp_path: Path) -> None:
     """A GET must never write (cross-site GETs carry no Origin). Taking requests and
     creating the thread both change state, so nothing here is a GET."""
@@ -213,7 +235,8 @@ def test_every_driver_route_is_a_post(tmp_path: Path) -> None:
             if getattr(route, "path", "").startswith("/v1/driver")} == {
         "/v1/driver/requests/take", "/v1/driver/requests/{request_id}/result",
         "/v1/driver/screen/requests/take", "/v1/driver/screen/requests/{request_id}/result",
-        "/v1/driver/screen/stop", "/v1/driver/thread", "/v1/driver/thread/reset"}
+        "/v1/driver/screen/stop", "/v1/driver/screen/decision", "/v1/driver/screen/pause",
+        "/v1/driver/screen/resume", "/v1/driver/thread", "/v1/driver/thread/reset"}
 
 
 @pytest.mark.asyncio

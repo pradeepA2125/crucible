@@ -3,12 +3,27 @@ asks for the reserved conversation. Every route is a POST: taking requests and c
 thread change state, and a GET must never write (backend auth spec §4)."""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 
 from agentd.chat.storage import ChatThreadStore
 from agentd.driver.requests import AlreadyAnswered, HostRequests, UnknownRequest
 from agentd.driver.thread import driver_thread_id, reset_driver_thread
+from agentd.screen.driving import Decision
+from agentd.screen.gate import PauseReason, UnknownCard, UnusableChange
 from agentd.screen.tasks import ScreenTasks
+
+
+class _DecisionBody(BaseModel):
+    card_id: str
+    decision: Literal["approve", "reject", "change"]
+    text: str = ""
+
+
+class _PauseBody(BaseModel):
+    reason: PauseReason
 
 
 def _add_request_routes(router: APIRouter, requests: HostRequests, base: str) -> None:
@@ -48,6 +63,35 @@ def _add_request_routes(router: APIRouter, requests: HostRequests, base: str) ->
         return {}
 
 
+def _add_screen_routes(router: APIRouter, tasks: ScreenTasks) -> None:
+    """What the user does while a task uses their screen, as the app reports it."""
+
+    @router.post("/screen/stop")
+    async def stop_screen() -> dict[str, bool]:
+        """The user left god mode: nothing may go on reading their screen."""
+        return {"stopped": await tasks.close("the app")}
+
+    @router.post("/screen/decision")
+    async def decide(body: _DecisionBody) -> dict[str, object]:
+        try:
+            tasks.decide(body.card_id, Decision(body.decision, body.text))
+        except UnusableChange as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except UnknownCard as exc:
+            raise HTTPException(status_code=404, detail="this card is not open") from exc
+        return {}
+
+    @router.post("/screen/pause")
+    async def pause_screen(body: _PauseBody) -> dict[str, object]:
+        tasks.pause(body.reason)
+        return {}
+
+    @router.post("/screen/resume")
+    async def resume_screen() -> dict[str, object]:
+        tasks.resume()
+        return {}
+
+
 def build_driver_router(requests: HostRequests, store: ChatThreadStore,
                         workspace: str, *,
                         screen_requests: HostRequests | None = None,
@@ -59,10 +103,7 @@ def build_driver_router(requests: HostRequests, store: ChatThreadStore,
         _add_request_routes(router, screen_requests, "/screen/requests")
 
     if screen_tasks is not None:
-        @router.post("/screen/stop")
-        async def stop_screen() -> dict[str, bool]:
-            """The user left god mode: nothing may go on reading their screen."""
-            return {"stopped": await screen_tasks.close("the app")}
+        _add_screen_routes(router, screen_tasks)
 
     @router.post("/thread")
     async def current_thread() -> dict[str, str]:
