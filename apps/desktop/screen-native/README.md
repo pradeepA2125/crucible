@@ -64,7 +64,7 @@ Everything but `open` names the `observation` it was chosen from. `reason` is on
 | `reason` | Meaning |
 |---|---|
 | `paused` | Not driving, a card waits, the user took over, or the task was stopped |
-| `window_changed` | A later look, another window in front (also one with the same title and place), or the cursor moved |
+| `window_changed` | A later look, another window in front (also one with the same title and place), the cursor moved, or the keyboard layout changed before a letter shortcut |
 | `secure_input` | A password is being entered somewhere |
 | `refused` | An app Crucible only reads (terminals, code editors, System Settings, …) or a password field |
 | `gone` | The element is no longer there, or has another role or label |
@@ -87,7 +87,7 @@ Everything but `open` names the `observation` it was chosen from. `reason` is on
 ## Taking over
 
 `drive` says what the user's input means. `on`: Crucible is acting. `resting`: a card waits or the task
-is paused; nothing is acted on, but Esc is watched, so it needs the permission as `on` does. `off`: the task is over and nothing is watched. Send `off` at the end of every
+is paused; nothing is acted on, but Esc is watched, so it needs the permission as `on` does. `off`: the task is over and nothing is watched. A `drive` answered with an error stops acting until `off`. Send `off` at the end of every
 task: it also clears a stop. Between `on` and `off` these lines can come at any time:
 
 | Line | When |

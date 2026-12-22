@@ -15,7 +15,8 @@ struct Actor {
 
     private static let readSeconds: TimeInterval = 2
     private static let settleSeconds: TimeInterval = 1.5
-    private static let pollSeconds: TimeInterval = 0.05
+    /// For macOS to switch the keyboard layout after another app came to the front.
+    private static let layoutSettleSeconds: TimeInterval = 0.2
     /// Slow enough that Esc stops a longer text on its way.
     private static let chunkPauseSeconds: TimeInterval = 0.03
     private static let launchSeconds: TimeInterval = 15
@@ -109,7 +110,8 @@ struct Actor {
     private func bringForward(_ look: Look, _ step: Step) throws {
         if isInFront(look) { return }
         try guarded(step) { NSRunningApplication(processIdentifier: look.app.pid)?.activate() }
-        guard wait(until: { isInFront(look) }) else { throw impossible("\(look.app.name) couldn't be brought to the front.") }
+        guard try wait(step, until: { isInFront(look) }) else { throw impossible("\(look.app.name) couldn't be brought to the front.") }
+        Thread.sleep(forTimeInterval: Actor.layoutSettleSeconds)
         try check(step)
     }
 
@@ -117,13 +119,12 @@ struct Actor {
         NSWorkspace.shared.frontmostApplication?.processIdentifier == look.app.pid
     }
 
-    private func wait(until isDone: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(Actor.settleSeconds)
-        while !isDone() {
-            if Date() >= deadline { return false }
-            Thread.sleep(forTimeInterval: Actor.pollSeconds)
-        }
-        return true
+    private func interrupted(_ step: Step) -> ActionRefusal? {
+        interruption(isSecureInputOn: IsSecureEventInputEnabled, isAllowed: { control.allows(step.permit) })
+    }
+
+    private func wait(_ step: Step, until isDone: () -> Bool) throws -> Bool {
+        try waitUntil(seconds: Actor.settleSeconds, interruption: { interrupted(step) }, isDone: isDone)
     }
 
     // MARK: Actions
@@ -232,11 +233,17 @@ struct Actor {
     // MARK: Keyboard
 
     private func send(_ chord: KeyChord, _ look: Look, _ step: Step) throws {
-        guard let keys = poster.chord(chord, to: look.app.pid) else { throw impossible("That key isn't on this keyboard layout.") }
         try bringForward(look, step)
+        // Only now: the layout can be another one for each app, and ⌘A of one is ⌘Q of another.
+        guard let key = poster.resolve(chord.key) else { throw impossible("That key isn't on this keyboard layout.") }
+        let keys = try ready(poster.chord(chord, key: key, to: look.app.pid))
         try guarded(step, slowChecks: {
             try checkFocus(look)
             try check(step)
+        }, quickChecks: {
+            guard poster.isCurrent(key) else {
+                throw ActionRefusal(reason: .windowChanged, sentence: "The keyboard layout changed, so Crucible did nothing.")
+            }
         }, post: keys.post)
     }
 
@@ -267,14 +274,17 @@ struct Actor {
         try guarded(step, slowChecks: { try check(step) }) {
             AXUIElementSetAttributeValue(field.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
-        guard wait(until: { hasCursor(field, look) }) else {
+        guard try wait(step, until: { hasCursor(field, look) }) else {
             throw impossible("The cursor couldn't be put in that field, so nothing was typed.")
         }
         let hadText = try placeCursor(in: field, selectAll: replace, look, step)
         if text.isEmpty {
             // Emptying a field that already is empty needs no key.
             guard replace, hadText else { return }
-            let clear = try ready(KeyChord.parse("delete").flatMap { poster.chord($0, to: look.app.pid) })
+            guard let chord = KeyChord.parse("delete"), let key = poster.resolve(chord.key) else {
+                throw impossible("Crucible couldn't do that.")
+            }
+            let clear = try ready(poster.chord(chord, key: key, to: look.app.pid))
             return try guarded(step, slowChecks: { try checkCursor(in: field, look) }, post: clear.post)
         }
         for part in typingSteps(text) {
@@ -315,7 +325,7 @@ struct Actor {
         try guarded(step, slowChecks: { try checkCursor(in: field, look) }) {
             AXUIElementSetAttributeValue(field.element, kAXSelectedTextRangeAttribute as CFString, value)
         }
-        let isPlaced = wait(until: {
+        let isPlaced = try wait(step, until: {
             field.selection.map { $0.location == wanted.location && $0.length == wanted.length } ?? false
         })
         if !isPlaced { throw impossible("The cursor couldn't be placed in that field, so nothing was typed.") }
@@ -359,10 +369,11 @@ struct Actor {
             }
         }
         guard finished.wait(timeout: .now() + Actor.launchSeconds) == .success, let pid = opened.pid else {
-            throw impossible("\(app.name) didn't open.")
+            throw interrupted(step) ?? impossible("\(app.name) didn't open.")
         }
         // An app without a window yet is still an opened app; the next look tells.
-        _ = wait(until: { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid })
+        // A takeover doesn't undo that, so it isn't a refusal here; the next action gets it.
+        _ = try? wait(step, until: { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid })
     }
 }
 

@@ -5,6 +5,39 @@ import ScreenCore
 /// Every event the helper posts carries this, so the takeover monitor can tell it from the user's.
 let postedEventTag: Int64 = 0x43525543
 
+/// Counts changes of the keyboard layout, so a key chosen for one layout isn't sent under another.
+/// macOS can switch it with the app in front.
+final class LayoutWatch: NSObject {
+    private let lock = NSLock()
+    private var changes = 0
+
+    /// Call on the main thread, where the notifications then arrive.
+    func start() {
+        // Distributed notifications are held back from an app that isn't active, which this one never is.
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(layoutChanged), name: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil, suspensionBehavior: .deliverImmediately)
+    }
+
+    var version: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return changes
+    }
+
+    @objc private func layoutChanged() {
+        lock.lock()
+        defer { lock.unlock() }
+        changes += 1
+    }
+}
+
+/// `layout` is the version of the layout it was looked up in; nil for a key that is the same in all.
+struct ResolvedKey {
+    let code: CGKeyCode
+    let layout: Int?
+}
+
 /// Events that only have to be sent. They are made before the last checks: making them can wait for
 /// the main thread or fail, and nothing may come between the checks and the sending.
 struct ReadyInput {
@@ -14,14 +47,16 @@ struct ReadyInput {
 
 /// Makes input events. Its own source: keys the user is holding don't mix into them.
 ///
-/// Nil means macOS didn't make the event, or the keyboard layout has no such key.
+/// Nil means macOS didn't make the event.
 struct EventPoster {
     private let source: CGEventSource
+    private let layout: LayoutWatch
 
-    init?() {
+    init?(layout: LayoutWatch) {
         guard let source = CGEventSource(stateID: .privateState) else { return nil }
         source.userData = postedEventTag
         self.source = source
+        self.layout = layout
     }
 
     /// Text and keys go to one process, not to whatever has the keyboard: when the user or a
@@ -34,12 +69,23 @@ struct EventPoster {
         }
     }
 
-    func chord(_ chord: KeyChord, to pid: pid_t) -> ReadyInput? {
-        guard let code = keyCode(chord.key) else { return nil }
+    /// Nil when the current layout has no such key. Look it up with the app in front.
+    func resolve(_ key: KeyChord.Key) -> ResolvedKey? {
+        if let code = fixedKeyCode(key) { return ResolvedKey(code: code, layout: nil) }
+        // The input source functions are for the main thread; acting happens on another. A change is
+        // noted there too, so the version belongs to the layout that is read.
+        return DispatchQueue.main.sync {
+            letterKeyCode(key.rawValue).map { ResolvedKey(code: $0, layout: layout.version) }
+        }
+    }
+
+    func isCurrent(_ key: ResolvedKey) -> Bool { key.layout == nil || key.layout == layout.version }
+
+    func chord(_ chord: KeyChord, key resolved: ResolvedKey, to pid: pid_t) -> ReadyInput? {
         var flags: CGEventFlags = []
         if chord.command { flags.insert(.maskCommand) }
         if chord.shift { flags.insert(.maskShift) }
-        return key(code, text: nil, flags: flags, to: pid)
+        return key(resolved.code, text: nil, flags: flags, to: pid)
     }
 
     private func key(_ code: CGKeyCode, text: String?, flags: CGEventFlags, to pid: pid_t) -> ReadyInput? {
@@ -83,7 +129,7 @@ struct EventPoster {
     }
 }
 
-private func keyCode(_ key: KeyChord.Key) -> CGKeyCode? {
+private func fixedKeyCode(_ key: KeyChord.Key) -> CGKeyCode? {
     switch key {
     case .return: return CGKeyCode(kVK_Return)
     case .escape: return CGKeyCode(kVK_Escape)
@@ -98,9 +144,7 @@ private func keyCode(_ key: KeyChord.Key) -> CGKeyCode? {
     case .home: return CGKeyCode(kVK_Home)
     case .end: return CGKeyCode(kVK_End)
     case .delete: return CGKeyCode(kVK_Delete)
-    case .a, .d, .f, .k, .l, .n, .r, .t, .z:
-        // The input source functions are for the main thread; acting happens on another.
-        return Thread.isMainThread ? letterKeyCode(key.rawValue) : DispatchQueue.main.sync { letterKeyCode(key.rawValue) }
+    case .a, .d, .f, .k, .l, .n, .r, .t, .z: return nil
     }
 }
 

@@ -21,6 +21,8 @@ let monitor = InputMonitor(control: control) { event in
     send(.event(event))
 }
 let answers = NSLock()
+let layoutWatch = LayoutWatch()
+layoutWatch.start()
 Observer.limitReadTime()
 
 func send(_ response: Response) {
@@ -39,7 +41,7 @@ final class Worker {
     /// The last look that was answered with an observation: a point and an action are chosen from it.
     private var look: Look?
     private var lookCount = 0
-    private let poster = EventPoster()
+    private let poster = EventPoster(layout: layoutWatch)
 
     func handle(_ request: Request, permit: DriveControl.Permit?) {
         switch request {
@@ -130,14 +132,21 @@ func receive(_ request: Request) {
     }
 }
 
+/// `drive` failed: nothing may go on acting in the state before it either.
+func refuseDriving(_ id: String, _ sentence: String) {
+    control.halt()
+    DispatchQueue.main.async { overlay.hideMarker() }
+    send(.error(id: id, error: sentence))
+}
+
 func drive(_ id: String, _ state: DriveState) {
     // For `resting` too: Esc must be seen while a card waits, and `resume` goes on to acting from there.
     // So whenever the state isn't `off`, the monitor runs.
     if state != .off {
-        guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
+        guard AXIsProcessTrusted() else { return refuseDriving(id, Observer.permissionError) }
         // Watching first: nothing may be done that the user couldn't interrupt.
         guard DispatchQueue.main.sync(execute: { monitor.start() }) else {
-            return send(.error(id: id, error: "Crucible couldn't watch for you taking over, so it won't act."))
+            return refuseDriving(id, "Crucible couldn't watch for you taking over, so it won't act.")
         }
     }
     control.set(state, at: uptime())

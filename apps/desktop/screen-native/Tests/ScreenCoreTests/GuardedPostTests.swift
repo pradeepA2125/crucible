@@ -49,6 +49,32 @@ final class GuardedPostTests: XCTestCase {
         XCTAssertEqual(run(slow: { isSecure = true; throw moved })?.reason, .secureInput)
     }
 
+    // MARK: Waiting
+
+    private func wait(interruptedAt: Int? = nil, doneAt: Int? = nil) throws -> (isDone: Bool, polls: Int) {
+        var time = 0.0, polls = 0
+        let isDone = try waitUntil(seconds: 1, now: { Date(timeIntervalSince1970: time) }, sleep: { time += $0; polls += 1 },
+                                   interruption: { interruptedAt.map { polls >= $0 } == true ? moved : nil },
+                                   isDone: { doneAt.map { polls >= $0 } == true })
+        return (isDone, polls)
+    }
+
+    func testWaitingEndsWhenDoneOrOutOfTime() throws {
+        XCTAssertTrue(try wait(doneAt: 0) == (true, 0))
+        XCTAssertTrue(try wait(doneAt: 3) == (true, 3))
+        XCTAssertFalse(try wait().isDone)
+    }
+
+    func testATakeoverEndsTheWaitWithItsOwnReason() {
+        XCTAssertThrowsError(try wait(interruptedAt: 2)) { XCTAssertEqual($0 as? ActionRefusal, moved) }
+    }
+
+    func testWhatInterrupts() {
+        XCTAssertNil(interruption(isSecureInputOn: { false }, isAllowed: { true }))
+        XCTAssertEqual(interruption(isSecureInputOn: { true }, isAllowed: { true })?.reason, .secureInput)
+        XCTAssertEqual(interruption(isSecureInputOn: { true }, isAllowed: { false })?.reason, .paused)
+    }
+
     // MARK: The pointer
 
     private let refusals = RefusalList(ownPid: 100, ancestry: { [$0] })
