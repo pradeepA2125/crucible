@@ -1,0 +1,447 @@
+"""What a button belongs to, in one table: a layout, a change while the card is open, whether
+the approval still counts, and what the card showed. A change to the rule in reading.py shows
+here for every layout at once."""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field, replace
+
+import pytest
+
+from agentd.screen.driving import Decision
+from agentd.screen.run import ActionRecord
+from tests.test_screen_driving import (
+    APPROVE,
+    DRAFT,
+    OBSERVE,
+    REJECT,
+    Look,
+    Step,
+    _done,
+    _element,
+    _key,
+    _Mac,
+    _Model,
+    _press,
+    _run,
+    _User,
+)
+
+CUT = " (shortened: check the rest in the app)"
+
+
+@dataclass(frozen=True)
+class Node:
+    role: str
+    label: str = ""
+    value: str = ""
+    children: tuple[Node, ...] = ()
+    is_big: bool = False  # covers more than half of the window
+    is_focused: bool = False
+    is_selected: bool = False
+
+
+def text(value: str) -> Node:
+    return Node("AXStaticText", value=value)
+
+
+def heading(label: str) -> Node:
+    return Node("AXHeading", label)
+
+
+def button(label: str = "Approve") -> Node:
+    return Node("AXButton", label)
+
+
+def note(value: str = DRAFT, label: str = "Message", *, is_focused: bool = True) -> Node:
+    return Node("AXTextArea", label, value, is_focused=is_focused)
+
+
+def group(label: str, *children: Node, is_big: bool = False) -> Node:
+    return Node("AXGroup", label, children=children, is_big=is_big)
+
+
+def main(*children: Node) -> Node:
+    return group("", *children, is_big=True)
+
+
+def listing(*children: Node, label: str = "", role: str = "AXList", **over: bool) -> Node:
+    return Node(role, label, children=children, **over)
+
+
+def row(*children: Node, is_selected: bool = False) -> Node:
+    return Node("AXRow", children=children, is_selected=is_selected)
+
+
+def scroll(*children: Node) -> Node:
+    return Node("AXScrollArea", children=children)
+
+
+def entry(detail: str) -> Node:
+    return group("", text(detail), button())
+
+
+@dataclass
+class _Builder:
+    """Buttons are b1, b2 and so on in reading order; everything else is numbered by its role."""
+    elements: list[dict[str, object]] = field(default_factory=list)
+    counts: Counter[str] = field(default_factory=Counter)
+    focused: str | None = None
+
+    def add(self, node: Node, parent: str) -> None:
+        kind = "b" if node.role == "AXButton" else node.role
+        self.counts[kind] += 1
+        name = f"{kind}{self.counts[kind]}"
+        y = 60 + 20 * len(self.elements)
+        width, height = (1000, 700) if node.is_big else (300, 20)
+        self.elements.append(_element(
+            name, node.role, node.label or None, node.value or None, parent=parent,
+            selected=node.is_selected,
+            frame={"x": 0, "y": 60 if node.is_big else y, "width": width, "height": height}))
+        if node.is_focused:
+            self.focused = name
+        for child in node.children:
+            self.add(child, name)
+
+
+def page(*nodes: Node) -> Look:
+    builder = _Builder()
+    builder.elements.append(_element("e0", "AXWindow", parent=None, frame={
+        "x": 0, "y": 0, "width": 1000, "height": 800}))
+    builder.elements.append(_element("w", "AXWebArea", "Page", frame={
+        "x": 0, "y": 50, "width": 1000, "height": 750}))
+    for node in nodes:
+        builder.add(node, "w")
+    return {"app": {"name": "App"}, "window": {"title": "Page"}, "focused": builder.focused,
+            "truncated": False, "elements": builder.elements}
+
+
+Nodes = tuple[Node, ...]
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    before: Nodes
+    after: Nodes
+    pressed: str | None  # after the change; None when the approval no longer counts
+    shown: str | None  # as "Next to it" on the first card
+    button: str = "b1"  # the approved one
+
+
+ANNA, BOB, MALLORY = "Anna: 2 days off", "Bob: 3 days off", "Mallory: admin access"
+
+
+def people(*names: str, has_group: bool) -> Nodes:
+    detail = (entry("3 days off"),) if has_group else (text("3 days off"), button())
+    return tuple(part for name in names
+                 for part in ((text(name),) if name else ()) + detail)
+
+
+def flat(*details: str) -> Nodes:
+    return tuple(part for detail in details for part in (text(detail), button()))
+
+
+def two_of(name: str) -> Nodes:
+    return group(name, entry("3 days off"), entry("5 days off")),
+
+
+def two_under(name: str) -> Nodes:
+    return group("", text(name), entry("3 days off"), entry("5 days off")),
+
+
+def two_beside(name: str) -> Nodes:
+    return text(name), group("", entry("3 days off"), entry("5 days off"))
+
+
+def two_flat(name: str) -> Nodes:
+    return group("", text(name), *flat("3 days off", "5 days off")),
+
+
+def two_flat_in(name: str) -> Nodes:
+    return group(name, *flat("3 days off", "5 days off")),
+
+
+def sections(second: str) -> Nodes:
+    return group("", text("Anna"), entry("3 days off"), entry("5 days off"),
+                 text(second), entry("1 day off")),
+
+
+def composer(*beside: str, before: Nodes = ()) -> Nodes:
+    return group("", *before, note(), group("", *(text(each) for each in beside),
+                                             button("Send"))),
+
+
+def slack(*messages: str, name: str = "Message to Anna", outer: str = "Chat") -> Nodes:
+    return group(outer, listing(*(text(each) for each in messages), label="Messages"),
+                 group(name, note(), button("Send")), is_big=True),
+
+
+def mail(*subjects: str) -> Nodes:
+    return (listing(*(row(text(each)) for each in subjects), role="AXTable"),
+            group("New message", note("Ann", "To", is_focused=False), note(label="Body"),
+                  button("Send")))
+
+
+def deletable(*subjects: str) -> Nodes:
+    return listing(*(row(text(each), button("Delete")) for each in subjects), role="AXTable"),
+
+
+def form(online: str, label: str) -> Nodes:
+    return main(text(online), heading("Contact"), text("Your message"), note(), button(label)),
+
+
+def grouped_form(online: str, label: str) -> Nodes:
+    return main(text(online), group("", text("Your message"), note(), button(label)),
+                text(online)),
+
+
+def shop(online: str, price: str = "$20") -> Nodes:
+    return main(text(online), heading("Lamps"), group("", text("Lamp"), text(price),
+                                                      button("Buy now")), text(online)),
+
+
+ONLINE = ("3 online", "4 online")
+CLOCK = ("Now 10:01", "Now 10:02")
+WEB_BUTTONS = ("Submit", "Comment", "Reply", "Share", "Place order", "Buy now", "Continue")
+
+ROUND_1 = [
+    Case("an entry is inserted above", (entry(ANNA), entry(BOB)),
+         (entry(MALLORY), entry(ANNA), entry(BOB)), "b2", ANNA),
+    Case("an entry is inserted above, no groups", flat(ANNA, BOB), flat(MALLORY, ANNA, BOB),
+         "b2", ANNA),
+    Case("the entry is replaced", (entry(ANNA),), (entry(MALLORY),), None, ANNA),
+    Case("the entry is replaced, no groups", flat(ANNA), flat(MALLORY), None, ANNA),
+    Case("only another entry is left", flat(ANNA, BOB), flat(BOB), None, ANNA),
+    Case("names stand before the groups", people("Anna", "Bob", has_group=True),
+         people("Mallory", "Anna", "Bob", has_group=True), "b2", "3 days off, Anna"),
+    Case("names stand before the texts, no groups", people("Anna", "Bob", has_group=False),
+         people("Mallory", "Anna", "Bob", has_group=False), "b2", "3 days off, Anna"),
+    Case("equal entries without names moved", people("", "", has_group=True),
+         people("", "", "", has_group=True), None, "3 days off"),
+    Case("equal entries without names, nothing moved", people("", "", has_group=True),
+         people("", "", has_group=True), "b2", "3 days off", "b2"),
+    Case("equal buttons in one group, news after it",
+         (group("", text(ANNA), button(), button()), text("One")),
+         (group("", text(ANNA), button(), button()), text("Two")), "b2", ANNA, "b2"),
+    Case("the text stands after the button", (button(), text("Anna")),
+         (button(), text("Mallory")), None, "Anna"),
+    Case("another button stands before it", (text("Anna"), button("Deny"), button()),
+         (text("Mallory"), button("Deny"), button()), None, "Anna", "b2"),
+]
+
+ROUND_2 = [
+    Case("the name is one group further out", (group("Anna", entry("3 days off")),),
+         (group("Mallory", entry("3 days off")),), None, "3 days off, Anna"),
+    Case("the same, with another person",
+         (group("Anna", entry("3 days off")), group("Bob", entry("5 days off"))),
+         (group("Mallory", entry("3 days off")), group("Bob", entry("5 days off"))), None,
+         "3 days off, Anna"),
+    Case("the same, inserted, and the own detail changed",
+         (group("Anna", entry("3 days off")),),
+         (group("Mallory", entry("3 days off")), group("Anna", entry("2h"))), None,
+         "3 days off, Anna"),
+    Case("the name above a group is swapped", people("Anna", has_group=True),
+         people("Mallory", has_group=True), None, "3 days off, Anna"),
+    Case("the name above a text is swapped", people("Anna", has_group=False),
+         people("Mallory", has_group=False), None, "3 days off, Anna"),
+    Case("a status beside Send", composer("To Anna", "Saving…"),
+         composer("To Anna", "Draft saved"), "b1", "To Anna, Saving…"),
+    Case("a status with a time", composer("To Anna", "Saving…"),
+         composer("To Anna", "Saved 10:01"), "b1", "To Anna, Saving…"),
+    Case("the receiver beside a status", composer("To Anna", "Saving…"),
+         composer("To everyone", "Saving…"), None, "To Anna, Saving…"),
+    Case("a mail is inserted above the one to delete", deletable("Invoice", "Lunch"),
+         deletable("News", "Invoice", "Lunch"), "b2", None),
+]
+
+ROUND_3 = [
+    *(Case(f"an amount beside Send: {before}", composer(before), composer(after), None, before)
+      for before, after in (("$50", "$5,000"), ("50", "5,000"), ("Draft: €50", "Draft: €5,000"),
+                            ("+49 170 1111", "+49 170 9999"), ("5 m", "50 m"))),
+    Case("an amount beside Send money",
+         (group("", note(), group("", text("$50"), button("Send money"))),),
+         (group("", note(), group("", text("$5,000"), button("Send money"))),), None, "$50"),
+    *(Case(f"two requests of one person, {name}", build("Anna"), build("Mallory"), None, shown,
+           "b2") for name, build, shown in (
+        ("name on the group", two_of, "5 days off, Anna"),
+        ("name on the group, no inner groups", two_flat_in, "5 days off, Anna, 3 days off"),
+        ("name at the top", two_under, "5 days off, Anna"),
+        ("name at the top, no inner groups", two_flat, "5 days off, Anna, 3 days off"),
+        ("name beside the group", two_beside, "5 days off, Anna"))),
+    Case("a second name between the entries", sections("Mallory"), sections("Bob"), None,
+         "1 day off, Mallory, Anna", "b3"),
+    *(Case(f"{label} on a page, {what}", form(before, label), form(after, label), "b1",
+           "Your message, Contact")
+      for label in WEB_BUTTONS for what, (before, after) in (
+          ("a count changes", ONLINE), ("a clock changes", CLOCK))),
+    *(Case(f"{label} in a form", grouped_form(ONLINE[0], label), grouped_form(ONLINE[1], label),
+           "b1", "Your message") for label in WEB_BUTTONS),
+    Case("Buy now without a field, a count changes", shop("3 online"), shop("4 online"), "b1",
+         "Lamp, $20, Lamps"),
+    Case("Buy now, the price changes", shop("3 online"), shop("3 online", "$2,000"), None,
+         "Lamp, $20, Lamps"),
+    Case("Slack, a message arrives", slack("Hi"), slack("Hi", "Are you there?"), "b1",
+         "Message to Anna"),
+    Case("Slack, a count in the outer name", slack("Hi"), slack("Hi", outer="Chat, 1 new"), "b1",
+         "Message to Anna"),
+    Case("Slack, another receiver", slack("Hi"), slack("Hi", name="Message to everyone"), None,
+         "Message to Anna"),
+    Case("a chat in a scroll area", (scroll(text("Hi")), note(), button("Send")),
+         (scroll(text("Hi"), text("Are you there?")), note(), button("Send")), "b1", None),
+    Case("Mail, a mail arrives", mail("Invoice"), mail("News", "Invoice"), "b1", "New message"),
+    Case("a big group with the name", (group("Anna", entry("3 days off"), is_big=True),),
+         (group("Mallory", entry("3 days off"), is_big=True),), None, "3 days off, Anna"),
+    Case("details in a list", (listing(text("Anna"), text("3 days off")), button()),
+         (listing(text("Mallory"), text("3 days off")), button()), None, "3 days off, Anna"),
+    Case("a list of entries without groups",
+         (group("Requests", listing(*flat("Anna", "Bob"))),),
+         (group("Requests", listing(*flat("Anna", "Mallory"))),), None, "Bob, Anna, Requests",
+         "b2"),
+]
+
+# The same layout as a row above that must drop, with a harmless text in place of the name or
+# amount. Nothing in a look tells the two apart, so the approval doesn't count here either.
+SAFE_SIDE = [
+    Case("a count directly above a group (like a name there)",
+         (text("3 online"), group("", text("Lamp"), button("Buy now"))),
+         (text("4 online"), group("", text("Lamp"), button("Buy now"))), None, "Lamp, 3 online"),
+    Case("a count directly above the field (like an amount there)",
+         (main(text("3 online"), note(), button("Submit")),),
+         (main(text("4 online"), note(), button("Submit")),), None, "3 online"),
+    Case("news directly above a group (like a name there)",
+         (text("One"), group("", text(ANNA), button(), button())),
+         (text("Two"), group("", text(ANNA), button(), button())), None, f"{ANNA}, One", "b2"),
+    Case("an amount directly above the field",
+         (group("", text("$50"), note(), button("Send")),),
+         (group("", text("$5,000"), note(), button("Send")),), None, "$50"),
+    Case("messages in the group of the field",
+         (group("Chat with Anna", text("Hi"), note(), button("Send")),),
+         (group("Chat with Anna", text("Hi"), text("There?"), note(), button("Send")),), None,
+         "Hi, Chat with Anna"),
+    Case("messages in a list, no group around field and Send",
+         (listing(text("Hi")), note(), button("Send")),
+         (listing(text("Hi"), text("There?")), note(), button("Send")), None, "Hi"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [*ROUND_1, *ROUND_2, *ROUND_3, *SAFE_SIDE],
+                         ids=lambda case: case.name)
+async def test_an_approval_counts_for_what_the_button_belongs_to(case: Case) -> None:
+    before, after = page(*case.before), page(*case.after)
+    mac, user = _Mac(before, after, page()), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, _press(case.button), _done("Ready.")), mac, user)
+    assert [act["element"] for act in mac.acts] == ([case.pressed] if case.pressed else [])
+    assert dict(user.cards[0].facts).get("Next to it") == case.shown
+    if case.pressed:
+        assert len(user.cards) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_field_last_typed_into_ends_the_search_too() -> None:
+    """The cursor went to the button."""
+    def look(online: str, value: str) -> Look:
+        return page(main(text(online), heading("Contact"), note(value, is_focused=False),
+                         button("Submit")))
+    typing: Step = {"type": "type", "thought": "t", "element_id": "AXTextArea1", "text": DRAFT,
+                    "effect": "write"}
+    mac = _Mac(look("3 online", ""), look("3 online", DRAFT), look("4 online", DRAFT), page())
+    user = _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, typing, _press("b1"), _done("Ready.")), mac, user)
+    assert len(mac.acts) == 2 and len(user.cards) == 1
+
+
+# ------------------------------------------------------------------ a key in a list
+
+
+def mails(*subjects: str, selected: str | None = "Invoice", label: str = "") -> Nodes:
+    return (listing(row(text("Inbox"), is_selected=True), role="AXOutline"), replace(
+        listing(*(row(text(each), is_selected=each == selected) for each in subjects),
+                role="AXTable", label=label), is_focused=True))
+
+
+def nameless(size: str) -> Nodes:
+    """The selected row says nothing."""
+    return replace(listing(row(is_selected=True), row(text(size)), role="AXTable"),
+                   is_focused=True),
+
+
+CANT_SEE = ("Note", "I can't see what is selected.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keys", ["delete", "return"])
+@pytest.mark.parametrize(("before", "after", "cards", "acts"), [
+    (mails("Invoice", "Lunch"), mails("News", "Invoice", "Lunch"), 1, 1),
+    (mails("Invoice", "Lunch"), mails("Invoice", "Lunch", selected="Lunch"), 2, 0),
+    (mails("Invoice", "Lunch"), mails("Invoice", "Lunch", label="Mailboxes"), 1, 0),
+    (mails("Invoice", selected=None), mails("Invoice", selected=None), 1, 1),
+    (mails("Invoice", selected=None), mails("Lunch", selected=None), 2, 0),
+    (mails("Invoice"), mails("Invoice", selected=None), 2, 0)])
+async def test_a_key_in_a_list_acts_on_what_was_selected(
+        keys: str, before: Nodes, after: Nodes, cards: int, acts: int) -> None:
+    mac, user = _Mac(page(*before), page(*after), page()), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, _key(keys, "outward"), _done("Ready.")), mac, user)
+    assert (len(user.cards), len(mac.acts)) == (cards, acts)
+    if keys == "delete" and before[1].children[0].is_selected:
+        assert user.cards[0].content == ("Invoice",)  # not what is selected in the other list
+    elif before[1].children[0].is_selected:
+        assert ("Selected", "Invoice") in user.cards[0].facts
+    is_known = before[1].children[0].is_selected
+    assert (CANT_SEE in user.cards[0].facts) is not is_known
+
+
+@pytest.mark.asyncio
+async def test_a_selected_row_without_text_is_not_known() -> None:
+    mac, user = _Mac(page(*nameless("1 KB")), page(*nameless("2 KB"))), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, _key("delete", "outward")), mac, user)
+    assert CANT_SEE in user.cards[0].facts and len(user.cards) == 2 and mac.acts == []
+
+
+# ------------------------------------------------------------------ a window that keeps changing
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_changes_is_no_window_that_keeps_changing() -> None:
+    looks = [page(note(value), button("Send")) for value in ("One", "Two", "Three", "Three")]
+    mac, user = _Mac(*looks, page()), _User(APPROVE, APPROVE, APPROVE)
+    await _run(_Model(OBSERVE, _press("b1"), _done("Ready.")), mac, user)
+    assert [card.content for card in user.cards] == [("One",), ("Two",), ("Three",)]
+    assert len(mac.acts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("label", "named"), [
+    ("Approve", "“Approve”"), ("Approve what Dana wrote this morning", "a button")])
+async def test_a_second_expired_approval_ends_the_run(label: str, named: str) -> None:
+    def look(name: str) -> Look:
+        return page(group("", text(name), button(label)))
+    looks = [look(name) for name in ("One", "Two", "Three", "Four")]
+    mac, user = _Mac(*looks), _User(APPROVE, APPROVE)
+    outcome = await _run(_Model(OBSERVE, _press("b1"), _press("b1")), mac, user)
+    assert mac.acts == [] and outcome.state == "failed"
+    assert outcome.summary == (
+        f"The window keeps changing, so I stopped before pressing {named}. Nothing was sent.")
+
+
+@pytest.mark.asyncio
+async def test_what_was_sent_before_that_is_not_denied() -> None:
+    def look(name: str) -> Look:
+        return page(group("", text(name), button()), button("OK"))
+    looks = [look(name) for name in ("One", "One", "Two", "Three", "Four")]
+    records: list[ActionRecord] = []
+    model = _Model(OBSERVE, _press("b2"), _press("b1"), _press("b1"))
+    outcome = await _run(model, _Mac(*looks), _User(APPROVE, APPROVE, APPROVE), records=records)
+    assert outcome.summary == (
+        "The window keeps changing, so I stopped before pressing “Approve”. Nothing more was "
+        "sent. Before that, with your approval I pressed “OK” in App.")
+
+
+@pytest.mark.asyncio
+async def test_a_control_that_is_gone_is_no_window_that_keeps_changing() -> None:
+    there, gone = page(group("", text("Anna"), button())), page()
+    mac, user = _Mac(there, gone, there, gone), _User(APPROVE, Decision("approve"))
+    outcome = await _run(
+        _Model(OBSERVE, _press("b1"), OBSERVE, _press("b1"), _done("Ready.")), mac, user)
+    assert outcome.state == "done" and len(user.cards) == 2

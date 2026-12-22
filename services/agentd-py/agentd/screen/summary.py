@@ -10,6 +10,7 @@ from collections.abc import Collection, Sequence
 from typing import Literal
 
 from agentd.screen.effects import Effect
+from agentd.screen.names import name_or_kind, repeatable_name
 from agentd.screen.run import ActionRecord
 
 _SUMMARY_MAX = 600  # about 40 seconds of speech
@@ -48,6 +49,12 @@ _SENDING_LABEL = re.compile(
     r"\b(?:send|resend|post|repost|tweet|retweet|share|invite|publish|submit|comment|email|"
     r"airdrop|order|reorder|buy|pay|payment|purchase|checkout|check out|donate|transfer|bid|"
     r"rsvp)\b", re.IGNORECASE)
+# "Don't send" and "Cancel order" are about sending, but don't.
+_NOT_SENDING_LABEL = re.compile(
+    rf"\b(?:don['’]?t|do not|not|never)\s+{_SENDING_LABEL.pattern}", re.IGNORECASE)
+_CANCELLING_LABEL = re.compile(
+    rf"\b(?:cancel|undo|stop)\s+(?:(?:the|this|my)\s+)?{_SENDING_LABEL.pattern}",
+    re.IGNORECASE)
 _OPENS_A_DRAFT = re.compile(r"\b(?:reply|forward)\b", re.IGNORECASE)
 _REMOVING_LABEL = re.compile(
     r"\b(?:delete|remove|erase|discard|trash|empty|cut|wipe|destroy|purge)\b", re.IGNORECASE)
@@ -55,9 +62,13 @@ Sent = Literal["yes", "no", "unknown"]
 # Directly before the verb, so "I sent it, no problem" stays a claim. Other such verbs may stand
 # between: "nothing was sent or deleted".
 _DENIED = re.compile(
-    r"(?:\b(?:not|never|nothing|to be|can be|could be|should be)|n't)\s+"
+    r"(?:\b(?:not|never|nothing|to be|can be|could be|should be)|n['’]t)\s+"
     r"(?:(?:yet|been|be|was|were|is|are|has|actually)\s+)*"
     rf"(?:{_CLAIM_WORDS}(?:,\s*|\s+)(?:(?:or|nor)\s+)?)*$", re.IGNORECASE)
+# A sentence that says something wasn't sent.
+_DENIES_SENDING = re.compile(
+    rf"(?:\b(?:not|never|nothing)|n['’]t)\s+(?:\w+\s+){{0,3}}?(?:{_SENDING_WORDS}|send|post|"
+    r"reply|forward|submit|share|publish|deliver)\b|\bunsent\b", re.IGNORECASE)
 
 
 def spoken(summary: str) -> str:
@@ -95,10 +106,10 @@ def _sentences(text: str) -> list[str]:
 
 
 def _what(action: ActionRecord) -> str:
-    name = f"“{action.target}”" if action.target else ""
-    if action.action == "type":
-        return f"typed into {name or 'a text field'} in {action.app}"
-    return f"pressed {name or 'a button without a name'} in {action.app}"
+    name = (action.target if action.action == "key"
+            else repeatable_name(action.target, action.role))
+    named = f"“{name}”" if name else name_or_kind("", action.role)
+    return f"{'typed into' if action.action == 'type' else 'pressed'} {named} in {action.app}"
 
 
 _DOUBTS = {"done": "", "no_change": ", but I saw nothing change",
@@ -127,14 +138,17 @@ def _sends(step: ActionRecord, *, has_draft: bool) -> Sent:
         if chord[-1] == "delete":
             return "no"
         return "yes" if chord[-1] == "return" or chord == ["cmd", "shift", "d"] else "unknown"
-    sending, removing = _SENDING_LABEL.search(step.target), _REMOVING_LABEL.search(step.target)
+    label = _NOT_SENDING_LABEL.sub("", step.target)
+    if _CANCELLING_LABEL.search(label):
+        return "unknown"
+    sending, removing = _SENDING_LABEL.search(label), _REMOVING_LABEL.search(label)
     if sending and removing and removing.start() < sending.start():
         return "unknown"  # "Delete post", but also "Archive and send"
     if sending:
         return "yes"
     if _OPENS_A_DRAFT.search(step.target):  # under a text it sends that
         return "yes" if has_draft else "no"
-    return "no" if removing else "unknown"
+    return "no" if removing or label != step.target else "unknown"
 
 
 def _was_sent(
@@ -189,7 +203,8 @@ def finished_summary(
     sent = _was_sent(steps, drafted_at, addresses_opened)
     parts = _sentences(summary)
     dropped = [part for part in parts if any(
-        not _is_backed(claim, steps, sent, or_unknown=False) for claim in _claims(part))]
+        not _is_backed(claim, steps, sent, or_unknown=False) for claim in _claims(part))
+        or (sent != "no" and _DENIES_SENDING.search(part))]
     kept = [part for part in parts if part not in dropped]
     if not steps:
         return spoken(" ".join(

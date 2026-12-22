@@ -37,6 +37,6 @@ def test_only_a_short_name_on_one_line_is_repeated(name: str, is_named: bool) ->
     ("Dana", "AXRow", "a list item"), ("Dana", "AXCell", "a list item"),
     ("Dana", "AXLink", "a link"), ("", "AXTextArea", "a text field"),
     ("", "AXSearchField", "a search field"), ("Dana", "AXStaticText", "a text"),
-    ("Dana", "AXGroup", "something"), ("Dana", "", "something")])
+    ("Dana", "AXGroup", "an item"), ("Dana", "", "something")])
 def test_what_a_step_says_instead(name: str, role: str, said: str) -> None:
     assert name_or_kind(name, role) == said

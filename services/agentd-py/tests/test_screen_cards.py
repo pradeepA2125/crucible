@@ -569,7 +569,8 @@ def _entry(name: str, text: str, *, at: int = 0, **over: object) -> list[Element
             _element(name, "AXButton", "Approve", parent=f"g{name}", y=at, x=200, **over)]
 
 
-WINDOW = _element("w", "AXWindow", "Requests")
+WINDOW = _element("w", "AXWindow", "Requests").model_copy(
+    update={"frame": {"x": 0, "y": 0, "width": 1000, "height": 800}})
 
 
 def _next_to(card: ApprovalCard) -> str | None:
@@ -629,9 +630,9 @@ def test_without_a_group_the_closest_text_beside_the_button_is_next_to_it() -> N
     other = _element("o", "AXButton", "Deny", parent="w")
     before, after = text("t1", "Anna"), text("t2", "Mallory")
     assert _next_to(_press(_look(WINDOW, text("t0", "Hi"), before, other, button, after))) == (
-        "Hi, Anna")
+        "Anna, Hi")
     assert _next_to(_press(_look(WINDOW, before, group, text("x", "3 days", "g"), button))) == (
-        "Anna, Bob, 3 days")
+        "3 days, Bob, Anna")
     assert _next_to(_press(_look(WINDOW, other, button, after, text("t3", "Bob")))) == "Mallory"
     assert _next_to(_press(_look(WINDOW, other, button))) is None
 
@@ -643,15 +644,15 @@ def test_the_texts_before_a_button_reach_back_to_a_button_command_or_heading() -
     texts = [part("t1", "AXStaticText", "Anna"), part("t2", "AXStaticText", "3 days off")]
     first = part("t0", "AXStaticText", "Hi")
     for role, label, expected in (
-            ("AXButton", "Undo", "Anna, 3 days off"), ("AXLink", "Delete", "Anna, 3 days off"),
-            ("AXHeading", "Requests", "Requests, Anna, 3 days off"),
-            ("AXLink", "Calendar", "Hi, Calendar, Anna, 3 days off")):
+            ("AXButton", "Undo", "3 days off, Anna"), ("AXLink", "Delete", "3 days off, Anna"),
+            ("AXHeading", "Requests", "3 days off, Anna, Requests"),
+            ("AXLink", "Calendar", "3 days off, Anna, Calendar, Hi")):
         look = _look(WINDOW, first, part("x", role, label), *texts, button)
         assert _next_to(_press(look)) == expected
     # The nearest part is kept, and what was cut still counts.
     cards = [_press(_look(WINDOW, part("t0", "AXStaticText", name), part(
-        "t1", "AXStaticText", "x" * 300 + "end"), button)) for name in ("Anna", "Mallory")]
-    assert _next_to(cards[0]) == "x" * 297 + f"end {SHORTENED}"
+        "t1", "AXStaticText", "x" * 310), button)) for name in ("Anna", "Mallory")]
+    assert _next_to(cards[0]) == "x" * 300 + f" {SHORTENED}"
     assert cards[0].fingerprint() != cards[1].fingerprint()
 
 

@@ -25,10 +25,12 @@ from agentd.screen.effects import (
 )
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
+    LIST_ROLES,
     SEARCH_FIELD_ROLE,
+    Belonging,
     FieldText,
     Item,
-    Surroundings,
+    belongings_of,
     element_by_id,
     elements_inside,
     equal_controls,
@@ -41,7 +43,6 @@ from agentd.screen.reading import (
     read_field,
     row_of,
     selected_items,
-    surroundings_of,
 )
 from agentd.trust.invisible import render_visible
 
@@ -49,12 +50,14 @@ MAX_FACT_FIELDS = 6
 MAX_LISTED_ITEMS = 20
 MAX_TEXT_CHARS = 4_000
 MAX_NEXT_TO_CHARS = 300
+_NEXT_TO = "Next to it"
 _MAX_NAME_CHARS = 60
 _SHORTENED = " (shortened: check the rest in the app)"
 _MAYBE_INCOMPLETE = " (may be incomplete: check it in the app)"
 _UNREADABLE = "Couldn't be read: check it in the app"
 _NOT_SURE = "Not sure which text it is: check it in the app"
 _UNKNOWN_CURSOR = ("Cursor", "It isn't known where the cursor is")
+_UNKNOWN_SELECTION = ("Note", "I can't see what is selected.")
 _TYPES_SPACE = ("Note", "A space typed here can replace the selected text")
 _RELOADS = ("Note", "This can reload the page and lose the text")
 _NO_TEXT = "An item without text"
@@ -81,14 +84,16 @@ class ApprovalCard:
     content: tuple[str, ...]
     rect: dict[str, object] | None
     note: str = ""
-    # Affected but only counted on the card, or past the part of a text it shows. Never sent; a
-    # change in it still asks again.
+    # Affected but only counted on the card, or past the part of a text it shows, and all that a
+    # control belongs to. Never sent; a change in it still asks again.
     unlisted: tuple[str, ...] = ()
 
     def fingerprint(self) -> str:
         """The same for two cards that ask the user the same thing."""
+        # What stands next to a control is compared through `unlisted`: in full, and without a
+        # status such as "Saving…".
         facts = [(label, _without_unread_count(value) if label == "Window" else value)
-                 for label, value in self.facts]
+                 for label, value in self.facts if label != _NEXT_TO]
         asked = [self.kind, self.title, self.approve, self.reject, self.app, facts,
                  self.content, self.unlisted]
         return hashlib.sha256(json.dumps(asked).encode()).hexdigest()
@@ -168,14 +173,16 @@ def _press_subject(
     if item.text:
         facts.append(("Row", _shown(item.text, was_cut=item.was_cut)))
     equals = equal_controls(observation, target.element, observation)
-    message = message_to_send(observation, element, last_typed, typed)
-    around = what_is_around(observation, equals, message)[target.element.id]
+    belonging = what_they_belong_to(observation, equals, last_typed, typed)[target.element.id]
     entry = row if row and item.text else target.element
-    next_to, is_cut = around.shown(MAX_NEXT_TO_CHARS, {
+    next_to = belonging.shown_without({
         entry.id, *(part.id for part in elements_inside(observation, entry))})
     if next_to:
-        facts.append(("Next to it", _shown(next_to, was_cut=is_cut or around.was_cut)))
-    unlisted = [around.text] if around.text else []
+        facts.append((_NEXT_TO, _shown(
+            next_to[:MAX_NEXT_TO_CHARS],
+            was_cut=belonging.was_cut or len(next_to) > MAX_NEXT_TO_CHARS)))
+    unlisted = [belonging.compared] if belonging.compared else []
+    message = message_to_send(observation, element, last_typed, typed)
     if message is not None:  # the card quotes it without its name
         unlisted.append(field_key(message))
     return _Subject(
@@ -209,6 +216,25 @@ def _key_kind(chord: Chord | None, focused: Element | None, has_typed: bool) -> 
 def _key_subject(
     keys: object, observation: Observation, last_typed: str | None, typed: Mapping[str, str],
 ) -> _Subject:
+    subject = _key_alone(keys, observation, last_typed, typed)
+    focused = focused_element(observation)
+    if focused is None or focused.role not in LIST_ROLES:
+        return subject
+    selected = [item.text for item in selected_items(observation, focused)]
+    if selected and all(selected):
+        shown = () if subject.kind == "delete" else (("Selected", _shown(", ".join(selected))),)
+        return replace(subject, facts=(*subject.facts, *shown),
+                       unlisted=(*subject.unlisted, *selected))
+    # Then any row may be the one, so a change in any of them asks again.
+    rows = [one_line(part.value or part.label or "")
+            for part in elements_inside(observation, focused) if not part.secure]
+    return replace(subject, facts=(*subject.facts, _UNKNOWN_SELECTION),
+                   unlisted=(*subject.unlisted, *rows))
+
+
+def _key_alone(
+    keys: object, observation: Observation, last_typed: str | None, typed: Mapping[str, str],
+) -> _Subject:
     focused = focused_element(observation)
     chord = parse_chord(keys)
     name = _visible(_chord_name(chord))
@@ -225,7 +251,8 @@ def _key_subject(
                         can_act_on_items=False)
     if is_reload(chord):
         return _reload_subject(title, fact, observation, typed)
-    if focused is not None and not is_in_field and (is_space or is_return):
+    is_in_list = focused is not None and focused.role in LIST_ROLES
+    if focused is not None and not is_in_field and not is_in_list and (is_space or is_return):
         pressed = _press_subject(observation, focused, last_typed, typed)
         facts = (fact, *pressed.facts)
         if is_space:
@@ -319,13 +346,27 @@ def _message_candidates(
     return [element for element, _ in same_name]
 
 
-def what_is_around(
-    observation: Observation, controls: list[Element], message: Element | None,
-) -> dict[str, Surroundings]:
-    """What each of several equal controls belongs to, by its id."""
+def what_they_belong_to(
+    observation: Observation, controls: list[Element], last_typed: str | None,
+    typed: Mapping[str, str],
+) -> dict[str, Belonging]:
+    """For several equal controls, by their id."""
     def is_command(link: Element) -> bool:
         return press_target(observation, link).effect in ("outward", "destructive")
-    return surroundings_of(observation, controls, message, is_command)
+    message = message_to_send(observation, controls[0], last_typed, typed)
+    written = message or _written_field(observation, last_typed, typed)
+    return belongings_of(
+        observation, controls, written, is_command, is_message=message is not None)
+
+
+def _written_field(
+    observation: Observation, last_typed: str | None, typed: Mapping[str, str],
+) -> Element | None:
+    """The field with the cursor, else the one last typed into, also when it is empty."""
+    fields = [(element, read_field(observation, element))
+              for element in observation.elements if is_editable(element)]
+    candidates = _message_candidates(observation, fields, last_typed, typed)
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def message_to_send(
@@ -401,7 +442,10 @@ def build_card(
     fields = _filled_fields(observation)
     lost = subject.lost_field
     is_about_items = effect == "destructive" and subject.kind != "send" and lost is None
-    items = (selected_items(observation) if is_about_items and subject.can_act_on_items
+    # A key acts on the list with the cursor, not on what is selected in another one.
+    within = (subject.element if step.get("type") == "key" and subject.element is not None
+              and subject.element.role in LIST_ROLES else None)
+    items = (selected_items(observation, within) if is_about_items and subject.can_act_on_items
              else [])
     candidates = [lost] if lost else []
     if lost is None and not is_about_items and subject.can_send_message:

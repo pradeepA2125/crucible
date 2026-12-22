@@ -3,6 +3,7 @@ questions to the desktop app."""
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypeVar
@@ -99,6 +100,8 @@ class ScreenRun:
     unchanged: int = 0  # acting steps in a row
     refusals: int = 0  # in a row
     was_claim_corrected: bool = False
+    # Approvals that no longer counted, by step type, role and name of the control.
+    expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     # The history entries that hold a listing, with what is left of them without it.
     _listings: list[tuple[dict[str, object], str]] = field(default_factory=list)
 

@@ -15,9 +15,9 @@ from typing import Literal, Protocol, TypeVar
 from pydantic import BaseModel
 
 from agentd.driver.requests import HostRequestError, HostRequests
-from agentd.screen.cards import ApprovalCard, build_card, message_to_send, what_is_around
+from agentd.screen.cards import ApprovalCard, build_card, what_they_belong_to
 from agentd.screen.effects import Effect, classify, parse_chord
-from agentd.screen.names import name_or_kind
+from agentd.screen.names import name_or_kind, repeatable_name
 from agentd.screen.prompts import (
     UNKNOWN_ELEMENT,
     Element,
@@ -34,10 +34,10 @@ from agentd.screen.reading import (
     equal_controls,
     field_key,
     focused_element,
-    has_same_cursor,
     has_same_text,
     is_address_bar,
     is_editable,
+    is_same_list,
     place_of,
     read_field,
     text_around_all,
@@ -66,6 +66,7 @@ DRIVE_OFF_TIMEOUT_SEC = 2.0
 SETTLE_SEC = (0.0, 0.4, 1.0)
 _MAX_UNCHANGED = 2
 _MAX_REFUSALS = 2
+_MAX_EXPIRED = 2  # approvals for one control
 _MAX_TARGET_CHARS = 60
 # This much of a typed text in a label is taken for an excerpt of it.
 _TELLING_WORDS = 3
@@ -174,9 +175,8 @@ def _alike(
     controls = equal_controls(before, element, look)
     if not controls:
         return []
-    message = message_to_send(look, controls[0], run.last_typed, run.typed)
-    around = what_is_around(look, controls, message)
-    return [(control, around[control.id].text) for control in controls]
+    belongings = what_they_belong_to(look, controls, run.last_typed, run.typed)
+    return [(control, belongings[control.id].compared) for control in controls]
 
 
 def find_again(
@@ -214,7 +214,7 @@ def _moved_to(
         if old is None or new is None:
             return step if old is new else None
         if old.role in LIST_ROLES:  # the card shows what is selected in it
-            return step if has_same_cursor(old, before, new, after) else None
+            return step if is_same_list(old, before, new, after) else None
         if not is_editable(old):  # Return and Space press it
             found = find_again(run, old, before, after)
             return step if found is not None and found.id == new.id else None
@@ -222,6 +222,37 @@ def _moved_to(
     element = element_by_id(before, step["element_id"])
     found = find_again(run, element, before, after) if element else None
     return {**step, "element_id": found.id} if found else None
+
+
+def _acted_on(attempt: _Attempt, look: Observation) -> Element | None:
+    if attempt.kind == "key":
+        return focused_element(look)
+    return element_by_id(look, attempt.step["element_id"])
+
+
+def _is_still_there(attempt: _Attempt, before: Observation, after: Observation) -> bool:
+    """Whether what it acts on, or its equal, is there and only belongs to something else."""
+    element = _acted_on(attempt, before)
+    return element is not None and bool(equal_controls(before, element, after))
+
+
+def _count_expired(run: ScreenRun, attempt: _Attempt) -> None:
+    """An approval that no longer counted because of what is around the control. The second one
+    for the same control ends the run: a window that keeps changing would go on asking."""
+    control = (attempt.kind, attempt.role, attempt.target)
+    run.expired[control] += 1
+    if run.expired[control] < _MAX_EXPIRED:
+        return
+    more = "Nothing more" if sent_steps(run.actions) else "Nothing"
+    raise RunFailed(f"The window keeps changing, so I stopped before {_acting_on(attempt)}. "
+                    f"{more} was sent.")
+
+
+def _acting_on(attempt: _Attempt) -> str:
+    name = attempt.target if attempt.kind == "key" else repeatable_name(
+        attempt.target, attempt.role)
+    verb = "typing into" if attempt.kind == "type" else "pressing"
+    return f"{verb} {f'“{name}”' if name else name_or_kind('', attempt.role)}"
 
 
 # ---------------------------------------------------------------- what is recorded
@@ -380,6 +411,8 @@ class Driver:
             step = _moved_to(run, attempt.step, look, fresh)
             run.look = fresh
             if step is None or fresh.observation is None:
+                if _is_still_there(attempt, look, fresh):
+                    _count_expired(run, attempt)
                 return _Result(_NOT_FOUND, fresh)
             attempt.step, attempt.look, look = step, fresh, fresh
             judged = classify(step, fresh, run.typed)
@@ -388,6 +421,8 @@ class Driver:
             approved, card = card, self._card(run, attempt, look)
             if card.fingerprint() == approved.fingerprint():
                 return None
+            if card.content == approved.content:
+                _count_expired(run, attempt)
             card = _with_note(
                 card, _MESSAGE_CHANGED if approved.kind == "send" else _CHANGED)
 

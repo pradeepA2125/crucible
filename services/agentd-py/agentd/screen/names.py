@@ -12,6 +12,7 @@ _KINDS = {
     "AXComboBox": "a text field", "AXSearchField": "a search field"}
 _CONTENT_KINDS = {
     "AXRow": "a list item", "AXOutlineRow": "a list item", "AXCell": "a list item",
+    "AXGroup": "an item",
     "AXLink": "a link", "AXStaticText": "a text", "AXImage": "an image"}
 _MAX_WORDS = 4
 _MAX_WIDTH = 24
