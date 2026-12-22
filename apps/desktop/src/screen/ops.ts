@@ -4,27 +4,55 @@ import type { Answer } from "../driver/bridge.js";
 import { ScreenHelperError, type ScreenHelper, type ScreenRequestType } from "./helper.js";
 
 const MAX_ELEMENTS = 400;
+/** Typing a long text takes many seconds. Under the poller's limit, so the backend hears why. */
+const ACT_TIMEOUT_MS = 60_000;
 const NOT_INSTALLED = "Screen control isn't installed in this build.";
 const UNKNOWN = "Unknown screen operation.";
-const BAD_ARGUMENTS = "That screen request has arguments the app can't use.";
+export const BAD_ARGUMENTS = "That screen request has arguments the app can't use.";
 
-const none = z.object({}).strict();
+export const noArgs = z.object({}).strict();
+export const driveArgs = z.object({ state: z.enum(["on", "resting", "off"]) }).strict();
 const side = z.number().finite().positive();
+const observation = z.number().int().nonnegative();
+const name = z.string().min(1);
+const actArgs = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("press"), observation, element: name }).strict(),
+  z.object({ action: z.literal("type"), observation, element: name, text: z.string(), replace: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal("key"), observation, key: name }).strict(),
+  z.object({ action: z.literal("scroll"), observation, element: name, direction: z.enum(["up", "down", "left", "right"]) }).strict(),
+  // The helper wants a number, also before any look; opening an app doesn't use it.
+  z.object({ action: z.literal("open"), observation: observation.default(0), app: name }).strict(),
+]);
+/** What came of an action. A refusal is a result, so the operator can tell "paused" from "broken". */
+const acted = z.object({ ok: z.boolean(), reason: z.string().optional(), sentence: z.string().optional() });
+
+interface Operation {
+  type: ScreenRequestType;
+  args: z.ZodType<Record<string, unknown>, z.ZodTypeDef, unknown>;
+  timeoutMs?: number;
+  result?(answer: Record<string, unknown>): Record<string, unknown>;
+}
 /** Each operation's arguments, which come from a model, turned into the helper's request. */
-const operations = new Map<string, { type: ScreenRequestType; args: z.ZodType<Record<string, unknown>, z.ZodTypeDef, unknown> }>([
-  ["screen.permissions", { type: "permissions", args: none }],
-  ["screen.apps", { type: "apps", args: none }],
-  ["screen.clear", { type: "clear", args: none }],
+const operations = new Map<string, Operation>([
+  ["screen.permissions", { type: "permissions", args: noArgs }],
+  ["screen.apps", { type: "apps", args: noArgs }],
+  ["screen.clear", { type: "clear", args: noArgs }],
   ["screen.observe", { type: "observe", args: z.object({ app: z.string().optional() }).strict()
     .transform(args => ({ ...args, maxElements: MAX_ELEMENTS })) }],
   // `rect` arrives shaped like an observed frame; the helper names the sizes `w` and `h`.
   ["screen.point", { type: "point", args: z.object({
     rect: z.object({ x: z.number().finite(), y: z.number().finite(), width: side, height: side }).strict(),
     note: z.string(),
-  }).strict().transform(({ rect: { x, y, width, height }, note }) => ({ rect: { x, y, w: width, h: height }, note })) }],
+    hold: z.boolean().optional(),
+  }).strict().transform(({ rect: { x, y, width, height }, ...rest }) => ({ ...rest, rect: { x, y, w: width, h: height } })) }],
+  ["screen.act", { type: "act", args: actArgs, timeoutMs: ACT_TIMEOUT_MS, result: answer => acted.parse(answer) }],
+  ["screen.drive", { type: "drive", args: driveArgs }],
+  ["screen.resume", { type: "resume", args: noArgs }],
 ]);
 
-export function screenOps(helper: () => ScreenHelper | null): (op: string, args: Record<string, unknown>) => Promise<Answer> {
+export type ScreenHandler = (op: string, args: Record<string, unknown>) => Promise<Answer>;
+
+export function screenOps(helper: () => ScreenHelper | null): ScreenHandler {
   return async (op, args) => {
     const operation = operations.get(op);
     if (!operation) return { ok: false, error: UNKNOWN };
@@ -33,7 +61,9 @@ export function screenOps(helper: () => ScreenHelper | null): (op: string, args:
     const screen = helper();
     if (!screen) return { ok: false, error: NOT_INSTALLED };
     try {
-      return { ok: true, result: await screen.request(operation.type, parsed.data) };
+      const answer = operation.timeoutMs === undefined ? await screen.request(operation.type, parsed.data)
+        : await screen.request(operation.type, parsed.data, operation.timeoutMs);
+      return { ok: true, result: operation.result?.(answer) ?? answer };
     } catch (error) {
       // Anything else is a bug; the poller logs it and answers.
       if (error instanceof ScreenHelperError) return { ok: false, error: error.message };

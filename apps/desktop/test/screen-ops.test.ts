@@ -3,7 +3,7 @@ import { ScreenHelperError, type ScreenHelper } from "../src/screen/helper.js";
 import { screenOps } from "../src/screen/ops.js";
 
 function harness(answer: Record<string, unknown> | Error = { type: "done" }) {
-  const request = vi.fn(async (_type: string, _args: Record<string, unknown>) => {
+  const request = vi.fn(async (_type: string, _args: Record<string, unknown>, _timeoutMs?: number) => {
     if (answer instanceof Error) throw answer;
     return answer;
   });
@@ -33,6 +33,61 @@ describe("screen operations", () => {
     const { handle, request } = harness();
     await handle("screen.point", { rect: { x: -10, y: 20, width: 120, height: 24 }, note: "Here" });
     expect(request).toHaveBeenCalledWith("point", { rect: { x: -10, y: 20, w: 120, h: 24 }, note: "Here" });
+  });
+
+  it("passes hold on", async () => {
+    const { handle, request } = harness();
+    await handle("screen.point", { rect: { x: 0, y: 0, width: 5, height: 6 }, note: "", hold: true });
+    expect(request).toHaveBeenCalledWith("point", { rect: { x: 0, y: 0, w: 5, h: 6 }, note: "", hold: true });
+  });
+
+  it("a guard refusal is a result, not an error", async () => {
+    const { handle } = harness({ type: "acted", id: "s1", ok: false, reason: "paused", sentence: "You took over." });
+    expect(await handle("screen.act", { observation: 3, action: "press", element: "e3" }))
+      .toEqual({ ok: true, result: { ok: false, reason: "paused", sentence: "You took over." } });
+  });
+
+  it("maps each action to the helper, with time for a long text", async () => {
+    const { handle, request } = harness({ type: "acted", id: "s1", ok: true });
+    const actions = [
+      { observation: 3, action: "press", element: "e3" },
+      { observation: 3, action: "type", element: "e3", text: "Hi", replace: true },
+      { observation: 3, action: "type", element: "e3", text: "Hi" },
+      { observation: 3, action: "key", key: "cmd+return" },
+      { observation: 3, action: "scroll", element: "e3", direction: "down" },
+      { observation: 3, action: "open", app: "Slack" },
+    ];
+    for (const action of actions) {
+      expect(await handle("screen.act", action)).toEqual({ ok: true, result: { ok: true } });
+      expect(request).toHaveBeenLastCalledWith("act", action, 60_000);
+    }
+  });
+
+  it("an app can be opened before any look", async () => {
+    const { handle, request } = harness({ type: "acted", id: "s1", ok: true });
+    await handle("screen.act", { action: "open", app: "Slack" });
+    expect(request).toHaveBeenCalledWith("act", { action: "open", app: "Slack", observation: 0 }, 60_000);
+  });
+
+  it("unknown keys in screen.act are refused", async () => {
+    const { handle, helper } = harness();
+    const press = { observation: 3, action: "press", element: "e3" };
+    for (const args of [{ ...press, approved: true }, { ...press, action: "drag" }, { action: "press", element: "e3" },
+      { observation: 3, action: "press" }, { ...press, observation: 1.5 }, { observation: 3, action: "type", element: "e3" },
+      { observation: 3, action: "scroll", element: "e3", direction: "sideways" }])
+      expect(await handle("screen.act", args)).toEqual({ ok: false, error: "That screen request has arguments the app can't use." });
+    expect(helper).not.toHaveBeenCalled();
+  });
+
+  it("drive takes a state and resume nothing", async () => {
+    const { handle, request } = harness();
+    for (const state of ["on", "resting", "off"]) {
+      await handle("screen.drive", { state });
+      expect(request).toHaveBeenLastCalledWith("drive", { state });
+    }
+    await handle("screen.resume", {});
+    expect(request).toHaveBeenLastCalledWith("resume", {});
+    expect(await handle("screen.drive", { on: true })).toMatchObject({ ok: false });
   });
 
   it("refuses bad arguments without asking the helper", async () => {

@@ -9,7 +9,9 @@ function harness(takes: Take[], handle = vi.fn(async (): Promise<Answer> => ({ o
   const log = vi.fn((_text: string) => { if (options.logThrows) throw new Error("disk full"); });
   let n = 0;
   const idle = { status: 200, body: { requests: [] } };
+  const unreachable = vi.fn();
   const poller = new DriverPoller({
+    unreachable,
     request: async (_method, path, body, signal) => {
       calls.push({ path, body });
       if (!path.endsWith("/take")) return { status: options.resultStatus ?? 200, body: {} };
@@ -22,7 +24,7 @@ function harness(takes: Take[], handle = vi.fn(async (): Promise<Answer> => ({ o
     handle, log,
     delay: async ms => { delays.push(ms); },
   }, options.handleTimeoutMs, options.paths);
-  return { poller, calls, delays, log, handle, idle };
+  return { poller, calls, delays, log, handle, idle, unreachable };
 }
 const take = (...requests: Array<{ id: string; op: string; args?: object }>): BackendReply =>
   ({ status: 200, body: { requests: requests.map(r => ({ args: {}, ...r })) } });
@@ -48,6 +50,13 @@ describe("god mode poller", () => {
     poller.start(); await settle(); await poller.stop();
     expect(calls.slice(0, 2).map(c => c.path)).toEqual([
       "/v1/driver/screen/requests/take", "/v1/driver/screen/requests/a1/result"]);
+  });
+
+  it("tells once per run of failures that the backend is gone, not when it is stopped", async () => {
+    const down = new Error("ECONNREFUSED");
+    const { poller, unreachable } = harness([down, down, take({ id: "a1", op: "list_projects" }), down]);
+    poller.start(); await settle(); await poller.stop();
+    expect(unreachable).toHaveBeenCalledTimes(2);
   });
 
   it("backs off on failures, logs once per run of failures, and recovers", async () => {

@@ -9,6 +9,8 @@ export interface PollerPorts {
   request(method: "POST", path: string, body: unknown, signal: AbortSignal): Promise<BackendReply>;
   handle(op: string, args: Record<string, unknown>): Promise<Answer>;
   log(text: string): void;
+  /** Told once when the driver backend stops answering, until it answers again. */
+  unreachable?(): void;
   delay(ms: number, signal: AbortSignal): Promise<void>;
 }
 
@@ -98,7 +100,10 @@ export class DriverPoller {
       } catch (error) {
         if (signal.aborted) return;
         // One line per run of failures: a driver backend that is restarting fails every poll.
-        if (failures === 0) this.note(`cannot reach the driver backend: ${String(error)}`);
+        if (failures === 0) {
+          this.note(`cannot reach the driver backend: ${String(error)}`);
+          this.ports.unreachable?.();
+        }
         const wait = RETRY_DELAYS_MS[Math.min(failures, RETRY_DELAYS_MS.length - 1)]!;
         failures++;
         try { await this.ports.delay(wait, signal); } catch { return; }

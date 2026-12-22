@@ -1,0 +1,350 @@
+import { describe, expect, it, vi } from "vitest";
+import type { BackendReply } from "../src/driver/bridge.js";
+import { ScreenControl, type CardView, type ScreenBackendPath, type StripView } from "../src/screen/control.js";
+import { ScreenHelperError, type ScreenHelper } from "../src/screen/helper.js";
+
+const rect = { x: 10, y: 20, width: 80, height: 24 };
+const card: CardView = { id: "card-1", kind: "send", title: "Send this message?", approve: "Send", reject: "Don't send",
+  app: "Slack", facts: [["Window", "Dana"]], content: ["See you at five"], rect, note: "" };
+const ok: BackendReply = { status: 200, body: {} };
+const PAUSE = "/v1/driver/screen/pause", RESUME = "/v1/driver/screen/resume", STOP = "/v1/driver/screen/stop",
+  DECISION = "/v1/driver/screen/decision";
+
+type Reply = BackendReply | Error;
+function harness() {
+  /** Everything sent, to the helper and to the backend, in order. */
+  const calls: string[] = [];
+  const strips: StripView[] = [], cards: Array<CardView | null> = [];
+  const state = { running: true, installed: true };
+  const replies: Partial<Record<string, Reply | Promise<Reply>>> = {}, answers: Partial<Record<string, Error>> = {};
+  const request = vi.fn(async (type: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    calls.push(type === "drive" ? `drive ${String(args.state)}` : type);
+    const answer = answers[type];
+    if (answer) throw answer;
+    return { type, ok: true };
+  });
+  const helper = { request, get running() { return state.running; } } as unknown as ScreenHelper;
+  const post = vi.fn(async (path: ScreenBackendPath, _body: Record<string, unknown>) => {
+    calls.push(`POST ${path.split("/").at(-1)}`);
+    const reply = await (replies[path] ?? ok);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  });
+  const log = vi.fn();
+  const surface = { status: vi.fn((view: StripView) => { strips.push(view); }), card: vi.fn((view: CardView | null) => { cards.push(view); }) };
+  const control = new ScreenControl({ post, helper: () => state.installed ? helper : null, surface, log });
+  const drive = async () => {
+    expect(await control.handle("screen.drive", { state: "on" })).toMatchObject({ ok: true });
+    await control.handle("screen.status", { state: "driving", title: "Crucible is driving", detail: "Slack" });
+    calls.length = 0;
+  };
+  return { control, calls, strips, cards, state, replies, answers, request, post, log, surface, drive,
+    strip: () => strips.at(-1), card: () => cards.at(-1),
+    show: () => control.handle("screen.card", { card }),
+    bodies: (path: string) => post.mock.calls.filter(([to]) => to === path).map(([, body]) => body) };
+}
+const press = { observation: 1, action: "press", element: "e1" };
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+const stopped = { ok: false, error: "The task was stopped." };
+
+describe("stopping", () => {
+  it("esc twice halts the helper before telling the backend", async () => {
+    const h = harness(); await h.drive(); await h.show(); h.calls.length = 0;
+    h.control.onHelperEvent("esc_twice");
+    expect(h.strip()!.state).toBe("idle"); expect(h.card()).toBeNull(); // at once, not after the backend answered
+    await settle();
+    expect(h.calls).toEqual(["halt", "clear", "POST stop", "drive off"]);
+  });
+
+  it("stop still halts the helper when the backend can't be reached", async () => {
+    const h = harness(); await h.drive();
+    h.replies[STOP] = new Error("offline");
+    await h.control.stop();
+    expect(h.calls).toEqual(["halt", "POST stop", "drive off"]);
+    expect(h.strip()!.state).toBe("idle");
+    expect(h.log).toHaveBeenCalledWith(expect.stringContaining("could not be stopped"));
+    // The backend may still be running the task: nothing it asks for is done until it says the task is over.
+    h.calls.length = 0;
+    expect(await h.control.handle("screen.act", press)).toEqual(stopped);
+    expect(await h.control.handle("screen.drive", { state: "on" })).toEqual(stopped);
+    expect(await h.control.handle("screen.resume", {})).toEqual(stopped);
+    expect(await h.show()).toEqual(stopped);
+    expect(await h.control.handle("screen.status", { state: "driving", title: "", detail: "" })).toEqual(stopped);
+    expect(h.calls).toEqual([]); expect(h.card() ?? null).toBeNull(); expect(h.strip()!.state).toBe("idle");
+    await h.control.handle("screen.drive", { state: "off" });
+    expect(await h.control.handle("screen.drive", { state: "on" })).toMatchObject({ ok: true });
+  });
+
+  it("a refused stop is logged and still counts as stopped here", async () => {
+    const h = harness(); await h.drive(); h.replies[STOP] = { status: 500, body: null };
+    await h.control.stop();
+    expect(h.log).toHaveBeenCalledWith(expect.stringContaining("500"));
+    expect(await h.control.handle("screen.act", press)).toEqual(stopped);
+  });
+
+  it("nothing acts while the backend is being told, and a new task can start afterwards", async () => {
+    const h = harness(); await h.drive();
+    let answer!: (reply: Reply) => void;
+    h.replies[STOP] = new Promise<Reply>(resolve => { answer = resolve; });
+    const stopping = h.control.stop();
+    expect(await h.control.handle("screen.act", press)).toEqual(stopped);
+    answer(ok); await stopping;
+    expect(await h.control.handle("screen.drive", { state: "on" })).toMatchObject({ ok: true });
+  });
+
+  it("a slow stop doesn't switch off the task that came after", async () => {
+    const h = harness(); await h.drive();
+    let answer!: (reply: Reply) => void;
+    h.replies[STOP] = new Promise<Reply>(resolve => { answer = resolve; });
+    const stopping = h.control.stop();
+    await h.control.handle("screen.drive", { state: "off" });
+    await h.drive();
+    answer(new Error("timeout")); await stopping;
+    expect(h.calls).toEqual([]); expect(h.strip()!.state).toBe("driving");
+    expect(await h.control.handle("screen.act", press)).toMatchObject({ ok: true });
+  });
+
+  it("stops a task that only looks, without starting a helper", async () => {
+    const h = harness(); h.state.running = false;
+    await h.control.stop();
+    expect(h.calls).toEqual(["POST stop"]);
+  });
+
+  it("a dead helper stops the task and clears the strip and card", async () => {
+    const h = harness(); await h.drive(); await h.show(); h.calls.length = 0;
+    h.state.running = false;
+    h.control.onHelperEvent("stopped"); await settle();
+    expect(h.calls).toEqual(["POST stop"]);
+    expect(h.strip()!.state).toBe("idle"); expect(h.card()).toBeNull();
+    // The task's own goodbye doesn't start a new helper.
+    expect(await h.control.handle("screen.drive", { state: "off" })).toEqual({ ok: true, result: {} });
+    expect(h.calls).toEqual(["POST stop"]);
+  });
+
+  it("a helper that dies while nothing drives stops nothing", async () => {
+    const h = harness(); h.control.onHelperEvent("stopped"); h.control.onHelperEvent("esc_twice"); await settle();
+    expect(h.calls).toEqual([]);
+  });
+
+  it("a surface that fails doesn't keep the helper going", async () => {
+    const h = harness(); await h.drive();
+    h.surface.status.mockImplementation(() => { throw new Error("window gone"); });
+    await h.control.stop();
+    expect(h.calls).toEqual(["halt", "POST stop", "drive off"]);
+  });
+});
+
+describe("the end of a task", () => {
+  it("drive off clears the strip, the card and the ring", async () => {
+    const h = harness(); await h.drive(); await h.show(); h.calls.length = 0;
+    await h.control.handle("screen.drive", { state: "off" });
+    expect(h.calls).toEqual(["clear", "drive off"]);
+    expect(h.strip()!.state).toBe("idle"); expect(h.card()).toBeNull();
+  });
+
+  it("an idle status ends it too", async () => {
+    const h = harness(); await h.drive(); await h.show(); h.calls.length = 0;
+    expect(await h.control.handle("screen.status", { state: "idle", title: "", detail: "" })).toEqual({ ok: true, result: {} });
+    expect(h.calls).toEqual(["clear", "drive off"]); expect(h.card()).toBeNull();
+  });
+
+  it("closing halts and switches off without asking the backend", async () => {
+    const h = harness(); await h.drive(); await h.show(); h.calls.length = 0;
+    h.control.end();
+    expect(h.calls).toEqual(["halt", "clear", "drive off"]);
+    expect(h.strip()!.state).toBe("idle"); expect(h.card()).toBeNull();
+  });
+
+  it("losing the backend stops a driving task only", async () => {
+    const h = harness(); h.control.backendLost(); await settle(); expect(h.calls).toEqual([]);
+    await h.drive(); h.replies[STOP] = new Error("offline");
+    h.control.backendLost(); await settle();
+    expect(h.calls).toEqual(["halt", "POST stop", "drive off"]);
+    // The next backend knows nothing of the stopped task.
+    h.control.backendReady();
+    expect(await h.control.handle("screen.drive", { state: "on" })).toMatchObject({ ok: true });
+  });
+});
+
+describe("taking over", () => {
+  it("user input pauses, and Continue resumes the helper, then the backend", async () => {
+    const h = harness(); await h.drive();
+    h.control.onHelperEvent("user_input"); await settle();
+    expect(h.strip()).toMatchObject({ state: "paused", title: "Paused", reason: "user_input" });
+    expect(h.bodies(PAUSE)).toEqual([{ reason: "user_input" }]);
+    h.calls.length = 0;
+    await h.control.resume();
+    expect(h.calls).toEqual(["resume", "POST resume"]);
+    expect(h.strip()).toMatchObject({ state: "driving", reason: null });
+  });
+
+  it("a second click on Continue does nothing", async () => {
+    const h = harness(); await h.drive(); h.control.onHelperEvent("user_input"); await settle(); h.calls.length = 0;
+    await Promise.all([h.control.resume(), h.control.resume()]); await h.control.resume();
+    expect(h.calls).toEqual(["resume", "POST resume"]);
+  });
+
+  it("the strip stays paused when a late status says driving", async () => {
+    const h = harness(); await h.drive(); h.control.onHelperEvent("user_input");
+    await h.control.handle("screen.status", { state: "driving", title: "Crucible is driving", detail: "Slack" });
+    expect(h.strip()!.state).toBe("paused");
+  });
+
+  it("a pause for a password field ends by itself; a pause for user input doesn't", async () => {
+    const h = harness(); await h.drive();
+    h.control.onHelperEvent("secure_input"); await settle();
+    expect(h.strip()).toMatchObject({ state: "paused", reason: "secure_input" });
+    await h.control.resume(); // there is nothing to continue
+    h.control.onHelperEvent("secure_input_ended"); await settle();
+    expect(h.calls).toEqual(["POST pause", "POST resume"]); // the helper has nothing to resume
+    expect(h.strip()!.state).toBe("driving");
+    h.control.onHelperEvent("user_input"); h.control.onHelperEvent("secure_input"); h.control.onHelperEvent("secure_input_ended");
+    await settle();
+    expect(h.strip()).toMatchObject({ state: "paused", reason: "user_input" });
+    expect(h.bodies(RESUME)).toHaveLength(1);
+  });
+
+  it("Continue while a password field is active waits for it to end", async () => {
+    const h = harness(); await h.drive();
+    h.control.onHelperEvent("user_input"); h.control.onHelperEvent("secure_input"); await settle();
+    await h.control.resume();
+    expect(h.bodies(RESUME)).toEqual([]);
+    expect(h.bodies(PAUSE).at(-1)).toEqual({ reason: "secure_input" });
+    h.control.onHelperEvent("secure_input_ended"); await settle();
+    expect(h.bodies(RESUME)).toHaveLength(1);
+  });
+
+  it("a Continue that the helper refuses ends the task", async () => {
+    const h = harness(); await h.drive(); h.control.onHelperEvent("user_input"); await settle(); h.calls.length = 0;
+    h.answers.resume = new ScreenHelperError("The task was stopped.");
+    await h.control.resume();
+    expect(h.calls).toEqual(["resume", "halt", "POST stop", "drive off"]);
+  });
+
+  it("a Continue the backend didn't hear can be clicked again", async () => {
+    const h = harness(); await h.drive(); h.control.onHelperEvent("user_input"); await settle();
+    h.replies[RESUME] = new Error("offline");
+    await h.control.resume();
+    expect(h.strip()!.state).toBe("paused");
+    delete h.replies[RESUME];
+    await h.control.resume();
+    expect(h.strip()!.state).toBe("driving"); expect(h.bodies(RESUME)).toHaveLength(2);
+  });
+
+  it("nothing pauses while a card waits", async () => {
+    const h = harness(); await h.drive(); await h.show(); h.calls.length = 0;
+    h.control.onHelperEvent("user_input"); h.control.onHelperEvent("secure_input"); await settle();
+    expect(h.calls).toEqual([]);
+    await h.control.resume();
+    expect(await h.control.handle("screen.resume", {})).toMatchObject({ ok: false }); // would end the card's rest
+    expect(h.calls).toEqual([]);
+    // A password field still active once the card has closed does.
+    await h.control.handle("screen.card_clear", {}); await settle();
+    expect(h.bodies(PAUSE)).toEqual([{ reason: "secure_input" }]);
+  });
+});
+
+describe("the card", () => {
+  it("is shown with a ring on its control, both gone when it closes", async () => {
+    const h = harness(); await h.drive();
+    expect(await h.show()).toEqual({ ok: true, result: {} });
+    expect(h.card()).toEqual(card);
+    expect(h.request).toHaveBeenLastCalledWith("point", { rect: { x: 10, y: 20, w: 80, h: 24 }, note: "", hold: true });
+    await h.control.handle("screen.card_clear", {});
+    expect(h.card()).toBeNull(); expect(h.calls).toEqual(["point", "clear"]);
+  });
+
+  it("is shown without a ring when there is no place for one or the helper refuses", async () => {
+    const h = harness(); await h.drive();
+    await h.control.handle("screen.card", { card: { ...card, rect: null } });
+    expect(h.calls).toEqual([]);
+    h.answers.point = new ScreenHelperError("Slack is behind another window.");
+    expect(await h.show()).toEqual({ ok: true, result: {} }); await settle();
+    expect(h.card()).toEqual(card);
+    expect(h.log).toHaveBeenCalledOnce(); expect(h.log.mock.calls[0]![0]).not.toContain("Slack");
+  });
+
+  it("that can't be shown is an error, so the task doesn't wait for an answer", async () => {
+    const h = harness(); await h.drive();
+    h.surface.card.mockImplementation(() => { throw new Error("window gone"); });
+    expect(await h.show()).toEqual({ ok: false, error: "The approval card could not be shown." });
+    await h.control.decide("card-1", "approve");
+    expect(h.bodies(DECISION)).toEqual([]);
+  });
+
+  it("must have exactly the agreed shape", async () => {
+    const h = harness(); await h.drive();
+    const { note: _note, ...withoutNote } = card;
+    for (const wrong of [{ ...card, extra: 1 }, withoutNote, { ...card, kind: "pay" }, { ...card, facts: [["Window"]] },
+      { ...card, content: "text" }, { ...card, rect: { x: 1, y: 1, w: 1, h: 1 } }, { ...card, id: "" }])
+      expect(await h.control.handle("screen.card", { card: wrong })).toEqual({ ok: false, error: "That screen request has arguments the app can't use." });
+    expect(h.cards.filter(Boolean)).toEqual([]);
+  });
+
+  it("a decision goes to the backend once, and takes the card and ring away", async () => {
+    const h = harness(); await h.drive(); await h.show(); h.calls.length = 0;
+    await Promise.all([h.control.decide("card-1", "approve"), h.control.decide("card-1", "approve")]);
+    expect(h.calls).toEqual(["clear", "POST decision"]); expect(h.card()).toBeNull();
+    expect(h.bodies(DECISION)).toEqual([{ card_id: "card-1", decision: "approve" }]);
+  });
+
+  it("a change carries the user's words", async () => {
+    const h = harness(); await h.drive(); await h.show();
+    await h.control.decide("card-1", "change", "Say six");
+    expect(h.bodies(DECISION)).toEqual([{ card_id: "card-1", decision: "change", text: "Say six" }]);
+  });
+
+  it("a decision for a card that is no longer shown is not posted", async () => {
+    const h = harness(); await h.drive();
+    await h.control.decide("card-1", "approve");
+    await h.show(); await h.control.handle("screen.card", { card: { ...card, id: "card-2" } });
+    await h.control.decide("card-1", "approve");
+    await h.control.handle("screen.card_clear", {}); await h.control.decide("card-2", "approve");
+    await h.show(); await h.control.stop(); await h.control.decide("card-1", "approve");
+    expect(h.bodies(DECISION)).toEqual([]);
+  });
+
+  it("a decision the backend didn't get brings the card back; one for a closed card doesn't", async () => {
+    const h = harness(); await h.drive(); await h.show();
+    h.replies[DECISION] = new Error("offline");
+    await h.control.decide("card-1", "approve");
+    expect(h.card()).toEqual(card); expect(h.log).toHaveBeenCalledOnce();
+    h.replies[DECISION] = { status: 404, body: {} };
+    await h.control.decide("card-1", "approve");
+    expect(h.card()).toBeNull(); expect(h.log).toHaveBeenCalledOnce();
+  });
+
+  it("a card that closed while the decision was on its way stays closed", async () => {
+    const h = harness(); await h.drive(); await h.show();
+    let answer!: (reply: Reply) => void;
+    h.replies[DECISION] = new Promise<Reply>(resolve => { answer = resolve; });
+    const deciding = h.control.decide("card-1", "approve");
+    await h.control.handle("screen.card_clear", {});
+    answer(new Error("timeout")); await deciding;
+    expect(h.card()).toBeNull();
+  });
+});
+
+describe("the other operations", () => {
+  it("go to the helper as before", async () => {
+    const h = harness();
+    expect(await h.control.handle("screen.apps", {})).toMatchObject({ ok: true });
+    expect(await h.control.handle("screen.point", { rect, note: "Here" })).toMatchObject({ ok: true });
+    expect(await h.control.handle("screen.click", {})).toEqual({ ok: false, error: "Unknown screen operation." });
+    expect(h.calls).toEqual(["apps", "point"]); expect(h.strips).toEqual([]);
+  });
+
+  it("refuse arguments they don't know", async () => {
+    const h = harness();
+    for (const [op, args] of [["screen.status", { state: "busy", title: "", detail: "" }], ["screen.status", { state: "driving" }],
+      ["screen.card_clear", { id: "card-1" }], ["screen.drive", { on: true }], ["screen.resume", { force: true }]] as const)
+      expect(await h.control.handle(op, args)).toEqual({ ok: false, error: "That screen request has arguments the app can't use." });
+    expect(h.calls).toEqual([]);
+  });
+
+  it("answer without a helper in this build", async () => {
+    const h = harness(); h.state.installed = false;
+    expect(await h.control.handle("screen.drive", { state: "on" })).toEqual({ ok: false, error: "Screen control isn't installed in this build." });
+    await h.control.stop(); expect(h.calls).toEqual(["POST stop"]);
+  });
+});

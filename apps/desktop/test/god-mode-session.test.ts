@@ -20,7 +20,7 @@ function fixture(patch: { setUp?: boolean; running?: boolean } = {}) {
       idle.hooks = { chunk: hooks.chunk, finish: () => { hooks.finish(); resolve(); }, recover: () => { hooks.recover(); resolve(); } }; })) };
   const driver = { backendRunning: () => running, setUp: vi.fn(async () => patch.setUp ?? true),
     wake: vi.fn(async () => { running = true; }), driverThreadId: vi.fn(async () => "chat-00000000dddd"),
-    driverVoiceThread: vi.fn(async () => voiceThread),
+    driverVoiceThread: vi.fn(async () => voiceThread), stopScreen: vi.fn(async () => {}),
     request: vi.fn(async (_method: string, path: string) => path.endsWith("/live") ? { status: 200, body: { turn_active: busy, driver_step: liveStep, screen_task: screenTask } } : ({ status: 200, body: { next_before: 4, messages: [
       { index: 6, role: "assistant", text: "Nothing is running." }, { index: 5, role: "user", text: "status" }] } })) };
   let busy = false, clock = 0, liveStep: unknown = null, screenTask: unknown = null;
@@ -564,13 +564,11 @@ describe("screen tasks (god mode eyes plan 1)", () => {
     expect(said(h)).toEqual([]);
   });
 
-  const stops = (h: ReturnType<typeof fixture>) => h.driver.request.mock.calls.filter(([method, path]) => method === "POST" && path === "/v1/driver/screen/stop").length;
-
   it("leaving stops the screen task without waiting for the answer", async () => {
     const h = await entered(task("running"));
-    h.driver.request.mockImplementation(() => new Promise<never>(() => {}));
+    h.driver.stopScreen.mockImplementation(() => new Promise<never>(() => {}));
     h.session.leave();
-    expect(stops(h)).toBe(1);
+    expect(h.driver.stopScreen).toHaveBeenCalledOnce();
     expect(h.ports.view.hide).toHaveBeenCalledOnce();
     expect(h.window.at(-1)).toMatchObject({ mode: "off" });
   });
@@ -578,26 +576,11 @@ describe("screen tasks (god mode eyes plan 1)", () => {
   it("leaving stops a screen task that was never seen: the last read can be out of date or have failed", async () => {
     const idle = await entered();
     idle.session.leave();
-    expect(stops(idle)).toBe(1);
+    expect(idle.driver.stopScreen).toHaveBeenCalledOnce();
     const unread = fixture();
     unread.driver.request.mockRejectedValue(new Error("offline"));
     await unread.session.enter();
     unread.session.leave();
-    expect(stops(unread)).toBe(1);
-  });
-
-  it("a stop that fails is logged; a stopped driver is not asked", async () => {
-    const refused = await entered(task("running"));
-    refused.driver.request.mockResolvedValue({ status: 500, body: null } as never);
-    refused.session.leave();
-    await vi.waitFor(() => expect(refused.ports.log).toHaveBeenCalledWith("[god mode] the screen task could not be stopped: the backend answered 500\n"));
-    const offline = await entered(task("running"));
-    offline.driver.request.mockRejectedValue(new Error("offline"));
-    offline.session.leave();
-    await vi.waitFor(() => expect(offline.ports.log).toHaveBeenCalledWith("[god mode] the screen task could not be stopped: offline\n"));
-    const gone = await entered(task("running"));
-    gone.stop();
-    gone.session.leave();
-    expect(stops(gone)).toBe(0);
+    expect(unread.driver.stopScreen).toHaveBeenCalledOnce();
   });
 });

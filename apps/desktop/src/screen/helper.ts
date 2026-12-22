@@ -7,8 +7,11 @@ const timeoutSentence = "The screen helper did not answer in time.";
 
 // Only the envelope is checked here; each operation validates its own answer.
 const envelope = z.object({ type: z.string(), id: z.string().optional(), error: z.string().optional() }).passthrough();
+const helperEvent = z.enum(["user_input", "esc_twice", "secure_input", "secure_input_ended"]);
 
-export type ScreenRequestType = "permissions" | "apps" | "observe" | "point" | "clear";
+export type ScreenRequestType = "permissions" | "apps" | "observe" | "point" | "clear" | "act" | "drive" | "resume" | "halt";
+/** What the helper says without being asked, and `stopped` when it died. */
+export type ScreenHelperEvent = z.infer<typeof helperEvent> | "stopped";
 
 /** A failed screen request; the message is one sentence. */
 export class ScreenHelperError extends Error {}
@@ -43,9 +46,13 @@ export class ScreenHelper {
     private readonly open: OpenChannel,
     private readonly ownPid: number,
     private readonly timeoutMs = 10_000,
+    private readonly onEvent?: (event: ScreenHelperEvent) => void,
   ) {}
 
-  request(type: ScreenRequestType, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  /** Whether its process is up; asking it something starts one. */
+  get running(): boolean { return this.connection !== undefined; }
+
+  request(type: ScreenRequestType, args: Record<string, unknown>, timeoutMs = this.timeoutMs): Promise<Record<string, unknown>> {
     const id = `s${++this.requestCount}`;
     const line = JSON.stringify({ ...args, type, id });
     return new Promise((resolve, reject) => {
@@ -53,7 +60,7 @@ export class ScreenHelper {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new ScreenHelperError(timeoutSentence));
-      }, this.timeoutMs);
+      }, timeoutMs);
       this.pending.set(id, { line, timer, resolve, reject });
       if (!this.connection) this.start();
       else if (this.connection.isReady) this.connection.channel.send(line);
@@ -79,6 +86,7 @@ export class ScreenHelper {
             this.connection = undefined;
             this.rejectPending();
             void connection.channel.close();
+            this.onEvent?.("stopped");
           },
         ),
       };
@@ -101,6 +109,11 @@ export class ScreenHelper {
       if (connection.isReady) return;
       connection.isReady = true;
       for (const waiting of this.pending.values()) connection.channel.send(waiting.line);
+      return;
+    }
+    if (answer.type === "event") {
+      const event = helperEvent.safeParse(answer.event);
+      if (event.success) this.onEvent?.(event.data);
       return;
     }
     // An error without an id is about unreadable input and belongs to no request.

@@ -35,8 +35,8 @@ import type { VoiceThread } from "./voice/host.js";
 import type { ThemeSettings } from "../../vscode-extension/src/theme-settings.js";
 import type { Answer, BackendReply, DriverProject, ProjectFacts, RequestOptions } from "./driver/bridge.js";
 import { DriverPoller, SCREEN_PATHS, type PollerPorts } from "./driver/poller.js";
-import type { ScreenHelper } from "./screen/helper.js";
-import { screenOps } from "./screen/ops.js";
+import type { ScreenHelper, ScreenHelperEvent } from "./screen/helper.js";
+import { ScreenControl, type ScreenSurface } from "./screen/control.js";
 import { readScreenAccess } from "./screen/access.js";
 import { driverHandlerFor } from "./driver/wiring.js";
 export interface HostPorts {
@@ -56,8 +56,12 @@ export interface HostPorts {
    *  the requests it hands to the app. */
   driver?: { handle(op: string, args: Record<string, unknown>): Promise<Answer> };
   /** Asked for on the driver's first screen operation; null when this build has no helper. */
-  screenHelper?(): ScreenHelper | null;
+  screenHelper?(onEvent: (event: ScreenHelperEvent) => void): ScreenHelper | null;
+  /** The strip and the approval card shown while god mode acts in other apps. */
+  screenSurface?: ScreenSurface;
 }
+/** Nothing is shown until the app gives a surface. */
+const NO_SURFACE: ScreenSurface = { status: () => {}, card: () => {} };
 /** `fields` are the provider's own settings beyond the key (OpenAI-compatible's Base URL,
  *  watsonx's Space ID and URL): without them its backend cannot start. */
 export interface ProviderSetup { backend: string; model: string; apiKey?: string; fields: Record<string, string>; registration: Record<string, string> }
@@ -141,8 +145,11 @@ export function createProjectHost(ports: HostPorts) {
   const poller = driver ? new DriverPoller(pollerPorts(driver.handle)) : undefined;
   // Screen operations have their own lane, so a slow one never holds up the driver's requests.
   let screenHelper: ScreenHelper | null = null;
-  const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.() ?? null;
-  const screenPoller = driver ? new DriverPoller(pollerPorts(screenOps(openScreen)), undefined, SCREEN_PATHS) : undefined;
+  const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.(event => screenControl.onHelperEvent(event)) ?? null;
+  const screenControl = new ScreenControl({ helper: openScreen, log: ports.log, surface: ports.screenSurface ?? NO_SURFACE,
+    post: (path, body) => driverPort().request("POST", path, { body }) });
+  const screenPoller = driver ? new DriverPoller({ ...pollerPorts((op, args) => screenControl.handle(op, args)),
+    unreachable: () => screenControl.backendLost() }, undefined, SCREEN_PATHS) : undefined;
   const startPolling = () => { poller?.start(); screenPoller?.start(); };
   const stopPolling = async () => { await Promise.all([poller?.stop(), screenPoller?.stop()]); };
   const driverPort = (): Omit<DriverProject,"id"|"name"|"open"> => ({
@@ -243,7 +250,7 @@ export function createProjectHost(ports: HostPorts) {
   });
   controller.onBackendReachable(() => { void controller.pushPreferences({ autoAccept: !runtime.getStepReview(), planMode: runtime.getPlanMode() }); });
   controller.onAttention(thread => ports.log(`[attention] Thread ${thread} needs a decision.\n`));
-  runtime.onBackendReady(() => { ++backendGeneration; backendURL = runtime.backendUrl(root) ?? ""; ports.backendReady(backendURL); void readAccess(); if(backendURL)startPolling(); });
+  runtime.onBackendReady(() => { ++backendGeneration; backendURL = runtime.backendUrl(root) ?? ""; ports.backendReady(backendURL); void readAccess(); if(backendURL){screenControl.backendReady();startPolling();} });
   const settingsDeps = createHostSettingsDeps({ runtimeManager: runtime, workspacePath: root, clientFactory,
     resolveBackendUrl: () => backendURL, setSandboxEnabled: enabled => controller.setSandboxEnabled(enabled),
     openExternal: ports.openExternal, native: {
@@ -479,7 +486,9 @@ export function createProjectHost(ports: HostPorts) {
   return { projectId, runtime, activity, canDetach, fileRestore, restoreBusy:()=>restoring,
     providerSetup, adoptProvider, runtimeReady: () => runtime.isInstalled() && !runtimeUpdate(),
     driverPort, godModePolling: () => poller?.running ?? false,
-    screenAccess: () => readScreenAccess(openScreen()),
+    screenAccess: () => readScreenAccess(openScreen()), screenControl,
+    /** The user left god mode. A driver that isn't running has no task to stop. */
+    stopScreen: async () => { if(backendURL)await screenControl.stop(); else screenControl.end(); },
     voiceThread, driverThreadId, driverVoiceThread,
     terminalLease: async () => {
       if(restoring)throw new Error("Wait for file recovery to finish before launching Your shell.");
@@ -514,7 +523,7 @@ export function createProjectHost(ports: HostPorts) {
       // The driver's requests stop with its backend; a pause that does not happen resumes them.
       await stopPolling();
       // Whatever the pause does, a backend that is still running keeps being polled.
-      try { const paused=await runtime.pause(root); if(paused){backendURL="";projectTrusted=false;} return paused; }
+      try { const paused=await runtime.pause(root); if(paused){backendURL="";projectTrusted=false;screenControl.end();} return paused; }
       finally { if(backendURL)startPolling(); }
     }, inspectorSource: () => ({ client: controller.configClient(), threadId: controller.memoryThreadId(), root,
       buildIndex: () => controller.buildDependencyIndex(() => requestProjectIndex(gate, backendURL, root)) }), baselineBackend: currentBaselineBackend(() => controller.configClient()), rejectDraft, hasDraftSubmission: () => drafts.hasSubmission,
@@ -573,6 +582,8 @@ export function createProjectHost(ports: HostPorts) {
       // runtime intact so Cancel/retry can recover exact unsaved bytes.
       if(discardDrafts)vault.discardPending();
       else {try{vault.dispose();}catch(error){throw new AggregateError([error],"Project draft cleanup failed. Drafts and work remain available; retry saving or explicitly discard unsaved edits.");}}
+      // First, because the polls wait for an action already under way.
+      screenControl.end();
       disposed = true; const errors: unknown[] = [];
       try { await stopPolling(); } catch (error) { errors.push(error); }
       // After the polls: a request made on a closed helper would start a new process.

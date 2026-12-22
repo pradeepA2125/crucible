@@ -18,6 +18,8 @@ export interface DriverHostPort {
   driverThreadId(): Promise<string>;
   driverVoiceThread(): Promise<VoiceThread>;
   request(method: "GET" | "POST", path: string, options?: RequestOptions): Promise<BackendReply>;
+  /** End the screen task, if there is one. Never rejects. */
+  stopScreen(): Promise<void>;
 }
 export interface GodModeSessionPorts {
   view: { mode(): "off" | "stage" | "bar"; show(mode: "stage" | "bar"): Promise<void>; hide(): void; post(payload: Record<string, unknown>): void };
@@ -148,25 +150,15 @@ export class GodModeSession {
     ++this.epoch;
     this.stopFeed?.(); this.stopFeed = undefined;
     this.ports.endVoice();
-    void this.stopScreen();
+    // A screen task outlives the turn that started it: otherwise it goes on in the user's apps after
+    // they left. Whatever the last read showed, because a task may have started since.
+    void this.ports.driver()?.stopScreen();
     this.ports.keep(false);
     this.ports.view.hide();
     this.ports.feed.reset();
     this.projects = null; this.stuck = ""; this.notice = ""; this.historyWanted = false;
     this.forgetAnnouncements(); this.forgetScreen();
     this.window();
-  }
-
-  /** A screen task outlives the turn that started it, so leaving has to end it: otherwise it goes on
-   *  reading apps for a user who has left. Asked whatever the last read showed, because that read is
-   *  up to one tick old and a task may have started since; the backend ignores it when none runs. */
-  private async stopScreen(): Promise<void> {
-    const driver = this.ports.driver();
-    if (!driver?.backendRunning()) return;
-    try {
-      const reply = await driver.request("POST", "/v1/driver/screen/stop");
-      if (reply.status !== 200) throw new Error(`the backend answered ${reply.status}`);
-    } catch (error) { this.ports.log(`[god mode] the screen task could not be stopped: ${sentence(error, "unknown")}\n`); }
   }
 
   private forgetScreen(): void {

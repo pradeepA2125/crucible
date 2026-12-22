@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ScreenHelper, ScreenHelperError, screenHelperPath } from "../src/screen/helper.js";
+import { ScreenHelper, ScreenHelperError, screenHelperPath, type ScreenHelperEvent } from "../src/screen/helper.js";
 import type { OpenChannel } from "../src/voice/workers.js";
 
 interface FakeChannel {
@@ -20,7 +20,8 @@ function fakeHelper(timeoutMs?: number) {
     channels.push(channel);
     return { send: line => { channel.sent.push(line); }, close: async () => { channel.closed = true; } };
   };
-  return { helper: new ScreenHelper(open, 42, timeoutMs), channels };
+  const events: ScreenHelperEvent[] = [];
+  return { helper: new ScreenHelper(open, 42, timeoutMs, event => { events.push(event); }), channels, events };
 }
 
 const ready = { type: "ready", version: 1 };
@@ -121,6 +122,43 @@ describe("screen helper client", () => {
     await answer;
     expect(channels[0]!.closed).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("passes on what the helper says unasked, and nothing it doesn't know", async () => {
+    const { helper, channels, events } = fakeHelper();
+    void helper.request("drive", { state: "on" }).catch(() => {});
+    channels[0]!.line(ready);
+    for (const event of ["user_input", "esc_twice", "secure_input", "secure_input_ended", "stopped", "made_up"])
+      channels[0]!.line({ type: "event", event });
+    channels[0]!.line({ type: "event" });
+    expect(events).toEqual(["user_input", "esc_twice", "secure_input", "secure_input_ended"]);
+    await helper.close();
+  });
+
+  it("reports that it died, but not that it was closed", async () => {
+    const { helper, channels, events } = fakeHelper();
+    expect(helper.running).toBe(false);
+    void helper.request("apps", {}).catch(() => {});
+    expect(helper.running).toBe(true);
+    channels[0]!.fail();
+    expect(events).toEqual(["stopped"]);
+    expect(helper.running).toBe(false);
+    void helper.request("apps", {}).catch(() => {});
+    await helper.close();
+    channels[1]!.fail();
+    expect(events).toEqual(["stopped"]);
+  });
+
+  it("a request can have a limit of its own", async () => {
+    vi.useFakeTimers();
+    const { helper } = fakeHelper();
+    const late = vi.fn();
+    helper.request("act", {}, 60_000).catch(late);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(late).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(late).toHaveBeenCalledOnce();
+    await helper.close();
   });
 
   it("lives under the app's resources", () => {

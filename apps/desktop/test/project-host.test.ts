@@ -168,6 +168,40 @@ it("god mode's screen requests are polled beside the driver's, and both stop bef
  expect(await h.screenAccess()).toBe("unavailable");expect(screenHelper).toHaveBeenCalledOnce();
 });
 
+it("god mode's screen control: the helper's events reach the backend, and every way out switches the helper off",async()=>{
+ const dir=mkdtempSync(join(tmpdir(),"gm-control-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
+ const port=55704,base=`http://127.0.0.1:${port}`;const owner=newOwner("first",root);owner.pid=64;registerOwner(port,owner);
+ const queue=[{id:"a1",op:"screen.drive",args:{state:"on"}},{id:"a2",op:"screen.status",args:{state:"driving",title:"Crucible is driving",detail:""}}];
+ const sent:string[]=[],stops:string[]=[];let answered=0;
+ vi.stubGlobal("fetch",vi.fn(async(url:string,init?:RequestInit)=>{
+  if(url.includes("/health?")){const nonce=new URL(url).searchParams.get("nonce")!;return new Response(JSON.stringify({pid:owner.pid,proof:healthProof("token",nonce),bound:healthBound("token",nonce,owner.pid,root)}));}
+  const path=new URL(url).pathname;
+  if(path==="/v1/project/session")return new Response(JSON.stringify({protocol:1,workspace:root,process_id:"p",pid:owner.pid,client_id:owner.clientId,client_name:owner.name,role:"owner",trusted:true}));
+  if(path.endsWith("/screen/requests/take")&&queue.length)return new Response(JSON.stringify({requests:queue.splice(0)}));
+  if(path.endsWith("/requests/take"))return new Promise<Response>((_resolve,reject)=>init!.signal!.addEventListener("abort",()=>reject(new DOMException("aborted","AbortError")),{once:true}));
+  if(path.endsWith("/result")){answered++;return new Response("{}");}
+  if(path.startsWith("/v1/driver/screen/")){stops.push(`${path} ${String(init?.body)}`);return new Response("{}");}
+  return new Response("{}",{status:503});}));
+ let report!:(event:string)=>void;
+ const helper={running:true,request:vi.fn(async(type:string,args:{state?:string})=>{sent.push(args.state?`${type} ${args.state}`:type);return{type};}),close:vi.fn(async()=>{sent.push("closed");})};
+ const surface={status:vi.fn(),card:vi.fn()};
+ const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface,screenHelper:(onEvent:(event:string)=>void)=>{report=onEvent;return helper;}});
+ vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);
+ try{
+  (h.runtime as any).readyListeners[0](root);
+  await vi.waitFor(()=>expect(answered).toBe(2));
+  expect(surface.status).toHaveBeenLastCalledWith(expect.objectContaining({state:"driving"}));
+  report("user_input");
+  await vi.waitFor(()=>expect(stops).toEqual(['/v1/driver/screen/pause {"reason":"user_input"}']));
+  await h.stopScreen(); // leaving god mode
+  expect(stops.at(-1)).toBe("/v1/driver/screen/stop {}");
+  expect(sent).toEqual(["drive on","halt","drive off"]);
+  expect(surface.status).toHaveBeenLastCalledWith(expect.objectContaining({state:"idle"}));
+  await h.screenControl.handle("screen.drive",{state:"on"}); // and the project closes while driving
+ }finally{await h.dispose();forgetOwner(port,owner);}
+ expect(sent.slice(3)).toEqual(["drive on","halt","drive off","closed"]);expect(stops).toHaveLength(2);
+});
+
 it("a disposed host starts no screen helper",async()=>{
  const screenHelper=vi.fn();const h=fixture({screenHelper});
  await h.dispose();

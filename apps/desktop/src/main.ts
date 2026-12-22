@@ -51,7 +51,7 @@ import { createProjectHost } from "./host.js";
 import { DriverBridge } from "./driver/bridge.js";
 import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
 import { driverHandlerFor, driverProjects, enableGodMode } from "./driver/wiring.js";
-import { ScreenHelper, screenHelperPath } from "./screen/helper.js";
+import { ScreenHelper, screenHelperPath, type ScreenHelperEvent } from "./screen/helper.js";
 import { LineWorker } from "./voice/workers.js";
 import { GodModeFeed } from "./driver/feed.js";
 import { GodModeView, type OverlayNative } from "./god-mode-view.js";
@@ -104,9 +104,9 @@ let installAfterCleanup:(()=>Promise<void>)|undefined;
 let windowMemory: ReturnType<typeof rememberWindow>|undefined;
 let diagnose: ReturnType<typeof localDiagnostics> = ()=>{};
 /** The screen helper (macOS only), or null in a build without it. It refuses this app's own process tree. */
-function openScreenHelper():ScreenHelper|null{
+function openScreenHelper(onEvent:(event:ScreenHelperEvent)=>void):ScreenHelper|null{
   const path=screenHelperPath(__dirname);
-  return existsSync(path)?new ScreenHelper((onLine,onFailure)=>new LineWorker(path,[],onLine,onFailure),process.pid):null;
+  return existsSync(path)?new ScreenHelper((onLine,onFailure)=>new LineWorker(path,[],onLine,onFailure),process.pid,undefined,onEvent):null;
 }
 const provisioner=new DesktopProvisioner(()=>{
  if(closing || closed)throw new Error("Crucible is closing.");
@@ -343,7 +343,7 @@ function loadHost(id:string,root:string,profile:string,log:(text:string)=>void):
         takeThreadTarget:()=>{if(!selectedCurrent())return undefined;const target=slot.threadTarget;delete slot.threadTarget;return target;},
         ...(!app.isPackaged && process.env.CRUCIBLE_DEV_RUNTIME && isAbsolute(process.env.CRUCIBLE_DEV_RUNTIME)?{runtimeDir:process.env.CRUCIBLE_DEV_RUNTIME}:{}),
         ...(app.isPackaged?{runtimeDir:join(app.getPath("userData"),"runtime"),provisionRuntime:async(deps,progress)=>{await pool.pauseIdleForInstall(id=>registry.get(id).name);return provisioner.install(deps,progress);}}:{}),
-        screenHelper:()=>openScreenHelper(),
+        screenHelper:onEvent=>openScreenHelper(onEvent),
         canStartRuntime:()=>{if(provisioner.busy || closing)throw new Error("Wait for runtime installation or shutdown to finish before starting a backend.");},
         resources:__dirname,encryption:safeStorage,
         post:message=>{if(projectReplyAllowed(pool.isSelected(id) && host===selectedHost,closing,message.type))post(message);},viewIdentity:()=>slot.viewId,
@@ -742,7 +742,7 @@ else {
           const loaded=driverId?pool.get(driverId):undefined;if(!loaded)return undefined;
           const port=loaded.driverPort();
           return {backendRunning:()=>loaded.backendRunning(),setUp:async()=>(await port.facts()).setUp,
-            wake:async()=>{await port.wake();pool.resumed(driverId!);},driverThreadId:loaded.driverThreadId,driverVoiceThread:loaded.driverVoiceThread,request:port.request};
+            wake:async()=>{await port.wake();pool.resumed(driverId!);},driverThreadId:loaded.driverThreadId,driverVoiceThread:loaded.driverVoiceThread,request:port.request,stopScreen:loaded.stopScreen};
         },
         keep:on=>{if(driverId)pool.keep(driverId,on);},
         endVoice:()=>{if(voiceOwner.owner()?.scope==="godMode")void voice?.end();},
