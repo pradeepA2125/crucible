@@ -13,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.reasoning.react_common import assistant_turn
 from agentd.screen.cards import ApprovalCard
-from agentd.screen.effects import CardKind, Effect
+from agentd.screen.effects import Effect
 from agentd.screen.prompts import Observation, ScreenMode, one_line
 from agentd.trust.config import is_injection_defense_enabled
 from agentd.trust.tool_output import frame_tool_output
@@ -91,8 +91,9 @@ class StepsSoFar:
     (ScreenTasks), so that starting again can't get around a card."""
     # Steps carried out after an approval: none of them is done again unasked.
     approved: list[ApprovalCard] = field(default_factory=list)
-    # The kind of step the user wants changed, until they approved it as it then was.
-    changed: CardKind | None = None
+    # The user asked for a change. In "Don't ask" every step is then shown, and approving one
+    # doesn't end that: another text or message could still go out unseen.
+    has_change: bool = False
 
 
 @dataclass
