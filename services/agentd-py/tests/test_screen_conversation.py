@@ -141,6 +141,9 @@ SAME |= {
                              chat(("Hi", "3 min ago", *MESSAGES[:7]), **PLAIN)),
     "generic, it was read": (chat((*MESSAGES[:7], "Delivered"), **PLAIN),
                              chat((*MESSAGES[:7], "Read 9:12 PM"), **PLAIN)),
+    "a recording in the history plays": tuple(
+        _with(chat(), _part("play", "AXSlider", 300, 120, 200, 20, parent="r0", label="Position",
+                            value=value), after="r0") for value in ("3", "9")),
     "generic, unread": (_with(chat(**PLAIN), _beside_head("3 unread")),
                         _with(chat(**PLAIN), _beside_head("4 unread messages"))),
     "an empty chat with a name": (chat((), **DM), chat((), **DM)),
@@ -179,6 +182,13 @@ def _mail(*to: str, when: str = "", role: str = "AXStaticText") -> Look:
                 _part("page", "AXScrollArea", 0, 100, 1000, 700, parent="w"),
                 _part("field", "AXTextArea", 0, 100, 1000, 690, parent="page",
                       label="Message body", value=DRAFT)]}
+
+
+def _without_history(**changes: Sequence[str]) -> Look:
+    look = chat((), **PLAIN, **changes)
+    elements = look["elements"]
+    assert isinstance(elements, list)
+    return {**look, "elements": [each for each in elements if each["id"] != "history"]}
 
 
 CUT = {**chat(), "truncated": True}
@@ -221,6 +231,15 @@ OTHER = {
     "both empty, another chat is selected": (
         "selected chat", _with(chat((), **PLAIN), c0={"selected": True}),
         _with(chat((), **PLAIN), c1={"selected": True})),
+    **{f"another chat is selected, {name}": (
+        "selected chat", _with(look, c0={"selected": True}), _with(look, c1={"selected": True}))
+       for name, look in (("no history", _without_history()),
+                          ("a low list", _without_history(recipients=("Dee",))))},
+    **{f"a {role} beside the field": (
+        "surroundings", *[_with(chat(), _part("state", role, 290, 770, 300, 20, parent="box",
+                                              label="Also send to everyone", value=value),
+                                after="send") for value in ("0", "1")])
+       for role in ("AXSwitch", "AXSlider", "AXCheckBox")},
     # Something changed, and what stayed names no conversation.
     "both empty, more is unread": (
         DOUBT, _with(chat((), **PLAIN), _beside_head("3 unread")),

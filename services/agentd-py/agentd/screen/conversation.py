@@ -130,10 +130,11 @@ class _Around:
                 taken |= {part.id, *(each.id for each in held[part.id])}
         self.history = [text for part in histories for each in held.get(part.id, ())
                         for text in _said_in_history(look, each)]
-        # Of the chats beside it only which one is open: the first text of its row is its name.
+        # Which chat is open, in any list: the first text of its row is its name.
+        in_history = {each.id for part in histories for each in held.get(part.id, ())}
         self.selected = [next((text for inner in (row, *elements_inside(look, row))
                                for _, text in _said(look, inner)), "")
-                         for part in beside for row in held.get(part.id, ()) if row.selected]
+                         for row in inside if row.selected and row.id not in in_history | in_field]
         fixed = [(part, said) for part in (outermost, *inside)
                  if part.id not in taken and part.role != "AXWindow"
                  for said in _said(look, part) if not (_is_plain(look, part) and (
@@ -185,7 +186,7 @@ def _is_in_a_list(look: Observation, part: Element) -> bool:
 
 
 def _said(look: Observation, part: Element) -> list[_Said]:
-    if part.secure or part.role in STATE_ROLES:
+    if part.secure or part.role in STATE_ROLES - {"AXSwitch", "AXSlider"}:
         return []
     text = (" ".join(filter(None, (part.label, part.value)))
             if is_editable(part) or part.role in PRESSABLE_ROLES else part_text(part))
@@ -195,8 +196,9 @@ def _said(look: Observation, part: Element) -> list[_Said]:
 
 
 def _said_in_history(look: Observation, part: Element) -> list[_Said]:
-    """The names of the senders can be links; buttons are the same in every chat."""
-    if part.role in PRESSABLE_ROLES - {"AXLink"}:
+    """The names of the senders can be links; buttons are the same in every chat, and a recording
+    that plays moves its slider."""
+    if part.role in (PRESSABLE_ROLES | STATE_ROLES) - {"AXLink"}:
         return []
     return [said for said in _said(look, part) if not _is_state(said[1])]
 
