@@ -110,7 +110,15 @@ struct Actor {
     private func bringForward(_ look: Look, _ step: Step) throws {
         if isInFront(look) { return }
         try guarded(step) { NSRunningApplication(processIdentifier: look.app.pid)?.activate() }
-        guard try wait(step, until: { isInFront(look) }) else { throw impossible("\(look.app.name) couldn't be brought to the front.") }
+        // macOS can ignore that request, since it comes from an app in the background. Opening the app
+        // again isn't ignored. Should that bring up another process of it, this still isn't in front.
+        let isForward = try wait(step, until: { isInFront(look) })
+        if !isForward, let path = NSRunningApplication(processIdentifier: look.app.pid)?.bundleURL?.path {
+            _ = try openInFront(path, step)
+        }
+        guard try isForward || wait(step, until: { isInFront(look) }) else {
+            throw impossible("\(look.app.name) couldn't be brought to the front.")
+        }
         Thread.sleep(forTimeInterval: Actor.layoutSettleSeconds)
         try check(step)
     }
@@ -355,6 +363,16 @@ struct Actor {
     }
 
     private func launch(_ app: InstalledApp, _ step: Step) throws {
+        guard let pid = try openInFront(app.path, step) else {
+            throw interrupted(step) ?? impossible("\(app.name) didn't open.")
+        }
+        // An app without a window yet is still an opened app; the next look tells.
+        // A takeover doesn't undo that, so it isn't a refusal here; the next action gets it.
+        _ = try? wait(step, until: { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid })
+    }
+
+    /// The process the system opened or brought up, or nil when it didn't in time.
+    private func openInFront(_ path: String, _ step: Step) throws -> pid_t? {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         configuration.addsToRecentItems = false
@@ -363,17 +381,12 @@ struct Actor {
         let finished = DispatchSemaphore(value: 0)
         let opened = OpenedApp()
         try guarded(step) {
-            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app.path), configuration: configuration) { running, _ in
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: configuration) { running, _ in
                 opened.pid = running?.processIdentifier
                 finished.signal()
             }
         }
-        guard finished.wait(timeout: .now() + Actor.launchSeconds) == .success, let pid = opened.pid else {
-            throw interrupted(step) ?? impossible("\(app.name) didn't open.")
-        }
-        // An app without a window yet is still an opened app; the next look tells.
-        // A takeover doesn't undo that, so it isn't a refusal here; the next action gets it.
-        _ = try? wait(step, until: { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid })
+        return finished.wait(timeout: .now() + Actor.launchSeconds) == .success ? opened.pid : nil
     }
 }
 
