@@ -16,7 +16,13 @@ from pydantic import BaseModel
 
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.screen.belonging import Belonging, text_around_all
-from agentd.screen.cards import ApprovalCard, build_card, what_they_belong_to
+from agentd.screen.cards import (
+    ApprovalCard,
+    build_card,
+    message_to_send,
+    what_they_belong_to,
+)
+from agentd.screen.conversation import find_field_again, is_only_one, send_changes
 from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord
 from agentd.screen.names import name_or_kind, repeatable_name
 from agentd.screen.prompts import (
@@ -218,24 +224,78 @@ def _find_by_belonging(
     return own, there[0] if len(there) == 1 else None
 
 
+def _why_not_found(
+    run: ScreenRun, element: Element, before: Observation, after: Observation,
+) -> tuple[str, ...]:
+    """What `find_again` failed at, for the log: never anything that was read."""
+    if not equal_controls(before, element, after):
+        return ("control",)
+    own, found = _find_by_belonging(run, element, before, after)
+    if found is not None:
+        return ("nearby",)
+    is_same = any(own.says_the_same_as(belonging)
+                  for _, belonging in _alike(run, before, element, after))
+    return ("several alike",) if is_same else ("belonging",)
+
+
+@dataclass(frozen=True)
+class _Moved:
+    """The step for a later look; None when what it acts on isn't there any more. Then the names
+    of the checks that failed."""
+    step: dict[str, object] | None
+    failed: tuple[str, ...] = ()
+
+
 def _moved_to(
     run: ScreenRun, step: dict[str, object], before: Observation, after: Observation,
-) -> dict[str, object] | None:
-    """The step for a later look; None when what it acts on isn't there any more."""
+) -> _Moved:
     if step["type"] == "key":
-        # The text around the cursor may differ: that is for the card to show.
-        old, new = focused_element(before), focused_element(after)
-        if old is None or new is None:
-            return step if old is new else None
-        if old.role in LIST_ROLES:  # the card shows what is selected in it
-            return step if is_same_list(old, before, new, after) else None
-        if not is_editable(old):  # Return and Space press it
-            found = find_again(run, old, before, after)
-            return step if found is not None and found.id == new.id else None
-        return step if field_key(old) == field_key(new) else None
+        is_same = _is_same_focus(run, before, after)
+        return _Moved(step) if is_same else _Moved(None, ("cursor",))
     element = element_by_id(before, step["element_id"])
-    found = find_again(run, element, before, after) if element else None
-    return {**step, "element_id": found.id} if found else None
+    if element is None:
+        return _Moved(None, ("control",))
+    if step["type"] == "type" and is_editable(element) and is_only_one(element, before):
+        there = find_field_again(element, before, after)
+        found, failed = there.field, there.failed
+    else:
+        found = find_again(run, element, before, after)
+        failed = () if found else _why_not_found(run, element, before, after)
+    return _Moved({**step, "element_id": found.id} if found else None, failed)
+
+
+def _is_same_focus(run: ScreenRun, before: Observation, after: Observation) -> bool:
+    """Whether a key still acts on the same thing."""
+    # The text around the cursor may differ: that is for the card to show.
+    old, new = focused_element(before), focused_element(after)
+    if old is None or new is None:
+        return old is new
+    if old.role in LIST_ROLES:  # the card shows what is selected in it
+        return is_same_list(old, before, new, after)
+    if not is_editable(old):  # Return and Space press it
+        found = find_again(run, old, before, after)
+        return found is not None and found.id == new.id
+    return field_key(old) == field_key(new)
+
+
+def _sent_field(run: ScreenRun, step: dict[str, object], look: Observation) -> Element | None:
+    """The field with the message that the step sends, where that is known."""
+    if step["type"] == "key":
+        focused = focused_element(look)
+        return focused if focused is not None and is_editable(focused) else None
+    element = element_by_id(look, step["element_id"])
+    return message_to_send(look, element, run.last_typed, run.typed) if element else None
+
+
+def _other_conversation(
+    run: ScreenRun, old_step: dict[str, object], before: Observation,
+    step: dict[str, object], after: Observation,
+) -> tuple[str, ...]:
+    """The checks that say a message would now go somewhere else."""
+    field, later = _sent_field(run, old_step, before), _sent_field(run, step, after)
+    if field is None or later is None:  # then the cards differ, or say that it isn't known
+        return ()
+    return send_changes(field, before, later, after)
 
 
 def _acted_on(attempt: _Attempt, look: Observation) -> Element | None:
@@ -424,23 +484,33 @@ class Driver:
                 attempt.result = "rejected"
                 raise RunStopped(NOT_SENT if card.kind == "send" else LEFT_ALONE)
             fresh = await look_at(self._requests, look.app.bundle_id or look.app.name)
-            step = _moved_to(run, attempt.step, look, fresh)
+            moved = _moved_to(run, attempt.step, look, fresh)
+            step = moved.step
             run.look = fresh
             if step is None or fresh.observation is None:
+                self._note_expired(attempt, moved.failed or ("observation",))
                 if _is_still_there(attempt, look, fresh):
                     _count_expired(run, attempt)
                 return _Result(_NOT_FOUND, fresh)
+            elsewhere = (_other_conversation(run, attempt.step, look, step, fresh)
+                         if card.kind == "send" else ())
             attempt.step, attempt.look, look = step, fresh, fresh
             judged = classify(step, fresh, run.typed, _draft_app(run))
             if judged in NEEDS_APPROVAL:
                 attempt.effect = judged
             approved, card = card, self._card(run, attempt, look)
-            if approved.covers(card):
+            if not elsewhere and approved.covers(card):
                 return None
+            self._note_expired(attempt, elsewhere or approved.changes_to(card))
             if card.content == approved.content:
                 _count_expired(run, attempt)
             card = _with_note(
                 card, _MESSAGE_CHANGED if approved.kind == "send" else _CHANGED)
+
+    @staticmethod
+    def _note_expired(attempt: _Attempt, failed: tuple[str, ...]) -> None:
+        logger.info("[screen] an approved %s wasn't carried out: %s",
+                    attempt.kind, ", ".join(failed))
 
     @staticmethod
     def _card(run: ScreenRun, attempt: _Attempt, look: Observation) -> ApprovalCard:

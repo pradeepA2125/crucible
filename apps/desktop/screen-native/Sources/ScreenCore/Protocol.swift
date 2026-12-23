@@ -166,10 +166,11 @@ public enum Response: Encodable {
     case resumed(id: String)
     case halted(id: String)
     case talkKey(id: String, isOn: Bool)
-    case event(HelperEvent)
+    /// `input`: what kind of input a `user_input` was.
+    case event(HelperEvent, input: InputKind? = nil)
     case error(id: String?, error: String)
 
-    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, groups, truncated, focused, observation, ok, reason, sentence, event, on, error }
+    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, groups, truncated, focused, observation, ok, reason, sentence, event, input, on, error }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
@@ -203,8 +204,9 @@ public enum Response: Encodable {
             try c.encode("halted", forKey: .type); try c.encode(id, forKey: .id)
         case let .talkKey(id, isOn):
             try c.encode("talk_key", forKey: .type); try c.encode(id, forKey: .id); try c.encode(isOn, forKey: .on)
-        case let .event(event):
+        case let .event(event, input):
             try c.encode("event", forKey: .type); try c.encode(event.rawValue, forKey: .event)
+            try c.encodeIfPresent(input?.rawValue, forKey: .input)
         case let .error(id, error):
             try c.encode("error", forKey: .type); try c.encodeIfPresent(id, forKey: .id)
             try c.encode(error, forKey: .error)

@@ -16,9 +16,9 @@ let noHello = "The screen helper has not been told which app is Crucible."
 let overlay = Overlay()
 let switched = SwitchedApps(startOf: Observer.processStart, set: setAccessibilitySwitch)
 let control = DriveControl()
-let monitor = InputMonitor(control: control) { event in
+let monitor = InputMonitor(control: control) { event, input in
     if event == .userInput || event == .escTwice { overlay.hideMarker() }
-    send(.event(event))
+    send(.event(event, input: input))
 }
 let answers = NSLock()
 let layoutWatch = LayoutWatch()

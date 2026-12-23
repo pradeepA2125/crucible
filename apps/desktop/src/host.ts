@@ -35,7 +35,7 @@ import type { VoiceThread } from "./voice/host.js";
 import type { ThemeSettings } from "../../vscode-extension/src/theme-settings.js";
 import type { Answer, BackendReply, DriverProject, ProjectFacts, RequestOptions } from "./driver/bridge.js";
 import { DriverPoller, SCREEN_PATHS, type PollerPorts } from "./driver/poller.js";
-import type { ScreenHelper, ScreenHelperEvent } from "./screen/helper.js";
+import type { ScreenHelper, ScreenHelperEvent, UserInputKind } from "./screen/helper.js";
 import { ScreenControl, overtakes, type ScreenSurface } from "./screen/control.js";
 import { readScreenAccess } from "./screen/access.js";
 import { driverHandlerFor } from "./driver/wiring.js";
@@ -56,7 +56,7 @@ export interface HostPorts {
    *  the requests it hands to the app. */
   driver?: { handle(op: string, args: Record<string, unknown>): Promise<Answer> };
   /** Asked for on the driver's first screen operation; null when this build has no helper. */
-  screenHelper?(onEvent: (event: ScreenHelperEvent) => void): ScreenHelper | null;
+  screenHelper?(onEvent: (event: ScreenHelperEvent, input?: UserInputKind) => void): ScreenHelper | null;
   /** The strip and the approval card shown while god mode acts in other apps. */
   screenSurface?: ScreenSurface;
   /** The user's setting: spoken words may approve a card. Off without it. */
@@ -151,7 +151,7 @@ export function createProjectHost(ports: HostPorts) {
   const poller = driver ? new DriverPoller(pollerPorts(driver.handle)) : undefined;
   // Screen operations have their own lane, so a slow one never holds up the driver's requests.
   let screenHelper: ScreenHelper | null = null;
-  const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.(event => screenControl.onHelperEvent(event)) ?? null;
+  const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.((event, input) => screenControl.onHelperEvent(event, input)) ?? null;
   const screenControl = new ScreenControl({ helper: openScreen, log: ports.log, surface: ports.screenSurface ?? NO_SURFACE,
     voiceApproval: () => ports.voiceApproval?.() ?? false, userBackSince: () => ports.userBackSince?.() ?? 0, isHoldToTalk: () => ports.isHoldToTalk?.() ?? false,
     post: (path, body) => driverPort().request("POST", path, { body }) });

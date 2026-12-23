@@ -637,6 +637,7 @@ async def test_without_an_open_card_a_yes_or_no_is_decided_as_before(utterance: 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("kind", "utterance"), [
     ("delete", "Delete it."), ("delete", "no, don't remove them"), ("share", "share it"),
+    ("replace", "replace it"), ("replace", "no, don't replace that"),
     ("buy", "yes, buy it"), ("buy", "Pay."), ("other", "go ahead and do that")])
 async def test_words_that_approve_a_card_of_any_kind_never_reach_the_model(
         kind: CardKind, utterance: str) -> None:
@@ -647,7 +648,7 @@ async def test_words_that_approve_a_card_of_any_kind_never_reach_the_model(
 
 # --- a spoken change to the message on the card -------------------------------------------
 
-_CARD_KINDS: tuple[CardKind, ...] = ("send", "delete", "buy", "share", "other")
+_CARD_KINDS: tuple[CardKind, ...] = ("send", "delete", "replace", "buy", "share", "other")
 
 
 def _offers_change(call: dict[str, object]) -> tuple[bool, bool]:

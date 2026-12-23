@@ -200,9 +200,10 @@ def test_replacing_a_draft_shows_what_is_lost_and_what_replaces_it() -> None:
     card = _card({"type": "type", "element_id": "m", "text": "New", "replace": True},
                  _look(TO, BODY, *_rows(2)))
     assert (card.kind, card.title, card.approve, card.reject) == (
-        "delete", "Replace this text?", "Replace", "Keep")
+        "replace", "Replace this text?", "Replace", "Keep")
     assert card.content == ("Lunch\nat noon?",)
     assert ("Field", "Message") in card.facts and ("New text", "New") in card.facts
+    assert "delet" not in str(card.to_payload()).casefold()
 
 
 def test_payload_shape_and_a_frame_that_is_no_place() -> None:

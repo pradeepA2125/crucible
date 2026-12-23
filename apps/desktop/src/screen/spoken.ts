@@ -18,9 +18,10 @@ const APPROVES = /^(?:approve(?: (?:it|that|this))?|approved|go for it|go ahead|
 const OWN_VERB: Partial<Record<CardView["kind"], RegExp>> = {
   send: new RegExp(`^send ${THAT}$`),
   delete: new RegExp(`^(?:delete|remove) ${THAT}$`),
+  replace: new RegExp(`^replace ${THAT}$`),
   share: new RegExp(`^share ${THAT}$`),
 };
-const REJECTS = new RegExp(`^(?:(?:don't|do not) (?:send|delete|remove|share|buy|do|approve) ${THAT}|reject it)$`);
+const REJECTS = new RegExp(`^(?:(?:don't|do not) (?:send|delete|remove|replace|share|buy|do|approve) ${THAT}|reject it)$`);
 
 /** May stand before an approval, and is one alone. "Go ahead and" by itself is an unfinished one. */
 const GO_AHEAD = /^go ahead (?:and )?(?=.)/;

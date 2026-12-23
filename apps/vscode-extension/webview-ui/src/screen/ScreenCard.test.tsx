@@ -7,6 +7,7 @@ import { ScreenApp } from "./ScreenApp";
 type Card = NonNullable<CardMessage["card"]>;
 const SEND: Card = { id: "c1", kind: "send", title: "Send this message?", approve: "Send", reject: "Don't send", app: "Slack",
   facts: [["App", "Slack"], ["To", "# team"]], content: ["Running late."], rect: null, note: "" };
+const REPLACE: Card = { ...SEND, kind: "replace", title: "Replace this text?", approve: "Replace", reject: "Keep", content: ["Lunch at one?"] };
 const DELETE: Card = { ...SEND, kind: "delete", title: "Delete 3 items?", approve: "Delete", reject: "Keep", content: ["One", "Two", "Three"] };
 
 const post = (message: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: message })); });
@@ -39,6 +40,15 @@ describe("ScreenCard", () => {
     expect(screen.getByText("<img src=x>")).toBeInTheDocument();
     expect(document.querySelector("img, a, b")).toBeNull();
     expect(screen.getByText("Only a click sends it. You can still say “stop”, or use Change…")).toBeInTheDocument();
+  });
+
+  it("quotes the text that is replaced, in red, and never says delete", () => {
+    ready(REPLACE);
+    expect(screen.getByRole("dialog", { name: "Replace this text?" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0); expect(screen.getByText("Lunch at one?")).toBeInTheDocument();
+    expect(button("Replace").className).toContain("C-delete"); expect(button("Keep")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Change…" })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/delet/i);
   });
 
   it("lists what is deleted, in red, with nothing to change", () => {
@@ -161,7 +171,7 @@ describe("ScreenCard", () => {
 describe("ScreenCard, approved by voice", () => {
   const SHARE: Card = { ...SEND, kind: "share", title: "Share this?", approve: "Share", reject: "Don't share" };
   const OTHER: Card = { ...SEND, kind: "other", title: "Press “Next”?", approve: "Press it", reject: "Don't" };
-  const count = (card = SEND, revision = 2, phrase = "go for it") => show(card, revision, { voice: true, countdown: { left: 3, phrase, doing: { send: "Sending", delete: "Deleting", share: "Sharing", other: "Going on", buy: "" }[card.kind] } });
+  const count = (card = SEND, revision = 2, phrase = "go for it") => show(card, revision, { voice: true, countdown: { left: 3, phrase, doing: { send: "Sending", delete: "Deleting", replace: "Replacing", share: "Sharing", other: "Going on", buy: "" }[card.kind] } });
   const tick = (left: number, revision = 2) => post({ type: "screen/countdown", revision, left });
   const names = () => screen.getAllByRole("button").map(item => item.getAttribute("aria-label") ?? item.textContent);
 
@@ -178,7 +188,7 @@ describe("ScreenCard, approved by voice", () => {
     expect(screen.getByText("Heard “go for it”. Say “stop” or click Cancel if that wasn’t you.")).toBeInTheDocument();
   });
 
-  it.each([[SEND, "Sending in 3", "Send now"], [DELETE, "Deleting in 3", "Delete now"], [SHARE, "Sharing in 3", "Share now"], [OTHER, "Going on in 3", "Go on now"]])(
+  it.each([[SEND, "Sending in 3", "Send now"], [DELETE, "Deleting in 3", "Delete now"], [REPLACE, "Replacing in 3", "Replace now"], [SHARE, "Sharing in 3", "Share now"], [OTHER, "Going on in 3", "Go on now"]])(
     "%#: says what is about to happen", (card, title, now) => {
       count(card);
       expect(screen.getByRole("dialog", { name: `${title}…` })).toBeInTheDocument(); expect(button(now)).toBeInTheDocument();

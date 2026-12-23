@@ -30,10 +30,10 @@ from agentd.screen.reading import (
 
 _PAGE_ROLES = frozenset({"AXWindow", "AXWebArea", "AXScrollArea"})
 # What these say is their own state, not what stands next to them.
-_STATE_ROLES = frozenset({
+STATE_ROLES = frozenset({
     "AXSlider", "AXSwitch", "AXIncrementor", "AXDisclosureTriangle", "AXScrollBar",
     "AXSplitter", "AXValueIndicator", "AXProgressIndicator", "AXBusyIndicator"})
-_DIALOG_ROLES = frozenset({"AXSheet", "AXDialog", "AXSystemDialog"})
+DIALOG_ROLES = frozenset({"AXSheet", "AXDialog", "AXSystemDialog"})
 _BULLET_ROLE = "AXListMarker"
 # A text of these words, fillers and numbers beside a Send button says how the draft is doing.
 _STATUS_WORDS = frozenset((
@@ -134,7 +134,7 @@ def _is_same(own: list[tuple[str, str]], later: list[tuple[str, str]], *, can_gr
     return all(text in rest for text in own)
 
 
-def _with_groups(look: Observation) -> Observation:
+def with_groups(look: Observation) -> Observation:
     """The look with its unnamed groups as elements, each before the first thing it holds."""
     groups = {group.id: group for group in look.groups}
     placed: set[str] = set()
@@ -157,7 +157,16 @@ def _with_groups(look: Observation) -> Observation:
     return look.model_copy(update={"elements": elements})
 
 
-def _is_status(text: str) -> bool:
+def covers_half(look: Observation, holder: Element) -> bool:
+    """Whether it covers more than half of the window."""
+    window, place = place_of(look.elements[0]), place_of(holder)
+    if window is None or place is None:
+        return False
+    shared = window.shared_with(place)
+    return shared is not None and 2 * shared.area > window.area
+
+
+def is_status(text: str) -> bool:
     if any(unicodedata.category(char) == "Sc" for char in text):
         return False
     words = re.findall(r"[^\W\d_]+", text.casefold())
@@ -509,11 +518,11 @@ class _Search:
 
     @staticmethod
     def _is_page(element: Element) -> bool:
-        return element.role in _PAGE_ROLES | _DIALOG_ROLES or element.dialog
+        return element.role in _PAGE_ROLES | DIALOG_ROLES or element.dialog
 
     @staticmethod
     def _is_control(element: Element) -> bool:
-        return (element.role in _STATE_ROLES or element.role in CONTROL_ROLES - {"AXImage"}
+        return (element.role in STATE_ROLES or element.role in CONTROL_ROLES - {"AXImage"}
                 or is_editable(element) or element.secure)
 
     def _text(self, element: Element) -> tuple[_Text, ...]:
@@ -531,7 +540,7 @@ class _Search:
         else:
             text = part_text(element)
         line = one_line(text)
-        return (_Text(element, line, self._is_message and _is_status(line)),) if line else ()
+        return (_Text(element, line, self._is_message and is_status(line)),) if line else ()
 
     def _texts(self, elements: Iterable[Element]) -> list[_Text]:
         return [text for element in elements for text in self._text(element)]
@@ -593,11 +602,7 @@ class _Search:
                 or self._covers_half(holder))
 
     def _covers_half(self, holder: Element) -> bool:
-        window, place = place_of(self._look.elements[0]), place_of(holder)
-        if window is None or place is None:
-            return False
-        shared = window.shared_with(place)
-        return shared is not None and 2 * shared.area > window.area
+        return covers_half(self._look, holder)
 
     def _is_shared(self, holder: Element) -> bool:
         return holder.role in LIST_ROLES or self._holds_control[holder.id] > 1
@@ -679,7 +684,7 @@ def belongings_of(
     """What each of several equal controls (all there are, see `equal_controls`) belongs to, by
     its id. `written` is the field being written, `is_message` whether a press on them sends it.
     `is_command` tells a link that does something from one that is a text."""
-    look = _with_groups(look)
+    look = with_groups(look)
     ids = {control.id for control in controls}
     controls = [element for element in look.elements if element.id in ids]
     if written is not None:
@@ -698,7 +703,7 @@ def _is_unclear(own: Belonging, others: list[Belonging]) -> bool:
 
 def text_around_all(look: Observation, controls: list[Element]) -> str:
     """All the text of the smallest item that holds every one of them. Empty without one."""
-    look, ids = _with_groups(look), {control.id for control in controls}
+    look, ids = with_groups(look), {control.id for control in controls}
     chains = [elements_around(look, element)[::-1] for element in look.elements
               if element.id in ids]
     shared = set.intersection(*({holder.id for holder in chain} for chain in chains))

@@ -20,8 +20,8 @@ function fakeHelper(timeoutMs?: number) {
     channels.push(channel);
     return { send: line => { channel.sent.push(line); }, close: async () => { channel.closed = true; } };
   };
-  const events: ScreenHelperEvent[] = [];
-  return { helper: new ScreenHelper(open, 42, timeoutMs, event => { events.push(event); }), channels, events };
+  const events: ScreenHelperEvent[] = [], inputs: unknown[] = [];
+  return { helper: new ScreenHelper(open, 42, timeoutMs, (event, input) => { events.push(event); if (event === "user_input") inputs.push(input); }), channels, events, inputs };
 }
 
 const ready = { type: "ready", version: 1 };
@@ -136,13 +136,16 @@ describe("screen helper client", () => {
   });
 
   it("passes on what the helper says unasked, and nothing it doesn't know", async () => {
-    const { helper, channels, events } = fakeHelper();
+    const { helper, channels, events, inputs } = fakeHelper();
     void helper.request("drive", { state: "on" }).catch(() => {});
     channels[0]!.line(ready);
     for (const event of ["user_input", "esc_twice", "secure_input", "secure_input_ended", "stopped", "made_up"])
       channels[0]!.line({ type: "event", event });
     channels[0]!.line({ type: "event" });
     expect(events).toEqual(["user_input", "esc_twice", "secure_input", "secure_input_ended"]);
+    // What kind of input it was, and nothing else that might be sent with it.
+    for (const input of ["key", "click", "scroll", "move", "the letter e"]) channels[0]!.line({ type: "event", event: "user_input", input });
+    expect(inputs).toEqual([undefined, "key", "click", "scroll", "move", undefined]);
     await helper.close();
   });
 

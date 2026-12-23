@@ -108,7 +108,8 @@ type Session = {
   /** Silero VAD; undefined when its model is missing or it failed to start (loudness instead). */
   detector: Detector | undefined;
   utterances: Map<string, Utterance>;
-  /** The newest utterance: an approval before it no longer counts, since the user went on. */
+  /** The newest utterance, none once a hold began: an approval before it no longer counts, since the
+   *  user went on. */
   latest: string | undefined;
   card: VoiceCard | undefined;
   receipts: number;
@@ -160,7 +161,7 @@ const SAY_OF: Record<Exclude<HeardAnswer, null>, string> = {
   pay: "Paying needs a click on the card.",
 };
 /** An approval or a rejection of some card, whichever kind it was. */
-const isForACard = (text: string) => (["send", "delete", "share"] as const)
+const isForACard = (text: string) => (["send", "delete", "replace", "share"] as const)
   .some(kind => ["approve", "reject"].includes(spokenAnswer(text, { kind })?.kind ?? ""));
 const isSame = (one: Showing, other: Showing | null) => one.id === other?.id && one.since === other.since;
 const SPOKEN_FIELDS = new Set(["text", "say", "request", "before", "after", "reason"]);
@@ -265,7 +266,8 @@ export class VoiceHost {
       case "listening": session.card?.listeningStarted(); return {};
       case "muted": session.card?.listeningEnded(); return {};
       // Before a word is said: a countdown must not run out while the user takes a breath.
-      case "holding": session.card?.speechBegan(); return {};
+      // Nor may what was said before it still approve something: the user wants to add to it.
+      case "holding": session.latest = undefined; session.card?.speechBegan(); return {};
       case "voiceModel": session.voiceModel = request.model ?? undefined; return {};
       case "snapshot": return this.snapshot(session, request.utteranceId, request.overPlayback);
       case "decode": return this.decode(session, request, request.pcm, request.final);

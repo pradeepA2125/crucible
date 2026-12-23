@@ -12,7 +12,7 @@ final class InputMonitor {
     private static let secureInputSeconds: TimeInterval = 0.5
 
     private let control: DriveControl
-    private let report: (HelperEvent) -> Void
+    private let report: (HelperEvent, InputKind?) -> Void
     private var keys: Any?
     private var mouse: Any?
     private var timer: Timer?
@@ -26,7 +26,7 @@ final class InputMonitor {
     /// Whether a window belongs to Crucible, by the process that owns it.
     var isCrucible: (Int32) -> Bool = { _ in false }
 
-    init(control: DriveControl, report: @escaping (HelperEvent) -> Void) {
+    init(control: DriveControl, report: @escaping (HelperEvent, InputKind?) -> Void) {
         self.control = control
         self.report = report
     }
@@ -95,7 +95,7 @@ final class InputMonitor {
     }
 
     private func checkSecureInput() {
-        if isDriving, let event = secureInput.note(isOn: IsSecureEventInputEnabled()) { report(event) }
+        if isDriving, let event = secureInput.note(isOn: IsSecureEventInputEnabled()) { report(event, nil) }
     }
 
     /// The key-up can get lost: secure input hides it, and so does the permission being withdrawn.
@@ -111,7 +111,7 @@ final class InputMonitor {
         guard isTalkKeyOn else { return }
         holdTimer?.invalidate()
         holdTimer = nil
-        if let event = talkKey.note(change, at: ProcessInfo.processInfo.systemUptime) { report(event.helperEvent) }
+        if let event = talkKey.note(change, at: ProcessInfo.processInfo.systemUptime) { report(event.helperEvent, nil) }
         guard case .talkKey(isDown: true, isAlone: true) = change else { return }
         // A little late rather than a little early, or the mark would be missed.
         let timer = Timer(timeInterval: TalkKeyDetector.holdSeconds + 0.01, repeats: false) { [weak self] _ in self?.talk(.timePassed) }
@@ -124,7 +124,8 @@ final class InputMonitor {
         guard let input = userInput(event) else { return }
         // The control stops the acting before it answers; only then is the app told.
         // Not the event's own time: one that a program posted can have none.
-        if let takeover = control.note(input, at: ProcessInfo.processInfo.systemUptime) { report(takeover.helperEvent) }
+        guard let takeover = control.note(input, at: ProcessInfo.processInfo.systemUptime) else { return }
+        report(takeover.helperEvent, takeover == .userInput ? input.kind : nil)
     }
 
     private func isOurOwn(_ event: NSEvent) -> Bool {

@@ -75,6 +75,7 @@ _CARD_YES_OR_NO = frozenset({
 })
 _CARD_VERBS: dict[CardKind, frozenset[str]] = {
     "delete": frozenset({"delete", "remove"}),
+    "replace": frozenset({"replace"}),
     "share": frozenset({"share"}),
     "buy": frozenset({"buy", "pay"}),
 }

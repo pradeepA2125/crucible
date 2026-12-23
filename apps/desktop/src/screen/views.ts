@@ -8,7 +8,7 @@ export const statusArgs = z.object({
 }).strict();
 export const cardView = z.object({
   id: z.string().min(1),
-  kind: z.enum(["send", "delete", "buy", "share", "other"]),
+  kind: z.enum(["send", "delete", "replace", "buy", "share", "other"]),
   title: z.string(), approve: z.string().min(1), reject: z.string().min(1), app: z.string(),
   facts: z.array(z.tuple([z.string(), z.string()])),
   content: z.array(z.string()),

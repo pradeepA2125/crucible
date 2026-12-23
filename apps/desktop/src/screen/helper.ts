@@ -10,9 +10,14 @@ const envelope = z.object({ type: z.string(), id: z.string().optional(), error: 
 const helperEvent = z.enum(["user_input", "esc_twice", "secure_input", "secure_input_ended",
   "talk_down", "talk_up", "talk_cancelled"]);
 
+const userInput = z.enum(["key", "click", "scroll", "move"]);
+
 export type ScreenRequestType = "permissions" | "apps" | "observe" | "point" | "clear" | "act" | "drive" | "resume" | "halt" | "talk_key";
 /** What the helper says without being asked, and `stopped` when it died. */
 export type ScreenHelperEvent = z.infer<typeof helperEvent> | "stopped";
+
+/** What kind of input `user_input` was. */
+export type UserInputKind = z.infer<typeof userInput>;
 
 /** A failed screen request; the message is one sentence. */
 export class ScreenHelperError extends Error {}
@@ -49,7 +54,7 @@ export class ScreenHelper {
     private readonly open: OpenChannel,
     private readonly ownPid: number,
     private readonly timeoutMs = 10_000,
-    private readonly onEvent?: (event: ScreenHelperEvent) => void,
+    private readonly onEvent?: (event: ScreenHelperEvent, input?: UserInputKind) => void,
   ) {}
 
   /** Whether its process is up; asking it something starts one. */
@@ -116,7 +121,7 @@ export class ScreenHelper {
     }
     if (answer.type === "event") {
       const event = helperEvent.safeParse(answer.event);
-      if (event.success) this.onEvent?.(event.data);
+      if (event.success) this.onEvent?.(event.data, userInput.safeParse(answer.input).data);
       return;
     }
     // An error without an id is about unreadable input and belongs to no request.

@@ -26,7 +26,7 @@
 .C-title { flex: none; display: flex; align-items: center; gap: 8px; margin: 0; padding: 13px 14px 0; font-size: calc(var(--gm-px) * 14); font-weight: 600; }
 .C-title span { min-width: 0; overflow-wrap: anywhere; }
 .C-title svg { flex: none; color: var(--warning); }
-.C-title[data-kind="delete"] svg { color: var(--danger); }
+.C-title:is([data-kind="delete"], [data-kind="replace"]) svg { color: var(--danger); }
 .C-body { flex: 0 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 10px; padding: 10px 14px 0; }
 .C-body > * { flex: none; margin: 0; }
 /* Text from the app's other fields gives way, so that the message itself is always in sight. */

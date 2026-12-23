@@ -25,7 +25,7 @@ interface Props {
 
 const iconFor = (kind: Card["kind"]): IconName => kind === "send" ? "send" : kind === "delete" ? "trash" : "warn";
 /** The click that doesn't wait for the countdown, which there never is for buying. */
-const NOW: Record<Card["kind"], string> = { send: "Send now", delete: "Delete now", share: "Share now", other: "Go on now", buy: "" };
+const NOW: Record<Card["kind"], string> = { send: "Send now", delete: "Delete now", replace: "Replace now", share: "Share now", other: "Go on now", buy: "" };
 function hintFor(kind: Card["kind"], voice: boolean, isHoldToTalk: boolean, isListening: boolean): string {
   if (!isListening) return kind === "send" ? "Only a click sends it, or use Change…" : "Only a click approves this.";
   const say = isHoldToTalk ? "hold ⌥ and say" : "say";
@@ -78,9 +78,11 @@ export function ScreenCard({ card, countdown, voice, isHoldToTalk, isListening, 
   };
   const update = () => { if (text.trim()) answer({ type: "screen/change", text: text.trim() }); };
 
-  const danger = card.kind === "delete" ? " C-delete" : "";
-  const Approve = card.kind === "delete" ? BtnDanger : BtnPrimary;
-  const Now = card.kind === "delete" ? BtnDanger : BtnGhost;
+  // Either way something of the user's is lost.
+  const isLosing = card.kind === "delete" || card.kind === "replace";
+  const danger = isLosing ? " C-delete" : "";
+  const Approve = isLosing ? BtnDanger : BtnPrimary;
+  const Now = isLosing ? BtnDanger : BtnGhost;
   // Where the facts and the quote don't say what this is about, the question has to stay.
   const keepsQuestion = countdown !== null && (card.kind === "other" || card.content.length === 0);
   const isList = card.kind === "delete" || card.content.length > 1;

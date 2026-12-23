@@ -30,7 +30,7 @@ from agentd.screen.reading import (
 )
 
 Effect = Literal["read", "write", "outward", "destructive"]
-CardKind = Literal["send", "delete", "buy", "share", "other"]
+CardKind = Literal["send", "delete", "replace", "buy", "share", "other"]
 
 _RANKS: dict[str, tuple[int, Effect]] = {
     "read": (0, "read"), "write": (1, "write"),

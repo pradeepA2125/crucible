@@ -6,7 +6,7 @@
  *  turned that on, their voice and three seconds in which they didn't cancel it. */
 import { z } from "zod";
 import type { Answer, BackendReply } from "../driver/bridge.js";
-import type { ScreenHelper, ScreenHelperEvent, ScreenRequestType } from "./helper.js";
+import type { ScreenHelper, ScreenHelperEvent, ScreenRequestType, UserInputKind } from "./helper.js";
 import { BAD_ARGUMENTS, driveArgs, noArgs, screenOps, type ScreenHandler } from "./ops.js";
 import { spokenAnswer, type SpokenAnswer } from "./spoken.js";
 import { cardView, screenRect, statusArgs, type CardView, type Countdown, type PauseReason, type ScreenRect, type Status, type StripView } from "./views.js";
@@ -59,7 +59,7 @@ const PAUSED: Record<PauseReason, string> = {
   secure_input: "A password field is active. I’ll wait until you’re done",
 };
 /** What is about to happen while a spoken approval counts down, which it never does for buying. */
-const DOING: Record<CardView["kind"], string> = { send: "Sending", delete: "Deleting", share: "Sharing", other: "Going on", buy: "" };
+const DOING: Record<CardView["kind"], string> = { send: "Sending", delete: "Deleting", replace: "Replacing", share: "Sharing", other: "Going on", buy: "" };
 const STOPPED: Answer = { ok: false, error: "The task was stopped." };
 const NO_CARD: Answer = { ok: false, error: "The approval card could not be shown." };
 const NO_STRIP: Answer = { ok: false, error: "The strip could not be shown." };
@@ -117,6 +117,8 @@ export class ScreenControl {
   private isSecureInput = false;
   private isResuming = false;
   private isTelling = false;
+  /** Settled once the backend has been told of the latest pause or its end. */
+  private telling: Promise<void> = Promise.resolve();
   /** The pause the backend knows of. */
   private told: PauseReason | null | "unknown" = null;
   private frames = new Map<string, ScreenRect>();
@@ -138,14 +140,16 @@ export class ScreenControl {
     }
   }
 
-  onHelperEvent(event: ScreenHelperEvent): void {
+  onHelperEvent(event: ScreenHelperEvent, input?: UserInputKind): void {
     if (!this.active) return;
     switch (event) {
       case "esc_twice": case "stopped":
         void this.stop();
         return;
       case "user_input":
-        // Also while a card waits: the helper has paused, and only a Continue ends that.
+        // Also while a card waits: the helper has paused, and only a Continue or an answer ends that.
+        // Never which key, or where: only what kind of input it was.
+        if (!this.isUserPaused) this.note(`paused: ${input ?? "unknown input"}`);
         this.isUserPaused = true;
         break;
       case "secure_input": this.isSecureInput = true; break;
@@ -329,6 +333,30 @@ export class ScreenControl {
     return true;
   }
 
+  /** What the user wants done with the card open, they want done now: that counts as the Continue for a
+   *  pause that is older than their answer, while a password being entered still pauses. The helper and
+   *  the backend hear of it before the answer, or the approved step would be refused as paused.
+   *  False when the answer must not be sent any more. */
+  private async endOlderPause(card: OpenCard): Promise<boolean> {
+    if (!this.isUserPaused) return true;
+    const isResumed = await this.resumeHelper();
+    if (this.card !== card) return false;
+    if (!isResumed) {
+      this.note("the task could not continue");
+      await this.stop();
+      return false;
+    }
+    this.isUserPaused = false;
+    // A pause still on its way would arrive after its end.
+    await this.telling;
+    if (this.card === card && this.told !== null && this.pause === null) {
+      const heard = await this.post("/v1/driver/screen/resume", {}, "a Continue did not reach the task");
+      // Unheard, it is told again as soon as acting goes on.
+      if (this.card === card) this.told = heard === "yes" ? null : "unknown";
+    }
+    return this.card === card;
+  }
+
   /** The user's answer to the open card, whichever way it was given. It counts once. */
   private async answer(cardId: string, decision: CardDecision, how: { text?: string; by?: "click" | "voice" }): Promise<void> {
     const card = this.card;
@@ -337,11 +365,14 @@ export class ScreenControl {
     card.isDecided = true;
     this.render();
     this.clearRing();
+    if (decision !== "reject" && !await this.endOlderPause(card)) return;
     const heard = await this.post("/v1/driver/screen/decision",
       { card_id: cardId, decision, ...how }, "a decision did not reach the task", [200, 404]);
     if (this.card !== card) return;
     if (heard === "yes") {
       this.card = undefined;
+      // A rejection ends the task: there is nothing to continue.
+      if (decision === "reject") this.isUserPaused = false;
       this.pauseChanged();
       return;
     }
@@ -372,11 +403,9 @@ export class ScreenControl {
     else this.stopped = false;
   }
 
-  private get cardWaits(): boolean { return this.card !== undefined && !this.card.isDecided; }
-
   /** A pause is shown and told only when acting would go on: at a card the user is expected, and a
-   *  Continue there would end the helper's rest. */
-  private get isHeldBack(): boolean { return this.cardWaits || this.isResting; }
+   *  Continue there would end the helper's rest. So it is until the task has their answer. */
+  private get isHeldBack(): boolean { return this.card !== undefined || this.isResting; }
 
   private get pause(): PauseReason | null {
     if (this.isUserPaused) return "user_input";
@@ -524,8 +553,12 @@ export class ScreenControl {
   }
 
   /** Brings the backend's pause in line with ours, one message at a time and in order. */
-  private async tellPause(): Promise<void> {
-    if (this.isTelling) return;
+  private tellPause(): Promise<void> {
+    if (!this.isTelling) this.telling = this.tellPauseInOrder();
+    return this.telling;
+  }
+
+  private async tellPauseInOrder(): Promise<void> {
     this.isTelling = true;
     try {
       while (this.active && !this.isHeldBack && this.told !== this.pause) {

@@ -268,7 +268,7 @@ async def test_change_reaches_the_model_as_the_users_words_and_needs_a_new_card(
     assert model.payloads[2]["user_changes"] == ["say one, not noon"]
     assert "wants something changed" in _result(model, 2)
     # Replacing a draft it didn't write asks too, and the approval of one is none for the other.
-    assert [card.kind for card in user.cards] == ["send", "delete", "send"]
+    assert [card.kind for card in user.cards] == ["send", "replace", "send"]
 
 
 @pytest.mark.asyncio

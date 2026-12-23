@@ -6,6 +6,20 @@ public enum UserInput: Equatable {
     case click
     case scroll
     case mouseMoved(dx: Double, dy: Double)
+
+    public var kind: InputKind {
+        switch self {
+        case .key: return .key
+        case .click: return .click
+        case .scroll: return .scroll
+        case .mouseMoved: return .move
+        }
+    }
+}
+
+/// All that is told of the input that paused the task: never which key, or where.
+public enum InputKind: String {
+    case key, click, scroll, move
 }
 
 public enum TakeoverEvent: String {

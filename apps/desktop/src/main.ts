@@ -54,7 +54,7 @@ import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
 import { UserPresence } from "./screen/presence.js";
 import { driverHandlerFor, driverProjects, enableGodMode, talkKeyPorts, voiceCardFor } from "./driver/wiring.js";
 import { ScreenWindows, panelNative, panelOptions } from "./screen-windows.js";
-import { ScreenHelper, screenHelperPath, type ScreenHelperEvent } from "./screen/helper.js";
+import { ScreenHelper, screenHelperPath, type ScreenHelperEvent, type UserInputKind } from "./screen/helper.js";
 import { TalkKey } from "./screen/talk-key.js";
 import { LineWorker } from "./voice/workers.js";
 import { GodModeFeed } from "./driver/feed.js";
@@ -118,7 +118,7 @@ let installAfterCleanup:(()=>Promise<void>)|undefined;
 let windowMemory: ReturnType<typeof rememberWindow>|undefined;
 let diagnose: ReturnType<typeof localDiagnostics> = ()=>{};
 /** The screen helper (macOS only), or null in a build without it. It refuses this app's own process tree. */
-function openScreenHelper(onEvent:(event:ScreenHelperEvent)=>void):ScreenHelper|null{
+function openScreenHelper(onEvent:(event:ScreenHelperEvent,input?:UserInputKind)=>void):ScreenHelper|null{
   const path=screenHelperPath(__dirname);
   return existsSync(path)?new ScreenHelper((onLine,onFailure)=>new LineWorker(path,[],onLine,onFailure),process.pid,undefined,onEvent):null;
 }
@@ -357,7 +357,7 @@ function loadHost(id:string,root:string,profile:string,log:(text:string)=>void):
         takeThreadTarget:()=>{if(!selectedCurrent())return undefined;const target=slot.threadTarget;delete slot.threadTarget;return target;},
         ...(!app.isPackaged && process.env.CRUCIBLE_DEV_RUNTIME && isAbsolute(process.env.CRUCIBLE_DEV_RUNTIME)?{runtimeDir:process.env.CRUCIBLE_DEV_RUNTIME}:{}),
         ...(app.isPackaged?{runtimeDir:join(app.getPath("userData"),"runtime"),provisionRuntime:async(deps,progress)=>{await pool.pauseIdleForInstall(id=>registry.get(id).name);return provisioner.install(deps,progress);}}:{}),
-        screenHelper:onEvent=>openScreenHelper(id===driverId?event=>{talkKey.helperEvent(event);onEvent(event);}:onEvent),
+        screenHelper:onEvent=>openScreenHelper(id===driverId?(event,input)=>{talkKey.helperEvent(event);onEvent(event,input);}:onEvent),
         ...(id===driverId&&screenWindows?{screenSurface:screenWindows,...userPresence.ports(()=>godModePreferences.read().voiceApproval),isHoldToTalk:()=>godModePreferences.read().microphone==="hold"}:{}),
         canStartRuntime:()=>{if(provisioner.busy || closing)throw new Error("Wait for runtime installation or shutdown to finish before starting a backend.");},
         resources:__dirname,encryption:safeStorage,
@@ -698,7 +698,7 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
 });
 app.on("before-quit", event => {
   if(closed)return;event.preventDefault();
-  if(systemShutdown){screenOfDriver()?.userLeft();void finishQuit();return;}
+  if(systemShutdown){screenOfDriver()?.userLeft();void voice?.end();void finishQuit();return;}
   if(closing)return;closing=true;godMode?.leave();voice?.end();projectOpenGeneration++;openingLease=undefined;opening=false;
   if(!lifecycleWindow){void finishQuit();return;}
   restoreMainWindow();
@@ -718,7 +718,7 @@ else {
     // Electron 45 declarations omit the documented shutdown Event argument.
     (powerMonitor as import("node:events").EventEmitter).on("shutdown", (event?:Electron.Event) => {
       // First: nobody could cancel a spoken approval any more, and the rest can take seconds.
-      event?.preventDefault();screenOfDriver()?.userLeft();systemShutdown=true;closing=true;projectOpenGeneration++;openingLease=undefined;opening=false;lifecycleWindow?.close();releaseAwake();
+      event?.preventDefault();screenOfDriver()?.userLeft();void voice?.end();systemShutdown=true;closing=true;projectOpenGeneration++;openingLease=undefined;opening=false;lifecycleWindow?.close();releaseAwake();
       // OS logout has a bounded grace period; no interactive preview can delay it forever.
       const deadline=setTimeout(()=>{console.error("OS shutdown grace expired; cleanup could not be verified.");closed=true;app.quit();},16000);
       deadline.unref();

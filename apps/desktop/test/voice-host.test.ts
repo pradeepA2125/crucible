@@ -856,6 +856,16 @@ describe("answering god mode's approval card by voice", () => {
     control.end();
   });
 
+  it("a hold that begins after an answer, and before its countdown, ends that answer", async () => {
+    const { control, countdowns, posted } = await realCard(), voice = await listening(voiceCardFor("godMode", control)); control.listeningStarted();
+    const { utteranceId } = await voice.begin(), decision = await voice.decideWords(utteranceId, "Send it.");
+    await voice.host.request(voiceRequest.parse({ type: "holding", sessionId: voice.sessionId }));
+    await voice.commitWords(utteranceId, decision.decisionId);
+    expect(countdowns.every(countdown => countdown === null)).toBe(true); expect(posted).toEqual([]); expect(voice.said()).toEqual([]);
+    await voice.say("Send it."); expect(countdowns.at(-1)).toMatchObject({ left: 3 });
+    control.end();
+  });
+
   describe("while the Mac is locked", () => {
     const locked = async () => {
       const real = await realCard(), voice = await listening(voiceCardFor("godMode", real.control)); real.control.listeningStarted();

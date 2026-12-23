@@ -25,7 +25,9 @@ describe("an approval is the whole utterance", () => {
     expect(says("share this", "share")).toBe("approve");
     for (const text of ["send it", "delete it", "share it", "go ahead, send it"]) expect(says(text, "other")).toBeNull();
     expect(says("go ahead and do it", "other")).toBe("approve");
-    for (const kind of ["delete", "share", "other"] as const) expect(says("go for it", kind)).toBe("approve");
+    for (const text of ["replace it", "yes, replace that"]) { expect(says(text, "replace")).toBe("approve"); expect(says(text, "delete")).toBeNull(); }
+    expect(says("don't replace it", "replace")).toBe("reject"); expect(says("delete it", "replace")).toBeNull();
+    for (const kind of ["delete", "replace", "share", "other"] as const) expect(says("go for it", kind)).toBe("approve");
   });
 
   it.each(["don't send it", "Do not send that", "no, don’t send it", "please don't do it", "Reject it.", "don't approve this", "don't buy them"])("%s rejects", text => {

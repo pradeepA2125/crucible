@@ -35,13 +35,13 @@ it("actual cleanup failure still stops other resources and leaves only an explic
 it("actual OS-shutdown handler retains its grace deadline even when cleanup is already pending",async()=>{
  vi.useFakeTimers();try{
  const source=readFileSync(new URL("../src/main.ts",import.meta.url),"utf8"),start=source.indexOf('    // Electron 45 declarations'),end=source.indexOf('    meta = new JsonState',start),code=transformSync(source.slice(start,end),{loader:"ts",target:"es2022"}).code;
- const handlers=new Map<string,Function>(),d={powerMonitor:{on:(name:string,fn:Function)=>handlers.set(name,fn)},lifecycleWindow:{close:vi.fn()},releaseAwake:vi.fn(),screenOfDriver:()=>undefined,finishQuit:vi.fn(()=>new Promise(()=>{})),app:{quit:vi.fn()},console:{error:vi.fn()},transitions:{reset:vi.fn()},pool:{refresh:vi.fn(async()=>[])},updateLifecycle:vi.fn(),setTimeout};
+ const handlers=new Map<string,Function>(),d={powerMonitor:{on:(name:string,fn:Function)=>handlers.set(name,fn)},lifecycleWindow:{close:vi.fn()},releaseAwake:vi.fn(),screenOfDriver:()=>undefined,voice:undefined,finishQuit:vi.fn(()=>new Promise(()=>{})),app:{quit:vi.fn()},console:{error:vi.fn()},transitions:{reset:vi.fn()},pool:{refresh:vi.fn(async()=>[])},updateLifecycle:vi.fn(),setTimeout};
  new Function("d",`let systemShutdown=false,closing=false,closed=false,suspended=false,projectOpenGeneration=0,openingLease,opening=false;const {${Object.keys(d).join(",")}}=d;${code}`)(d);
  const event={preventDefault:vi.fn()};handlers.get("shutdown")!(event);expect(event.preventDefault).toHaveBeenCalledOnce();expect(d.app.quit).not.toHaveBeenCalled();await vi.advanceTimersByTimeAsync(16001);expect(d.app.quit).toHaveBeenCalledOnce();expect(d.console.error).toHaveBeenCalledWith(expect.stringContaining("could not be verified"));
  }finally{vi.useRealTimers();}
 });
 
-it("the lock screen, another user, sleep and a shutdown end a countdown, the shutdown before anything else",async()=>{
+it("the lock screen, another user, sleep and a shutdown end a countdown, the shutdown before anything else and with the voice session",async()=>{
  const source=readFileSync(new URL("../src/main.ts",import.meta.url),"utf8"),js=(from:string,to:string)=>{const start=source.indexOf(from);return transformSync(source.slice(start,source.indexOf(to,start)),{loader:"ts",target:"es2022"}).code;};
  const done:string[]=[],note=(what:string)=>()=>{done.push(what);},handlers=new Map<string,Function>(),on=(name:string,fn:Function)=>{const before=handlers.get(name);handlers.set(name,(...args:unknown[])=>{before?.(...args);fn(...args);});};
  const d={powerMonitor:{on},app:{on,quit:note("quit")},screenOfDriver:()=>({userLeft:note("countdown"),voiceChoicesChanged:note("hint")}),userPresence:{left:(why:string)=>{done.push(`left ${why}`);},back:(why:string)=>{done.push(`back ${why}`);}},talkKey:{letGo:note("key")},voice:{end:note("voice")},godMode:{leave:note("leave")},transitions:{reset(){}},lifecycleWindow:{close:note("window")},releaseAwake:note("awake"),finishQuit:note("cleanup"),restoreMainWindow(){},previewQuit:async()=>{},pool:{refresh:async()=>[]},updateLifecycle(){},setTimeout:()=>({unref(){}})};
@@ -51,8 +51,8 @@ it("the lock screen, another user, sleep and a shutdown end a countdown, the shu
   done.length=0;handlers.get(left)!();expect(done).toEqual([`left ${left}`,"key","countdown"]); // away first: what is shown then follows it
   done.length=0;handlers.get(back)!();expect(done).toEqual([`back ${left}`,"hint"]);
  }
- const event={preventDefault(){}};done.length=0;handlers.get("shutdown")!(event);expect(done).toEqual(["countdown","window","awake","cleanup"]);
- done.length=0;handlers.get("before-quit")!(event);expect(done).toEqual(["countdown","cleanup"]);
+ const event={preventDefault(){}};done.length=0;handlers.get("shutdown")!(event);expect(done).toEqual(["countdown","voice","window","awake","cleanup"]);
+ done.length=0;handlers.get("before-quit")!(event);expect(done).toEqual(["countdown","voice","cleanup"]);
 });
 
 import{DraftVault}from"../src/draft-vault.js";

@@ -153,6 +153,11 @@ final class ProtocolTests: XCTestCase {
                               (.secureInput, "secure_input"), (.secureInputEnded, "secure_input_ended")] {
             XCTAssertEqual(try object(.event(event)), ["type": "event", "event": name])
         }
+        for (input, kind) in [(UserInput.key(isEscape: false), "key"), (.key(isEscape: true), "key"), (.click, "click"),
+                              (.scroll, "scroll"), (.mouseMoved(dx: 9, dy: 9), "move")] {
+            XCTAssertEqual(try object(.event(.userInput, input: input.kind)),
+                           ["type": "event", "event": "user_input", "input": kind])
+        }
         XCTAssertEqual(TakeoverEvent.userInput.helperEvent, .userInput)
         XCTAssertEqual(TakeoverEvent.stop.helperEvent, .escTwice)
     }

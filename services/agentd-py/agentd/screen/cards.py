@@ -47,6 +47,7 @@ from agentd.screen.reading import (
     read_field,
     row_of,
     selected_items,
+    without_unread_count,
 )
 from agentd.trust.invisible import render_visible
 
@@ -70,8 +71,6 @@ _MAY_BE_MORE = "The window couldn't be read completely, so there may be more tha
 
 Fact = tuple[str, str]
 _JOINERS = re.compile("([\u200c\u200d])")
-_LEADING_UNREAD = re.compile(r"^\(\d+\) ")
-_NEW_ITEMS = re.compile(r" - \d+ new items?(?= - |$)")
 _COUNTER_LINE = re.compile(r"and \d+ more", re.IGNORECASE)
 _DOUBLE_QUOTES = str.maketrans(dict.fromkeys("“”„‟", "'"))
 _KEY_NAMES = {"pageup": "Page Up", "pagedown": "Page Down"}
@@ -99,9 +98,19 @@ class ApprovalCard:
         return (self.fingerprint() == later.fingerprint()
                 and self.belonging.is_same_as(later.belonging))
 
+    def changes_to(self, later: ApprovalCard) -> tuple[str, ...]:
+        """Which parts of the two differ, for the log: never what they say."""
+        old, new = dict(self.facts), dict(later.facts)
+        parts = {
+            "message": self.content == later.content,
+            "window title": without_unread_count(old.get("Window", ""))
+            == without_unread_count(new.get("Window", "")),
+            "belonging": self.belonging.is_same_as(later.belonging)}
+        return tuple(name for name, is_same in parts.items() if not is_same) or ("details",)
+
     def fingerprint(self) -> str:
         """All that must be the same, apart from what the control belongs to: see `covers`."""
-        facts = [(label, _without_unread_count(value) if label == "Window" else value)
+        facts = [(label, without_unread_count(value) if label == "Window" else value)
                  for label, value in self.facts if label != _NEXT_TO]
         asked = [self.kind, self.title, self.approve, self.reject, self.app, facts,
                  self.content, self.unlisted]
@@ -112,10 +121,6 @@ class ApprovalCard:
                 "reject": self.reject, "app": self.app,
                 "facts": [list(fact) for fact in self.facts], "content": list(self.content),
                 "rect": self.rect, "note": self.note}
-
-
-def _without_unread_count(title: str) -> str:
-    return _NEW_ITEMS.sub("", _LEADING_UNREAD.sub("", title))
 
 
 # ---------------------------------------------------------------- text
@@ -313,8 +318,8 @@ def _type_subject(step: Mapping[str, object], field: Element) -> _Subject:
     name = _name(field.label) if field.label else "Text"
     is_replacing = bool(step.get("replace"))
     return _Subject(
-        kind="delete" if is_replacing else "other", title=f"Type into “{name}”?",
-        label="Replace",
+        kind="replace" if is_replacing else "other", title=f"Type into “{name}”?",
+        label="",
         facts=(("Field", name), ("New text", _shown(text) if isinstance(text, str) else "")),
         element=field, lost_field=field if is_replacing else None)
 
@@ -442,6 +447,8 @@ def _wording(subject: _Subject, item_count: int) -> tuple[str, str, str]:
         return "Pay for this?", "Pay", "Don't pay"
     if subject.kind == "share":
         return "Share this?", "Share", "Don't share"
+    if subject.kind == "replace":
+        return "Replace this text?", "Replace", "Keep"
     if subject.kind == "delete":
         if subject.lost_field is not None:
             what = "this text"

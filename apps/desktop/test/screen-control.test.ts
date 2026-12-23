@@ -349,21 +349,20 @@ describe("taking over", () => {
     const h = harness(); await h.drive(); h.control.onHelperEvent("user_input"); await settle(); h.calls.length = 0;
     expect(await h.control.handle("screen.resume", {})).toEqual({ ok: false, error: "Unknown screen operation." });
     await h.control.handle("screen.drive", { state: "resting" });
-    await h.show(); await h.control.decide("card-1", "approve");
-    await h.control.handle("screen.card_clear", {});
+    await h.show(); await h.control.handle("screen.card_clear", {});
     await h.control.handle("screen.drive", { state: "on" });
     await h.control.handle("screen.status", { state: "driving", title: "Crucible is driving", detail: "" });
     expect(h.strip()).toMatchObject({ state: "paused", reason: "user_input" });
     expect(h.calls).not.toContain("resume"); expect(h.bodies(RESUME)).toEqual([]);
   });
 
-  it("a takeover while a card waits is kept: Continue appears once acting would go on", async () => {
+  it("a takeover while a card waits is kept when the card closes unanswered: Continue appears once acting would go on", async () => {
     const h = harness(); await h.drive();
     await h.show(); // before resting, so the helper still watches
     h.control.onHelperEvent("user_input"); await settle();
     await h.control.handle("screen.drive", { state: "resting" }); h.calls.length = 0;
     expect(h.strip()!.state).toBe("driving"); expect(h.bodies(PAUSE)).toEqual([]);
-    await h.control.decide("card-1", "approve"); await h.control.handle("screen.card_clear", {});
+    await h.control.handle("screen.card_clear", {});
     expect(h.bodies(PAUSE)).toEqual([]);
     await h.control.handle("screen.drive", { state: "on" }); await settle();
     expect(h.strip()).toMatchObject({ state: "paused", reason: "user_input" });
@@ -394,6 +393,132 @@ describe("taking over", () => {
     h.control.onHelperEvent("secure_input"); h.control.onHelperEvent("secure_input_ended");
     answer(new Error("timeout")); await settle();
     expect(h.bodies(RESUME)).toHaveLength(1); expect(h.strip()!.state).toBe("driving");
+  });
+});
+
+describe("an answer to a card after a takeover", () => {
+  /** The user's input paused the task, and then a card came. */
+  const pausedThenAsked = async () => {
+    const h = harness(); await h.drive();
+    h.control.onHelperEvent("user_input", "scroll"); await settle();
+    expect(h.bodies(PAUSE)).toHaveLength(1);
+    await h.control.handle("screen.drive", { state: "resting" }); await h.show();
+    h.calls.length = 0; h.strips.length = 0;
+    return h;
+  };
+  /** What the backend does once it has the decision. */
+  const goOn = async (h: Harness) => {
+    await h.control.handle("screen.card_clear", {}); await h.control.handle("screen.drive", { state: "on" }); await settle();
+  };
+  const wasPaused = (h: Harness) => h.strips.some(({ state }) => state === "paused");
+
+  it("the approval ends that pause, first in the helper and the backend, then it is sent", async () => {
+    const h = await pausedThenAsked();
+    await h.control.decide("card-1", "approve"); await goOn(h);
+    expect(h.calls).toEqual(["clear", "resume", "POST resume", "POST decision", "drive on"]);
+    expect(wasPaused(h)).toBe(false); expect(h.strip()!.state).toBe("driving");
+    expect(h.bodies(PAUSE)).toHaveLength(1);
+  });
+
+  it("an approval by voice does the same", async () => {
+    const h = await pausedThenAsked(); h.state.voiceApproval = true; h.control.listeningStarted();
+    vi.useFakeTimers();
+    h.control.hear("card-1", "Send it."); await vi.advanceTimersByTimeAsync(3_000); vi.useRealTimers(); await goOn(h);
+    expect(h.calls.filter(call => call !== "clear")).toEqual(["resume", "POST resume", "POST decision", "drive on"]);
+    expect(wasPaused(h)).toBe(false);
+  });
+
+  it("input while the card waited, which the backend never heard of, ends with the approval too", async () => {
+    const h = harness(); await h.drive(); await h.show();
+    h.control.onHelperEvent("user_input", "click"); await h.control.handle("screen.drive", { state: "resting" }); h.calls.length = 0;
+    await h.control.decide("card-1", "approve"); await goOn(h);
+    expect(h.calls).toEqual(["clear", "resume", "POST decision", "drive on"]); expect(h.strip()!.state).toBe("driving");
+  });
+
+  it("a change goes on as well, since the user asked for it", async () => {
+    const h = await pausedThenAsked();
+    await h.control.decide("card-1", "change", "Say six"); await goOn(h);
+    expect(h.calls).toEqual(["clear", "resume", "POST resume", "POST decision", "drive on"]); expect(wasPaused(h)).toBe(false);
+  });
+
+  it.each(["before", "after"])("input after the approval pauses, %s the backend drives on", async when => {
+    const h = await pausedThenAsked(); await h.control.decide("card-1", "approve");
+    if (when === "before") h.control.onHelperEvent("user_input", "key");
+    await goOn(h);
+    if (when === "after") h.control.onHelperEvent("user_input", "key");
+    await settle();
+    expect(h.strip()).toMatchObject({ state: "paused", reason: "user_input" }); expect(h.bodies(PAUSE)).toHaveLength(2);
+  });
+
+  it("input while the decision is on its way pauses too", async () => {
+    const h = await pausedThenAsked();
+    let answer!: (reply: Reply) => void;
+    h.replies[DECISION] = new Promise<Reply>(resolve => { answer = resolve; });
+    const deciding = h.control.decide("card-1", "approve"); await settle();
+    h.control.onHelperEvent("user_input", "key"); answer(ok); await deciding; await goOn(h);
+    expect(h.strip()!.state).toBe("paused"); expect(h.bodies(PAUSE)).toHaveLength(2);
+  });
+
+  it("a password being entered still pauses", async () => {
+    const h = await pausedThenAsked(); h.control.onHelperEvent("secure_input");
+    await h.control.decide("card-1", "approve"); await goOn(h);
+    expect(h.bodies(RESUME)).toEqual([]); expect(h.bodies(PAUSE).at(-1)).toEqual({ reason: "secure_input" });
+    expect(h.strip()).toMatchObject({ state: "paused", reason: "secure_input" });
+    h.control.onHelperEvent("secure_input_ended"); await settle();
+    expect(h.strip()!.state).toBe("driving"); expect(h.bodies(RESUME)).toHaveLength(1);
+  });
+
+  it("a rejection leaves nothing paused, and doesn't wake the helper", async () => {
+    const h = await pausedThenAsked();
+    await h.control.decide("card-1", "reject"); await goOn(h);
+    expect(h.calls).not.toContain("resume"); expect(h.bodies(PAUSE)).toHaveLength(1);
+    expect(wasPaused(h)).toBe(false);
+  });
+
+  it("a rejection that did not arrive leaves the pause for the next answer to end", async () => {
+    const h = await pausedThenAsked(); h.replies[DECISION] = { status: 422, body: {} };
+    await h.control.decide("card-1", "reject"); delete h.replies[DECISION]; h.calls.length = 0;
+    await h.control.decide("card-1", "approve");
+    expect(h.calls).toEqual(["clear", "resume", "POST resume", "POST decision"]);
+  });
+
+  it("a helper that can't go on ends the task, and the approval is never sent", async () => {
+    const h = await pausedThenAsked(); h.answers.resume = new ScreenHelperError("The task was stopped.");
+    await h.control.decide("card-1", "approve");
+    expect(h.bodies(DECISION)).toEqual([]); expect(h.bodies(STOP)).toHaveLength(1); expect(h.card()).toBeNull();
+  });
+
+  it("stopped while the helper is asked to go on, the approval is never sent", async () => {
+    const h = await pausedThenAsked();
+    let answer!: (reply: Record<string, unknown>) => void;
+    h.answers.resume = new Promise(resolve => { answer = resolve; });
+    const deciding = h.control.decide("card-1", "approve"); await h.control.stop(); answer({}); await deciding;
+    expect(h.bodies(DECISION)).toEqual([]); expect(h.bodies(RESUME)).toEqual([]);
+  });
+
+  it("a pause still on its way to the backend is ended after it arrived, not before", async () => {
+    const h = harness(); await h.drive();
+    let answer!: (reply: Reply) => void;
+    h.replies[PAUSE] = new Promise<Reply>(resolve => { answer = resolve; });
+    h.control.onHelperEvent("user_input", "key"); await h.control.handle("screen.drive", { state: "resting" }); await h.show();
+    const deciding = h.control.decide("card-1", "approve"); await settle();
+    expect(h.bodies(RESUME)).toEqual([]); expect(h.bodies(DECISION)).toEqual([]);
+    answer(ok); await deciding;
+    expect(h.calls.slice(-2)).toEqual(["POST resume", "POST decision"]);
+  });
+
+  it("a Continue the backend didn't hear is told again once acting goes on", async () => {
+    const h = await pausedThenAsked(); h.replies[RESUME] = new Error("offline");
+    await h.control.decide("card-1", "approve"); delete h.replies[RESUME];
+    expect(h.bodies(DECISION)).toHaveLength(1);
+    await goOn(h);
+    expect(h.bodies(RESUME)).toHaveLength(2); expect(h.strip()!.state).toBe("driving");
+  });
+
+  it("logs what kind of input paused the task, once", async () => {
+    const h = harness(); await h.drive();
+    h.control.onHelperEvent("user_input", "click"); h.control.onHelperEvent("user_input", "key"); await settle();
+    expect(h.log.mock.calls).toEqual([["[god mode] paused: click\n"]]);
   });
 });
 
@@ -535,7 +660,7 @@ describe("approving by voice", () => {
   });
 
   it("says what it is about to do", async () => {
-    for (const [kind, title] of [["delete", "Deleting in 3"], ["share", "Sharing in 3"], ["other", "Going on in 3"]] as const) {
+    for (const [kind, title] of [["delete", "Deleting in 3"], ["replace", "Replacing in 3"], ["share", "Sharing in 3"], ["other", "Going on in 3"]] as const) {
       const h = await asked({ ...card, kind });
       expect(h.control.hear("card-1", "go for it")).toBe("approving"); expect(h.strip()!.title).toBe(title);
     }
