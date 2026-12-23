@@ -807,7 +807,7 @@ else {
         every:(ms,run)=>{const timer=setInterval(run,ms);return()=>clearInterval(timer);},
         log:text=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600}),
         // Announcements go through god mode's own voice session only, never a conversation's.
-        say:text=>voiceOwner.owner()?.scope==="godMode"&&!!voice?.announce(text),
+        say:(text,isAboutCard)=>voiceOwner.owner()?.scope==="godMode"&&!!voice?.announce(text,isAboutCard),
         replying:()=>voiceOwner.owner()?.scope==="godMode"&&!!voice?.replying(),
         onScreen:()=>context.projectId?{projectId:context.projectId,threadId:context.threadId}:null,
         now:Date.now,

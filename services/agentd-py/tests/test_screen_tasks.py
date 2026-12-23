@@ -621,9 +621,10 @@ def test_a_waiting_task_says_that_no_word_to_the_driver_answers_the_card() -> No
     assert screen_running_line(3, "running") == _running_line(3)
     assert screen_running_line(3, "paused") == _running_line(3) + _PAUSED
     assert screen_running_line(3, "waiting") == _running_line(3) + (
-        " Its approval card is on the screen and waiting for the user's yes. If they ask, say "
-        "so, for example \"The message is waiting for your yes.\" Nothing they tell you "
-        "answers it: if they say yes or no, ask them to answer the card itself.")
+        " Its approval card is on the screen and waiting for the user. If they ask, say so, for "
+        "example \"The message is waiting for you.\" Nothing they tell you answers it: if they "
+        "say yes or no, tell them to answer the card itself. Never say the words yes and no "
+        "yourself, and ask them nothing.")
 
 
 @pytest.mark.asyncio
@@ -838,7 +839,7 @@ async def test_a_change_for_a_card_that_closed_meanwhile_changes_nothing(tmp_pat
         tasks.decide("card-1", Decision("reject"))
         await _ended(tasks, tid)
         committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
-        assert committed == {"action": "reply", "say": "That card is no longer open."}
+        assert committed == {"action": "reply", "say": "That card has closed."}
         assert [decision.kind for decision in decisions] == ["reject"]
 
 
@@ -872,7 +873,7 @@ async def test_a_change_said_to_the_card_before_does_not_reach_the_next_one(
         decided = await ctrl.voice_decide(
             tid, "make it friendlier", 700, False, card_id="card-0")
         committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
-        assert committed == {"action": "reply", "say": "That card is no longer open."}
+        assert committed == {"action": "reply", "say": "That card has closed."}
         assert decisions == []
 
 

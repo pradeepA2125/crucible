@@ -61,7 +61,9 @@ type Identity = { sessionId: string; utteranceId: string };
 /** What the user's words meant for a card, until the renderer commits them: then the card may have
  *  changed, and the user may have gone on. `showing`: the one they were said to, none while the user
  *  typed a change into it. */
-type CardAnswer = { decisionId: string; meaning: CardMeaning | "change"; showing: Showing | undefined; text: string };
+type CardAnswer = { decisionId: string; meaning: CardMeaning | "change"; cardId: string; showing: Showing | undefined;
+  /** Begun before the user could have read that card. */
+  isEarly: boolean; text: string };
 type Utterance = { snapshot?: Promise<VoiceSnapshot>; submitted: boolean; decisions: Map<string, VoiceDecision>;
   /** The card that was on the screen long enough before these words began; only that one they may
    *  answer or change. */
@@ -69,6 +71,8 @@ type Utterance = { snapshot?: Promise<VoiceSnapshot>; submitted: boolean; decisi
   answer: CardAnswer | undefined;
   /** How often it was decided, so that an answer which arrives late replaces none. */
   asked: number;
+  /** The last thing Crucible had said when these words began was a question of its own. */
+  isAfterQuestion: boolean;
   /** A card was showing at some point of it: nothing of what was said goes to the diagnostics. */
   isAboutCard: boolean };
 type Reply = { id: string; utteranceId: string; cancel: AbortController; text: string;
@@ -120,7 +124,11 @@ type Session = {
    *  ends before the renderer finishes playing; the overlay's own `speaking` covers playback. */
   speaking: number;
   narrating: number;
+  /** The last thing Crucible said was a question that isn't the card's: a yes is for that one. */
+  hasOpenQuestion: boolean;
 };
+/** Where a sentence comes from. `card`: it is about the open card. `card_question`: and asks for it. */
+type SaidBy = "agent" | "clarify" | "card" | "card_question";
 
 type VoiceTts = "system" | "pocket" | "none";
 export type VoiceStatus = { available: boolean; reason?: string; installed: VoiceModel[];
@@ -149,8 +157,11 @@ const oldCpu = "Local voice needs a processor with AVX2 (most made since 2013)."
 const helperFailed = "Local voice could not start its speech helper.";
 const changedTurn = "The coding turn changed before this message could be sent. Review the transcript and try again.";
 const limitSpeech = 3500;
-const CARD_GONE = "That card is no longer open.";
+const CARD_GONE = "That card has closed.";
 const FINISH_THE_CHANGE = "Finish typing your change first.";
+/** Quotes or an emoji may follow it. The full-width one and others become these when normalised. */
+const QUESTION_END = /[?؟;⸮፧][^\p{L}\p{N}]*$/u;
+const isQuestion = (text: string) => QUESTION_END.test(text.normalize("NFKC"));
 const isSame = (one: Showing, other: Showing | null) => one.id === other?.id && one.since === other.since;
 const SPOKEN_FIELDS = new Set(["text", "say", "request", "before", "after", "reason"]);
 
@@ -297,14 +308,14 @@ export class VoiceHost {
   /** God mode's announcement (plan 6), said as a reply of its own: shown as Crucible's line,
    *  spoken when the session has a voice, and stopped by the user's next words like any reply.
    *  False when there is no session or something is already being said. */
-  announce(text: string): boolean {
+  announce(text: string, isAboutCard = false): boolean {
     const session = this.session;
     if (!session || this.replying()) return false;
     const reply = this.newReply(session, `announce-${randomUUID()}`, "", "");
     // The renderer plays only the reply it was told to: this tells it.
     this.options.publish({ type: "narrating", sessionId: session.id, utteranceId: reply.utteranceId });
     this.append(session, reply, text, true);
-    this.speak(session, reply, text);
+    this.speak(session, reply, text, isAboutCard ? "card_question" : "agent");
     return true;
   }
 
@@ -359,7 +370,7 @@ export class VoiceHost {
       const detector = await this.startDetector(abort.signal);
       const sessionId = randomUUID();
       this.session = { id: sessionId, thread, signal: abort, model, tts, voiceModel, recognizer, synthesizer, detector,
-        utterances: new Map(), latest: undefined, card, receipts: 0, reply: undefined, task: undefined, speaking: 0, narrating: 0 };
+        utterances: new Map(), latest: undefined, card, receipts: 0, reply: undefined, task: undefined, speaking: 0, narrating: 0, hasOpenQuestion: false };
       return { sessionId, vad: detector !== undefined };
     } catch (error) {
       await Promise.all([recognizer?.close(), synthesizer?.close()]);
@@ -429,6 +440,7 @@ export class VoiceHost {
     const snapshot = session.thread.snapshot(AbortSignal.any([session.signal.signal, AbortSignal.timeout(4000)]));
     void snapshot.catch(() => {});
     session.utterances.set(id, { snapshot, submitted: false, decisions: new Map(), answer: undefined, asked: 0,
+      isAfterQuestion: session.hasOpenQuestion,
       // A card that appeared a moment ago was not read yet: words begun then were not about it.
       showing: shown && Date.now() - shown.since >= CLICK_GUARD_MS ? shown : undefined, isAboutCard });
     session.latest = id;
@@ -499,19 +511,30 @@ export class VoiceHost {
     let decision: VoiceDecision;
     const started = performance.now();
     const asked = { utteranceId: id, text, silenceMs, finalCall };
-    // Also when that card has closed by now, or a change is being typed into it: "send it" must not
-    // reach the backend as a new request.
-    const open = session.card?.open(), cardId = entry.showing?.id ?? (open?.isBeingChanged ? open.id : undefined);
+    // Also when that card has closed by now, or a change is being typed into it, or it came up while
+    // they spoke: "send it" must not reach the backend as a new request.
+    const open = session.card?.open() ?? null, isEarly = !entry.showing && !!open && !open.isBeingChanged;
+    let cardId = entry.showing?.id ?? open?.id;
+    if (cardId) entry.isAboutCard = true;
+    const { processId: expectedProcessId } = snapshot;
+    const ask = () => session.thread.decide({ utterance: text, silenceMs, finalCall, expectedProcessId,
+      ...(session.voiceModel ? { voiceModel: session.voiceModel } : {}), ...(cardId ? { cardId } : {}) },
+      AbortSignal.any([session.signal.signal, AbortSignal.timeout(15_000)]));
+    const keep = (decisionId: string, meaning: CardAnswer["meaning"], id: string) =>
+      this.keepAnswer(session, entry, asking, { decisionId, meaning, cardId: id, showing: entry.showing, isEarly, text });
     try {
-      decision = await session.thread.decide({ utterance: text, silenceMs, finalCall, expectedProcessId: snapshot.processId,
-        ...(session.voiceModel ? { voiceModel: session.voiceModel } : {}), ...(cardId ? { cardId } : {}) },
-        AbortSignal.any([session.signal.signal, AbortSignal.timeout(15_000)]));
+      decision = await ask();
+      if (isEarly && decision.meaning === "change" && decision.action !== "listen") {
+        // A change to a card they hadn't read is a change to something else.
+        cardId = undefined;
+        decision = await ask();
+      }
     } catch (error) {
       const refused = refusalOf(error);
       const message = refused ? refusalMessage(error) : undefined;
       this.traceSpoken(session, "host", "decide", { ...asked, ms: Math.round(performance.now() - started),
         refused: refused ?? null, reason: message ?? (error instanceof Error ? error.message : null) });
-      if (cardId) return this.keepAnswer(session, entry, asking, `card-${randomUUID()}`, null, text);
+      if (cardId) return keep(`card-${randomUUID()}`, null, cardId);
       if (refused) return message ? { refused, message } : { refused };
       throw error;
     }
@@ -519,45 +542,48 @@ export class VoiceHost {
       turn: decision.turn, action: decision.action, say: decision.say, request: decision.request });
     this.requireSession(session.id);
     const { decisionId, turn, action, say, request, meaning = null } = decision;
-    const isAnswer = !!cardId && action !== "listen" && meaning !== "other";
+    const answered = action !== "listen" && meaning !== "other" ? cardId : undefined;
     // Of an answer only a change is ever committed at the backend.
-    if (!isAnswer || (meaning === "change" && entry.asked === asking)) entry.decisions.set(decisionId, decision);
+    if (!answered || (meaning === "change" && entry.asked === asking)) entry.decisions.set(decisionId, decision);
     // An unfinished answer, and words that are none, are decided like any others.
-    if (isAnswer) return this.keepAnswer(session, entry, asking, decisionId, meaning, text);
+    if (answered) return keep(decisionId, meaning === "other" ? null : meaning, answered);
     return { decisionId, turn, action, say, request };
   }
 
   /** Nothing happens before the commit. What is said then depends on the card as it is by then. */
-  private keepAnswer(session: Session, entry: Utterance, asking: number, decisionId: string, meaning: CardAnswer["meaning"], text: string) {
+  private keepAnswer(session: Session, entry: Utterance, asking: number, answer: CardAnswer) {
     this.requireSession(session.id);
-    if (entry.asked === asking) entry.answer = { decisionId, meaning, showing: entry.showing, text };
-    return { decisionId, turn: "complete", action: "reply", say: "", request: "" };
+    if (entry.asked === asking) entry.answer = answer;
+    return { decisionId: answer.decisionId, turn: "complete", action: "reply", say: "", request: "" };
   }
 
-  private commitAnswer(session: Session, id: string, answer: CardAnswer): { action: "reply" } {
-    const say = this.carryOut(session, id, answer);
+  private commitAnswer(session: Session, id: string, entry: Utterance, answer: CardAnswer): { action: "reply" } {
+    const say = this.carryOut(session, id, entry, answer);
     this.trace("host", "commit", { utteranceId: id, decisionId: answer.decisionId, action: "reply", card: true });
     const reply = this.newReply(session, id, "", "");
     if (say) {
       this.append(session, reply, say, true);
-      this.speak(session, reply, say);
+      this.speak(session, reply, say, isQuestion(say) ? "card_question" : "card");
     }
     return { action: "reply" };
   }
 
   /** What to say about it, now that it is certain; empty when the card shows it. */
-  private carryOut(session: Session, id: string, { meaning, showing, text }: CardAnswer): string {
+  private carryOut(session: Session, id: string, entry: Utterance, { meaning, cardId, showing, isEarly, text }: CardAnswer): string {
     const { card } = session, open = card?.open();
     if (!card) return CARD_GONE;
     // Whatever has become of the card, "stop" ends the task it belongs to.
-    if (meaning === "stop") return card.hear(showing?.id ?? open?.id ?? "", meaning, text);
+    if (meaning === "stop") return card.hear(cardId, meaning, text);
+    if (meaning === null) return open?.id === cardId && !open.isBeingChanged ? card.hear(cardId, null, text) : "";
     if (open?.isBeingChanged) return FINISH_THE_CHANGE;
-    if (!open || (showing && open.id !== showing.id)) return CARD_GONE;
+    if (open?.id !== cardId) return CARD_GONE;
     // The same card, shown again: it may say now that the first answer could have counted.
-    if (meaning === "change" || !showing || !isSame(showing, card.shown())) return USE_THE_CARD;
+    if (!isEarly && (meaning === "change" || !showing || !isSame(showing, card.shown()))) return USE_THE_CARD;
     // The user speaks again already, and it may be "stop" or a change: that comes first.
-    if (session.latest !== id && meaning !== "reject") return "";
-    return card.hear(showing.id, meaning, text);
+    if (session.latest !== id && (isEarly || meaning !== "reject")) return "";
+    if (isEarly || meaning === "change") return card.hear(cardId, meaning === "unsure" ? meaning : "too_early", text);
+    const isForQuestion = meaning === "approve" && (entry.isAfterQuestion || session.hasOpenQuestion);
+    return card.hear(cardId, isForQuestion ? "asked_elsewhere" : meaning, text);
   }
 
   private async commit(session: Session, id: string, decisionId: string) {
@@ -567,7 +593,7 @@ export class VoiceHost {
     const isForBackend = entry?.answer?.meaning === "change" && !!entry.showing && !session.card?.open()?.isBeingChanged;
     if (entry?.answer?.decisionId === decisionId && !entry.submitted && !isForBackend) {
       entry.submitted = true;
-      return this.commitAnswer(session, id, entry.answer);
+      return this.commitAnswer(session, id, entry, entry.answer);
     }
     const decision = entry?.decisions.get(decisionId);
     if (!entry?.snapshot || !decision || entry.submitted) throw new Error("This voice message is no longer open.");
@@ -604,7 +630,7 @@ export class VoiceHost {
       case "clarify": {
         const say = result.say ?? decision.say; // only the commit knows whether a card was still open
         this.append(session, reply, say, true);
-        this.speak(session, reply, say);
+        this.speak(session, reply, say, result.action === "clarify" ? "clarify" : "agent");
         break;
       }
       case "steer": {
@@ -652,13 +678,16 @@ export class VoiceHost {
     }
     this.options.publish({ type: "narrating", sessionId: session.id, utteranceId: reply.utteranceId });
     session.narrating++;
+    let saidBy: SaidBy = "agent";
     void session.thread.narrate(reply.heard, answer, reply.processId,
       AbortSignal.any([reply.cancel.signal, AbortSignal.timeout(20_000)]), session.voiceModel)
       .catch(error => {
         this.trace("host", "narrate", { fallback: true, reason: error instanceof Error ? error.message : null });
-        return `${firstSentences(speakable(answer), 2)} The rest is on screen.`;
+        const start = firstSentences(speakable(answer), 2);
+        if (isQuestion(start)) saidBy = "clarify"; // what follows it doesn't answer it
+        return `${start} The rest is on screen.`;
       })
-      .then(say => { if (this.currentReply(session, reply)) this.speak(session, reply, say); })
+      .then(say => { if (this.currentReply(session, reply)) this.speak(session, reply, say, saidBy); })
       .finally(() => { session.narrating--; });
   }
 
@@ -722,7 +751,11 @@ export class VoiceHost {
       messageId: reply.id, text: reply.text, final });
   }
 
-  private speak(session: Session, reply: Reply, segment: string): void {
+  private speak(session: Session, reply: Reply, segment: string, saidBy: SaidBy = "agent"): void {
+    // Also when it is only shown. What else is said about a card leaves an open question open.
+    if (saidBy === "card_question") session.hasOpenQuestion = false;
+    else if (saidBy !== "card") session.hasOpenQuestion = saidBy === "clarify" || isQuestion(segment);
+    const isOpenQuestion = session.hasOpenQuestion;
     const synthesizer = session.synthesizer;
     if (!synthesizer) return; // text-only session: the reply is shown, not spoken
     const text = speakable(segment).slice(0, limitSpeech - reply.spoken);
@@ -734,7 +767,8 @@ export class VoiceHost {
       if (!this.currentReply(session, reply) || speech.aborted) return;
       // The app compares what the microphone hears against this, so its own voice coming
       // back (narration, "On it.") is recognised as echo instead of stopping the reply.
-      this.options.publish({ type: "speaking", sessionId: session.id, utteranceId: reply.utteranceId, text });
+      // After an open question a yes to a card is only asked about, so there it may let more pass.
+      this.options.publish({ type: "speaking", sessionId: session.id, utteranceId: reply.utteranceId, text, isOpenQuestion });
       const started = performance.now();
       await synthesizer.speak(text, (pcm, sampleRate) => {
         if (this.currentReply(session, reply)) this.options.publish({ type: "audio", sessionId: session.id,

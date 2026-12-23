@@ -763,22 +763,134 @@ describe("answering god mode's approval card by voice", () => {
 
   it("what the backend says at the commit is what is said", async () => {
     const { card } = openCard(), voice = await listening(card);
-    voice.commit.mockResolvedValueOnce({ action: "reply", say: "That card is no longer open." });
+    voice.commit.mockResolvedValueOnce({ action: "reply", say: "That card has closed." });
     await voice.say("but say 3:15");
-    expect(voice.said()).toEqual(["That card is no longer open."]);
+    expect(voice.said()).toEqual(["That card has closed."]);
   });
 
-  it("words begun before the card appeared go the ordinary way", async () => {
-    const { state, card } = openCard(), voice = await listening(card);
-    state.since = Date.now() - 300; // there, but not long enough to have been read
-    await voice.say("Send it.");
-    state.id = null;
-    const { utteranceId } = await voice.begin();
-    Object.assign(state, { id: "card-2", since: Date.now() - 5_000 });
-    const decision = await voice.decideWords(utteranceId, "Send it.");
-    await voice.commitWords(utteranceId, decision.decisionId);
-    expect(voice.decide).toHaveBeenCalledTimes(2);
-    expect(card.hear).not.toHaveBeenCalled();
+  describe("words begun before the card could be answered", () => {
+    /** It is on the screen for a moment, or came while they spoke. */
+    const early = async (when: "just shown" | "while they spoke") => {
+      const base = openCard(), voice = await listening(base.card);
+      if (when === "just shown") base.state.since = Date.now() - 300; else base.state.id = null;
+      const { utteranceId } = await voice.begin();
+      base.state.id = "card-1";
+      return { ...base, voice, say: async (words: string) => {
+        const { decisionId } = await voice.decideWords(utteranceId, words); await voice.commitWords(utteranceId, decisionId);
+      }, utteranceId };
+    };
+    const WHEN = ["just shown", "while they spoke"] as const;
+
+    it.each(WHEN)("%s: a yes or a no is only asked about, and a stop counts", async when => {
+      for (const [words, meaning] of [["Send it.", "too_early"], ["Don't send it.", "too_early"], ["Hm.", "unsure"], ["Mumble.", null], ["Stop.", "stop"]] as const) {
+        const h = await early(when); h.state.says = "Should I?"; await h.say(words);
+        expect(h.voice.decide.mock.lastCall![0].cardId).toBe("card-1");
+        expect(h.card.hear).toHaveBeenCalledExactlyOnceWith("card-1", meaning, words);
+        expect([h.voice.commit.mock.calls, h.voice.said()]).toEqual([[], ["Should I?"]]);
+        expect(JSON.stringify(h.voice.traces)).not.toContain(words); await h.voice.host.end();
+      }
+    });
+
+    it("nothing of them reaches the diagnostics, though the card isn't painted yet", async () => {
+      const h = await early("while they spoke"); h.card.shown.mockReturnValue(null); await h.say("open Slack");
+      expect(h.voice.traces.length).toBeGreaterThan(1); expect(JSON.stringify(h.voice.traces)).not.toMatch(/slack|going well/i);
+    });
+
+    it.each(WHEN)("%s: another request, or a change, is decided as if there were no card", async when => {
+      const other = await early(when); await other.say("open Slack");
+      expect(other.voice.decide).toHaveBeenCalledOnce(); expect(other.voice.commit).toHaveBeenCalledOnce(); await other.voice.host.end();
+      const change = await early(when); await change.say("make it friendlier");
+      expect(change.voice.decide.mock.calls.map(([request]) => request.cardId)).toEqual(["card-1", undefined]);
+      expect(change.voice.commit).toHaveBeenCalledExactlyOnceWith("d2", "process-1", expect.any(AbortSignal));
+      for (const h of [other, change]) expect([h.card.hear.mock.calls, h.voice.said()]).toEqual([[], ["It's going well."]]);
+    });
+
+    it("a card that closed or was replaced by then is not asked about", async () => {
+      for (const next of ["card-2", null]) {
+        const h = await early("just shown"), { decisionId } = await h.voice.decideWords(h.utteranceId, "Send it.");
+        h.state.id = next; await h.voice.commitWords(h.utteranceId, decisionId);
+        expect([h.card.hear.mock.calls, h.voice.said()]).toEqual([[], ["That card has closed."]]); await h.voice.host.end();
+      }
+    });
+  });
+
+  describe("a yes when Crucible had asked something else", () => {
+    const real = async (tts: "system" | "none" = "none") => {
+      const h = await realCard(), voice = await listening(voiceCardFor("godMode", h.control), tts); h.control.listeningStarted();
+      return { ...h, voice, counted: () => h.countdowns.some(countdown => countdown !== null) };
+    };
+    const ASK = "Should I do what the card says?";
+
+    it.each([
+      ["reply", "Should I ask Atlas to fix the tests?"], ["reply", "¿Se lo pido a Atlas？"], ["reply", "هل أطلب ذلك؟"], ["reply", "Shall I? 🙂"],
+      ["reply", "He said “shall I?”"], ["clarify", "Tell me which repo you mean."],
+    ] as const)("a %s: %s", async (action, say) => {
+      const h = await real();
+      h.voice.decide.mockResolvedValueOnce({ decisionId: "q", turn: "complete", action, say, request: "", turnId: null, meaning: "other" });
+      h.voice.commit.mockResolvedValueOnce({ action }); await h.voice.say("What about the tests?");
+      await h.voice.say("Send it."); expect(h.counted()).toBe(false); expect(h.voice.said().at(-1)).toBe(ASK);
+      await h.voice.say("Send it."); expect(h.countdowns.at(-1)).toMatchObject({ left: 3 }); h.control.end();
+    });
+
+    it("a sentence that asks nothing leaves a yes for the card", async () => {
+      const h = await real(); await h.voice.say("open Slack"); expect(h.voice.said()).toEqual(["It's going well."]);
+      await h.voice.say("Send it."); expect(h.countdowns.at(-1)).toMatchObject({ left: 3 }); h.control.end();
+    });
+
+    it("a question said before the card came counts too, and the card's own announcement ends it", async () => {
+      for (const isAnnounced of [false, true]) {
+        const h = await real(); h.voice.host.announce("The tests fail. Should I fix them?");
+        if (isAnnounced) h.voice.host.announce("I need your approval. Send this message? It's on the card.", true);
+        await h.voice.say("Send it."); expect(h.counted()).toBe(isAnnounced); h.control.end(); await h.voice.host.end();
+      }
+    });
+
+    it("so does one asked while they were speaking, or after they were understood", async () => {
+      for (const isDecidedFirst of [true, false]) {
+        const h = await real(), { utteranceId } = await h.voice.begin();
+        const early = isDecidedFirst ? await h.voice.decideWords(utteranceId, "Send it.") : undefined;
+        h.voice.host.announce("Should I fix the tests?");
+        const { decisionId } = early ?? await h.voice.decideWords(utteranceId, "Send it."); await h.voice.commitWords(utteranceId, decisionId);
+        expect(h.counted()).toBe(false); expect(h.voice.said().at(-1)).toBe(ASK); h.control.end(); await h.voice.host.end();
+      }
+    });
+
+    it("so does a yes begun before the card was announced", async () => {
+      const h = await real(); h.voice.host.announce("Should I fix the tests?"); const { utteranceId } = await h.voice.begin();
+      h.voice.host.announce("I need your approval. Send this message? It's on the card.", true);
+      const { decisionId } = await h.voice.decideWords(utteranceId, "Send it."); await h.voice.commitWords(utteranceId, decisionId);
+      expect(h.counted()).toBe(false); expect(h.voice.said().at(-1)).toBe(ASK); h.control.end();
+    });
+
+    it("so does the question in a written answer that is read out because nobody could sum it up", async () => {
+      const h = await real(); h.voice.narrate.mockRejectedValueOnce(new Error("down"));
+      const { utteranceId } = await h.voice.begin(); await h.voice.host.request({ type: "submit", sessionId: h.voice.sessionId, utteranceId, text: "go", intent: "auto" });
+      const hooks = h.voice.sendIdle.mock.calls[0]![2]; hooks.chunk("The tests fail. Should I fix them? Here is more."); hooks.finish();
+      await vi.waitFor(() => expect(h.voice.host.replying()).toBe(false));
+      await h.voice.say("Send it."); expect(h.counted()).toBe(false); h.control.end();
+    });
+
+    it("it stays so when that yes was not understood the first time", async () => {
+      const h = await real(); h.voice.host.announce("Should I fix the tests?");
+      await h.voice.say("Mumble."); await h.voice.say("Send it."); expect(h.counted()).toBe(false); expect(h.voice.said().at(-1)).toBe(ASK); h.control.end();
+    });
+
+    it("a no and a stop count all the same", async () => {
+      for (const [words, path] of [["Don't send it.", "decision"], ["Stop.", "stop"]] as const) {
+        const h = await real(); h.voice.host.announce("Should I fix the tests?"); await h.voice.say(words);
+        expect(h.posted).toEqual([`/v1/driver/screen/${path}`]); await h.voice.host.end();
+      }
+    });
+
+    it("a narration's question counts, and the renderer is told which sentence is one", async () => {
+      const h = await real("system"), speaking = () => h.voice.events.filter(event => event.type === "speaking").map(({ text, isOpenQuestion }) => [text, isOpenQuestion]);
+      h.voice.narrate.mockResolvedValueOnce("It's done. Shall I run it?");
+      const { utteranceId } = await h.voice.begin(); await h.voice.host.request({ type: "submit", sessionId: h.voice.sessionId, utteranceId, text: "go", intent: "auto" });
+      const hooks = h.voice.sendIdle.mock.calls[0]![2]; hooks.chunk("Done."); hooks.finish();
+      await vi.waitFor(() => expect(speaking()).toEqual([["It's done. Shall I run it?", true]]));
+      await h.voice.say("Send it."); expect(h.counted()).toBe(false);
+      await vi.waitFor(() => expect(speaking().at(-1)).toEqual([ASK, false])); h.control.end();
+    });
   });
 
   it("an answer for a card that was replaced or closed meanwhile does nothing", async () => {
@@ -789,12 +901,12 @@ describe("answering god mode's approval card by voice", () => {
       state.id = next;
       await voice.commitWords(utteranceId, decision.decisionId);
       expect(card.hear).not.toHaveBeenCalled();
-      expect(voice.said()).toEqual(["That card is no longer open."]);
+      expect(voice.said()).toEqual(["That card has closed."]);
       await voice.host.end();
     }
   });
 
-  it.each(["Send it.", "Don't send it.", "Hm.", "Mumble."])("a card that closed while they said %s: it starts nothing else", async words => {
+  it.each(["Send it.", "Don't send it.", "Hm."])("a card that closed while they said %s: it starts nothing else", async words => {
     for (const next of ["card-2", null]) {
       const { state, card } = openCard(), voice = await listening(card);
       const { utteranceId } = await voice.begin();
@@ -803,8 +915,24 @@ describe("answering god mode's approval card by voice", () => {
       expect(voice.decide.mock.lastCall![0].cardId).toBe("card-1");
       await voice.commitWords(utteranceId, decision.decisionId);
       expect([voice.commit.mock.calls, card.hear.mock.calls]).toEqual([[], []]);
-      expect(voice.said()).toEqual(["That card is no longer open."]);
+      expect(voice.said()).toEqual(["That card has closed."]);
       await voice.host.end();
+    }
+  });
+
+  it("a no counts, also when the user speaks on", async () => {
+    const { card } = openCard(), voice = await listening(card);
+    const { utteranceId } = await voice.begin(), { decisionId } = await voice.decideWords(utteranceId, "Don't send it.");
+    await voice.begin(); await voice.commitWords(utteranceId, decisionId);
+    expect(card.hear).toHaveBeenCalledExactlyOnceWith("card-1", "reject", "Don't send it.");
+  });
+
+  it("what nobody could understand gets no sentence about a card that closed or is being changed", async () => {
+    for (const next of [{ id: null }, { id: "card-2" }, { isBeingChanged: true }]) {
+      const { state, card } = openCard(), voice = await listening(card);
+      const { utteranceId } = await voice.begin(), { decisionId } = await voice.decideWords(utteranceId, "Mumble.");
+      Object.assign(state, next); await voice.commitWords(utteranceId, decisionId);
+      expect([card.hear.mock.calls, voice.said()]).toEqual([[], []]); await voice.host.end();
     }
   });
 
@@ -969,10 +1097,9 @@ describe("answering god mode's approval card by voice", () => {
     const before = await voice.begin();
     Object.assign(state, { id: "card-2", since: Date.now() - 5_000 });
     await voice.decideWords(before.utteranceId, "and tell Bob it moved to three");
-    expect(sent()).toBeUndefined();
-    // It was there, but not long enough to have been read.
-    state.since = Date.now() - 300;
-    await voice.say("make it friendlier");
+    expect(sent()).toBe("card-2");
+    state.id = null;
+    await voice.say("open Slack");
     expect(sent()).toBeUndefined();
   });
 

@@ -574,7 +574,7 @@ describe("screen tasks (god mode eyes plan 1)", () => {
   });
 
   describe("a task that needs the user", () => {
-    const NEEDED = "I need your approval. Send this message?";
+    const NEEDED = "I need your approval. Send this message? It's on the card.";
     const card = (id = "card-1", title = "Send this message?") => ({ id, kind: "send", title });
     const drive = (state: string, open: unknown = null, id = "scr-00000009") => ({ ...task("running", id), mode: "drive", state,
       running: true, step: "Pressing Send", card: open });
@@ -599,7 +599,8 @@ describe("screen tasks (god mode eyes plan 1)", () => {
       await h.read(drive("running"));
       expect(said(h)).toEqual([NEEDED]);
       await h.read(drive("waiting", card("card-2", "Go on with this step?")));
-      expect(said(h)).toEqual([NEEDED, "I need your approval. Go on with this step?"]);
+      expect(said(h)).toEqual([NEEDED, "I need your approval. Go on with this step? It's on the card."]);
+      expect((h.ports.say as ReturnType<typeof vi.fn>).mock.calls.map(call => call[1])).toEqual([true, true]);
     });
 
     it("says only the title, whatever else the card holds", async () => {

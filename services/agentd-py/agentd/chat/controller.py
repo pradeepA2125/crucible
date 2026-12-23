@@ -480,7 +480,7 @@ def _with_mentioned_files(message: str, mentioned_files: list[dict[str, str]] | 
 
 _VOICE_DECISION_TTL_SEC = 120.0
 _VOICE_DECISION_LIMIT = 64
-VOICE_CARD_GONE_TEXT = "That card is no longer open."
+VOICE_CARD_GONE_TEXT = "That card has closed."
 VOICE_CHANGE_TOO_LONG_TEXT = "That was too long. Please use Change on the card."
 
 

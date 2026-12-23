@@ -12,8 +12,10 @@ from agentd.screen.effects import CardKind
 
 Meaning = Literal["approve", "reject", "change", "stop", "unsure", "other"]
 MEANINGS: tuple[Meaning, ...] = get_args(Meaning)
-# Somebody waits for the answer, and saying it again is quicker than a retry.
-MEANING_TIMEOUT_SEC = 4.0
+# One try, since saying it again is quicker than a retry. Haiku took 2.2 s at most. On the ChatGPT
+# plan this call was never measured; the longer decision took its voice model 5.1-7.7 s there, so
+# less than this would lose a "no" or a "stop".
+MEANING_TIMEOUT_SEC = 8.0
 
 MEANING_SCHEMA: dict[str, object] = {
     "type": "object",

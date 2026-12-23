@@ -84,7 +84,8 @@ export type VoiceEvent =
   | ({ type: "reply"; messageId: string; text: string; final: boolean } & UtteranceCommand)
   | ({ type: "receipt"; receipt: VoiceReceipt } & SessionCommand)
   | ({ type: "narrating" } & UtteranceCommand)
-  | ({ type: "speaking"; text: string } & UtteranceCommand)
+  /** `isOpenQuestion`: it asks something that isn't the open approval card's. */
+  | ({ type: "speaking"; text: string; isOpenQuestion?: boolean } & UtteranceCommand)
   | ({ type: "ended"; reason?: string } & SessionCommand)
   | { type: "error"; sessionId?: string; message: string };
 

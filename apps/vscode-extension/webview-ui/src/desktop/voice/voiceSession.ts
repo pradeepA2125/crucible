@@ -62,6 +62,8 @@ interface SpokenTurn {
   captureGeneration: number;
   snapshot: Promise<unknown>;
   playback: string | undefined;
+  /** That voice asked a question which isn't the open card's. */
+  isAfterQuestion: boolean;
   playbackTarget: string | undefined;
   onsetAt: number;
   /** Bumped whenever speech resumes: decisions for an older revision are stale. */
@@ -161,6 +163,7 @@ export class VoiceSession {
   private latestInput: string | undefined;
   private outputTarget: string | undefined;
   private playbackText = "";
+  private isPlaybackQuestion = false;
   private lastPlaybackAt = -Infinity;
   private pushToTalk = false;
   private mode = 0;
@@ -512,7 +515,7 @@ export class VoiceSession {
     const snapshot = this.snapshot(sessionId, id);
     const turn: SpokenTurn = {
       id, captureGeneration: this.captureGeneration, snapshot,
-      playback, playbackTarget, onsetAt, revision: 0, committed: [], maxWords: 0, pausedReply,
+      playback, isAfterQuestion: this.isPlaybackQuestion, playbackTarget, onsetAt, revision: 0, committed: [], maxWords: 0, pausedReply,
     };
     this.spoken = turn;
     void snapshot.then(result => { turn.cardShown = result.cardShown === true; }, () => {});
@@ -959,7 +962,7 @@ export class VoiceSession {
   }
 
   private messageIn(turn: SpokenTurn, heard: string) {
-    return turn.cardShown ? wordsForCard(heard, turn.playback) : spokenMessage(heard, turn.playback);
+    return turn.cardShown ? wordsForCard(heard, turn.playback, turn.isAfterQuestion) : spokenMessage(heard, turn.playback);
   }
 
   private isCapturedPlaybackControl(turn: SpokenTurn, text: string) {
@@ -1037,6 +1040,7 @@ export class VoiceSession {
     }
     this.outputTarget = utteranceId;
     this.playbackText = "";
+    this.isPlaybackQuestion = false;
     this.lastPlaybackAt = -Infinity;
     this.echoGate.reset();
     this.trace("narrating", { utteranceId });
@@ -1051,6 +1055,7 @@ export class VoiceSession {
     }
     this.outputTarget = utteranceId;
     this.playbackText = "";
+    this.isPlaybackQuestion = false;
     this.lastPlaybackAt = -Infinity;
     this.echoGate.reset();
   }
@@ -1084,6 +1089,7 @@ export class VoiceSession {
         // What the speaker is saying: the echo filter's reference for this reply.
         if (event.utteranceId === this.outputTarget) {
           this.playbackText = this.playbackText ? `${this.playbackText} ${event.text}` : event.text;
+          this.isPlaybackQuestion = event.isOpenQuestion === true;
         }
         this.events.spoken?.(event.utteranceId, event.text);
         break;

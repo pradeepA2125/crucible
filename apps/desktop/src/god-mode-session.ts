@@ -41,7 +41,7 @@ export interface GodModeSessionPorts {
   log(text: string): void;
   /** Say an announcement through god mode's voice session. False when there is none or it is
    *  already saying something; the session then shows the line itself. */
-  say(text: string): boolean;
+  say(text: string, isAboutCard: boolean): boolean;
   /** God mode's voice session is saying something or about to. */
   replying(): boolean;
   /** The project and chat the main window shows (only consulted while the Bar is up). */
@@ -234,7 +234,9 @@ export class GodModeSession {
       const { id, title } = this.screenCard;
       this.screenCard = null;
       this.cardsAnnounced.add(id);
-      this.speak(`I need your approval. ${title}`);
+      // Never the title last: it may end in the name of a button, such as “OK”, and what the
+      // microphone picks up of the last word would be heard as the user's answer.
+      this.speak(`I need your approval. ${title} It's on the card.`, true);
       return;
     }
     if (this.screenSummary) {
@@ -253,8 +255,8 @@ export class GodModeSession {
     if (items.length) this.speak(announcementText(items));
   }
 
-  private speak(text: string): void {
-    if (this.ports.say(text)) return;
+  private speak(text: string, isAboutCard = false): void {
+    if (this.ports.say(text, isAboutCard)) return;
     // No voice session to say it with: it is shown as Crucible's line.
     this.ports.view.post({ type: "godMode/history", page: "live", messages: [{ id: `announce-${++this.announced}`, role: "agent", text }] });
   }

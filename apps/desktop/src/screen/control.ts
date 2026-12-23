@@ -16,8 +16,10 @@ export type ScreenBackendPath = "/v1/driver/screen/pause" | "/v1/driver/screen/r
 export type { CardView, Countdown, PauseReason, StripView };
 export type CardDecision = "approve" | "reject" | "change";
 /** What words said to a card mean for it, as far as it is carried out here: a change is committed at
- *  the backend, and words that are no answer never get this far. null: nobody could tell. */
-export type CardMeaning = Exclude<VoiceMeaning, "change" | "other"> | null;
+ *  the backend, and words that are no answer never get this far. `too_early`: a yes or a no begun
+ *  before the user could have read the card. `asked_elsewhere`: a yes when the last thing Crucible
+ *  had asked was something else. null: nobody could tell. */
+export type CardMeaning = Exclude<VoiceMeaning, "change" | "other"> | "too_early" | "asked_elsewhere" | null;
 
 const cardArgs = z.object({ card: cardView }).strict();
 
@@ -28,8 +30,9 @@ export interface ScreenSurface {
   /** Called for every second of a countdown too, with the same `phrase`. */
   status(view: StripView, countdown: Countdown | null): void;
   /** `voice`: spoken words can approve this card now, while the talk key is held if
-   *  `isHoldToTalk`. `isListening`: somebody hears a "stop" at all. For its hint only. */
-  card(view: CardView | null, countdown: Countdown | null, voice: boolean, isHoldToTalk: boolean, isListening: boolean): void;
+   *  `isHoldToTalk`. `isListening`: somebody hears a "stop" at all. `hasMissed`: nobody could tell
+   *  what the last answer meant. For its hint only. */
+  card(view: CardView | null, countdown: Countdown | null, voice: boolean, isHoldToTalk: boolean, isListening: boolean, hasMissed: boolean): void;
   /** Since when the user can see that card and answer it; null while they can't. Without this the
    *  card counts as shown from when it was given. */
   cardShownSince?(id: string): number | null;
@@ -61,9 +64,15 @@ const PAUSED: Record<PauseReason, string> = {
 };
 /** What is about to happen while a spoken approval counts down, which it never does for buying. */
 const DOING: Record<CardView["kind"], string> = { send: "Sending", delete: "Deleting", replace: "Replacing", share: "Sharing", other: "Going on", buy: "" };
-/** Asked once when an answer isn't clear. Like everything said around a card, no sentence of these is
- *  an answer by itself, so what the microphone picks up of them can't be taken for one. */
-const ASK: Record<CardView["kind"], string> = { send: "Should I send it?", delete: "Should I delete it?", replace: "Should I replace it?", share: "Should I share it?", other: "Should I go on?", buy: "" };
+/** Asked when an answer isn't clear. Like everything said around a card, it holds no word that
+ *  answers one: the microphone may pick up its last word, and that must not be taken for the user's.
+ *  Nor does it hold an answer of several words ("send it", "go on"), which would be dropped as an
+ *  echo of it. */
+const ASK = "Should I do what the card says?";
+/** For a no as well: after "Should I leave it?" a yes would mean no. */
+const TOO_EARLY = "The card has only just come up. Should I do what it says?";
+/** The same where a yes can't approve. */
+const TOO_EARLY_FOR_THE_CARD = "The card has only just come up. Say it again, or use the card.";
 export const USE_THE_CARD = "Please use the buttons on the card.";
 const PAYING = "Paying needs a click.";
 const NOT_UNDERSTOOD = "I didn't get that. Say it again, or use the card.";
@@ -95,8 +104,10 @@ function withDoubt(view: CardView): CardView {
 type Heard = "yes" | "refused" | "unknown";
 interface OpenCard {
   view: CardView; isDecided: boolean; since: number;
-  /** The user was asked what an unclear answer meant, or told that one was not understood. */
-  wasAsked: boolean; wasNotUnderstood: boolean;
+  /** What was said about it already: each only once, so that misheard talk can't go on and on. */
+  wasAsked: boolean; wasNotUnderstood: boolean; wasSentToButtons: boolean;
+  /** Nobody could tell what the last answer meant. */
+  hasMissed: boolean;
 }
 
 export class ScreenControl {
@@ -235,26 +246,39 @@ export class ScreenControl {
       if (this.active) void this.stop();
       return "";
     }
-    const card = this.card;
-    if (!card || this.cardShown()?.id !== cardId) return USE_THE_CARD;
+    const card = this.openCard()?.id === cardId ? this.card : undefined;
+    if (!card) return meaning === null ? "" : USE_THE_CARD;
+    if (card.hasMissed !== (meaning === null)) {
+      card.hasMissed = meaning === null;
+      this.render(); // the hint follows
+    }
     if (meaning === null) {
-      // Said once: what isn't understood is mostly not meant for the card at all.
+      // The model failed, so the next answer may be lost too. Said once, then only the hint shows it.
       const say = card.wasNotUnderstood ? "" : NOT_UNDERSTOOD;
       card.wasNotUnderstood = true;
       return say;
     }
+    const { kind } = card.view, canApprove = this.ports.voiceApproval() && this.isListening;
+    if (meaning === "too_early") return canApprove && kind !== "buy" ? TOO_EARLY : TOO_EARLY_FOR_THE_CARD;
+    if (!this.cardShown()) return USE_THE_CARD;
     if (meaning === "reject") {
       void this.answer(cardId, "reject", { by: "voice" });
       return "";
     }
     // Muted by now, nobody would hear a "stop" during the countdown.
-    if (!this.ports.voiceApproval() || !this.isListening) return USE_THE_CARD;
-    const { kind } = card.view;
+    if (!canApprove) return this.sendToButtons(card);
     if (kind === "buy") return PAYING;
     if (meaning === "approve") return this.startCountdown(kind, phraseOf(words)) ? "" : USE_THE_CARD;
-    if (card.wasAsked) return USE_THE_CARD;
+    // A yes to something else is asked about every time: nothing else would tell the user.
+    if (card.wasAsked && meaning === "unsure") return this.sendToButtons(card);
     card.wasAsked = true;
-    return ASK[kind];
+    return ASK;
+  }
+
+  private sendToButtons(card: OpenCard): string {
+    const say = card.wasSentToButtons ? "" : USE_THE_CARD;
+    card.wasSentToButtons = true;
+    return say;
   }
 
   /** Somebody speaks, and it may be "stop" or a change, so a countdown doesn't go on. */
@@ -527,7 +551,7 @@ export class ScreenControl {
     this.active = true;
     this.clearRing();
     this.endCountdown("another card came");
-    const card: OpenCard = { view: parsed.data.card, isDecided: false, since: Date.now(), wasAsked: false, wasNotUnderstood: false };
+    const card: OpenCard = { view: parsed.data.card, isDecided: false, since: Date.now(), wasAsked: false, wasNotUnderstood: false, wasSentToButtons: false, hasMissed: false };
     this.card = card;
     if (!this.render()) {
       // Nobody could answer it.
@@ -608,7 +632,8 @@ export class ScreenControl {
     try {
       const view = this.card && !this.card.isDecided ? this.card.view : null, countdown = this.counting?.countdown ?? null;
       this.ports.surface.status(this.strip(), countdown);
-      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.isListening && this.ports.voiceApproval(), this.ports.isHoldToTalk(), this.isListening);
+      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.isListening && this.ports.voiceApproval(), this.ports.isHoldToTalk(), this.isListening,
+        view !== null && !!this.card?.hasMissed);
       return true;
     } catch {
       this.note("the strip or the card could not be shown");

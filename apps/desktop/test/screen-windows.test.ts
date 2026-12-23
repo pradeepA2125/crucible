@@ -491,6 +491,12 @@ describe("a countdown, with the real control", () => {
     const h = await wired(); expect(h.last("card", "screen/card")).toMatchObject({ voice: true, isHoldToTalk: false });
     h.hold.isOn = true; h.control.voiceChoicesChanged(); expect(h.last("card", "screen/card")).toMatchObject({ voice: true, isHoldToTalk: true });
   });
+  it("says that an answer was missed, on the card that is already there", async () => {
+    const h = await wired(); expect(h.last("card", "screen/card")).toMatchObject({ hasMissed: false });
+    h.control.hear("card-1", null, "hm"); expect(h.last("card", "screen/card")).toMatchObject({ hasMissed: true, card: { id: "card-1" } });
+    await h.paint("card"); vi.advanceTimersByTime(600);
+    h.control.hear("card-1", "unsure", "hm"); expect(h.last("card", "screen/card")).toMatchObject({ hasMissed: false });
+  });
   it("says whether anybody listens, also when that changes while it is open", async () => {
     const h = await wired(); expect(h.last("card", "screen/card")).toMatchObject({ isListening: true });
     h.control.listeningEnded(); expect(h.last("card", "screen/card")).toMatchObject({ voice: false, isListening: false });

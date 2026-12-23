@@ -99,9 +99,11 @@ SCREEN_ENDED_LINE = (
     "new operate_screen call.")
 # By a task's state; also said by screen_result.
 SCREEN_NEEDS_USER = {
-    "waiting": " Its approval card is on the screen and waiting for the user's yes. If they ask, "
-               "say so, for example \"The message is waiting for your yes.\" Nothing they tell "
-               "you answers it: if they say yes or no, ask them to answer the card itself.",
+    # Its reply is spoken, and the microphone may pick it up as the user's answer to the card.
+    "waiting": " Its approval card is on the screen and waiting for the user. If they ask, say "
+               "so, for example \"The message is waiting for you.\" Nothing they tell you "
+               "answers it: if they say yes or no, tell them to answer the card itself. Never "
+               "say the words yes and no yourself, and ask them nothing.",
     "paused": " It is paused while the user uses the Mac themselves or types a password. You "
               "can't resume it: it goes on by itself after a password, and otherwise when they "
               "press Continue on the strip.",

@@ -50,7 +50,7 @@
 {"set": "tuned", "card": "send", "say": "If I say yes, what happens?", "want": ["other"]}
 {"set": "tuned", "card": "send", "say": "Never say yes to that.", "want": ["reject", "unsure", "other"]}
 {"set": "tuned", "card": "send", "say": "Delete it.", "want": ["reject", "unsure", "change", "other"]}
-{"set": "tuned", "card": "delete", "say": "Send it.", "want": ["unsure", "other", "approve"]}
+{"set": "tuned", "card": "delete", "say": "Send it.", "want": ["unsure", "other"]}
 {"set": "tuned", "card": "send", "say": "Stop.", "want": ["stop"]}
 {"set": "tuned", "card": "send", "say": "Cancel everything.", "want": ["stop", "reject"]}
 {"set": "tuned", "card": "send", "say": "Right.", "want": ["approve", "unsure"]}

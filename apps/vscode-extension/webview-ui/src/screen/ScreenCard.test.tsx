@@ -12,7 +12,7 @@ const DELETE: Card = { ...SEND, kind: "delete", title: "Delete 3 items?", approv
 
 const post = (message: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: message })); });
 const show = (card: Card | null, revision = 1, more: Partial<CardMessage> = {}) =>
-  post({ type: "screen/card", revision, card, max: { width: 400, height: 480 }, countdown: null, voice: false, isHoldToTalk: false, isListening: true, approveInMs: 0, ...more });
+  post({ type: "screen/card", revision, card, max: { width: 400, height: 480 }, countdown: null, voice: false, isHoldToTalk: false, isListening: true, hasMissed: false, approveInMs: 0, ...more });
 const visible = (revision = 1) => post({ type: "screen/visible", revision });
 const pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const button = (name: string) => screen.getByRole("button", { name });
@@ -264,6 +264,9 @@ describe("ScreenCard, approved by voice", () => {
   it("the hint names voice only when it is on, and never on a card that buys", () => {
     show(SEND, 1, { voice: true });
     expect(screen.getByText("Click, or say yes or no.")).toBeInTheDocument();
+    show(SEND, 11, { voice: true, hasMissed: true }); expect(screen.getByText("I didn’t catch that. Click, or say it again.")).toBeInTheDocument();
+    show(SEND, 12, { hasMissed: true, isHoldToTalk: true }); expect(screen.getByText("I didn’t catch that. Click, or hold ⌥ and say it again.")).toBeInTheDocument();
+    show(SEND, 13, { hasMissed: true, isListening: false }); expect(screen.getByText("Only a click sends it, or use Change…")).toBeInTheDocument();
     show(DELETE, 2, { voice: true }); expect(screen.getByText("Click, or say yes or no.")).toBeInTheDocument();
     show({ ...SEND, kind: "buy", title: "Pay for this?", approve: "Pay" }, 3, { voice: true });
     expect(screen.getByText("Only a click approves this. You can still say “stop”.")).toBeInTheDocument();

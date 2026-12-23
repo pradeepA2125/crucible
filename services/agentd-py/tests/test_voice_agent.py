@@ -8,10 +8,13 @@ from dataclasses import replace
 import pytest
 
 from agentd.chat import voice_agent
+from agentd.chat.controller import VOICE_CARD_GONE_TEXT, VOICE_CHANGE_TOO_LONG_TEXT
 from agentd.chat.models import ChatMessage
 from agentd.chat.voice_agent import (
     _DECIDE_CLOSING,
     _DECIDE_SYSTEM,
+    VOICE_CANNOT_CHANGE_TEXT,
+    VOICE_CHANGE_CARD_TEXT,
     VOICE_CHECKIN_TEXT,
     VOICE_DECISION_SCHEMA,
     VOICE_IDLE_STEER_TEXT,
@@ -23,6 +26,7 @@ from agentd.chat.voice_agent import (
     _normalize,
     voice_history,
 )
+from agentd.driver.prompts import SCREEN_NEEDS_USER
 from agentd.private_call import is_private_call
 from agentd.screen.effects import CardKind
 from agentd.screen.meaning import MEANING_SCHEMA, MEANING_SYSTEM, MEANING_TIMEOUT_SEC
@@ -663,7 +667,7 @@ async def test_only_a_message_can_be_changed(kind: CardKind) -> None:
     decision = await _agent(CardJson("change")).decide("t1", _to_card("say 3:15", kind))
     assert (decision.meaning, decision.action, decision.say) == (
         ("change", "change_card", "I'll change it.") if kind == "send"
-        else ("change", "reply", "I can't change this step. Say yes or no."))
+        else ("change", "reply", "I can't change this step. The card is still open."))
     # A refused change is a fixed sentence about the card, so it isn't kept.
     assert decision.is_card_answer == (kind != "send")
 
@@ -696,7 +700,7 @@ async def test_a_meaning_that_takes_too_long_is_a_failure(
     transport = FakeJson(gate=asyncio.Event())
     decision = await asyncio.wait_for(_agent(transport).decide("t1", _to_card()), 2)
     assert (decision.meaning, decision.action, decision.say) == (None, "reply", "")
-    assert MEANING_TIMEOUT_SEC == 4.0
+    assert MEANING_TIMEOUT_SEC == 8.0
 
 
 @pytest.mark.asyncio
@@ -743,6 +747,8 @@ async def test_the_normal_decision_knows_what_is_waiting(kind: CardKind, rules: 
         assert VOICE_WAITING[kind] in prompt and rules in prompt
         assert prompt.endswith(_DECIDE_CLOSING)
         assert "You can't see" not in prompt
+        # A yes to a question of its own could be taken for one to the card.
+        assert "Ask nothing" in prompt and "the words yes and no" in prompt
         assert transport.asked("voice_decision")[-1]["schema"] is VOICE_DECISION_SCHEMA
 
 
@@ -750,8 +756,8 @@ async def test_the_normal_decision_knows_what_is_waiting(kind: CardKind, rules: 
 async def test_a_vague_yes_begun_before_the_card_hears_what_is_waiting() -> None:
     agent = _agent(FakeJson(_reply(action="start_task", say="On it.", request="Go ahead.")))
     decision = await agent.decide("t1", replace(_to_card("Yes."), spoken_to=""))
-    assert (decision.action, decision.say) == (
-        "clarify", "The message is waiting for your yes.")
+    # No question: the app would take the next yes for an answer to it.
+    assert (decision.action, decision.say) == ("reply", "The message is waiting for you.")
 
 
 def test_the_normal_decision_can_never_answer_a_card() -> None:
@@ -792,3 +798,53 @@ async def test_a_failed_call_while_a_card_is_open_logs_only_the_kind_of_failure(
             "t1", replace(_ctx("zebra words"), card=OpenCard("card-1", "send")))
     assert "ValueError" in caplog.text
     assert "zebra" not in caplog.text + str(failed.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meaning", [
+    "approve", "reject", "change", "stop", "unsure", "other", "nonsense"])
+async def test_an_answer_to_a_card_is_logged_without_its_words(
+        meaning: str, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    reply = {**_reply(say="Zebra reply", request="zebra request"), "basis": "user: zebra basis"}
+    await _agent(CardJson(meaning, reply)).decide("t1", _to_card("zebra words"))
+    assert "an answer to a card" in caplog.text and "zebra" not in caplog.text.lower()
+    if meaning == "other":
+        assert "decide model=" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("meaning", "action"), [("unsure", "reply"), ("change", "change_card")])
+async def test_an_answer_stands_when_the_normal_decision_is_late_or_fails(
+        meaning: str, action: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert voice_agent.UNFINISHED_WAIT_SEC == 2.0
+    failing = await _agent(CardJson(meaning, {"turn": "?"})).decide("t1", _to_card())
+    monkeypatch.setattr(voice_agent, "UNFINISHED_WAIT_SEC", 0.02)
+    slow = CardJson(meaning, decision_gate=asyncio.Event())
+    late = await asyncio.wait_for(_agent(slow).decide("t1", _to_card()), 2)
+    for decision in (failing, late):
+        assert (decision.meaning, decision.turn, decision.action) == (meaning, "complete", action)
+    assert slow.cancelled == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [
+    _reply("thinking", "listen", ""), _reply(action="listen", say=""), _reply(say="")])
+async def test_there_is_no_check_in_while_a_card_is_open(reply: dict[str, object]) -> None:
+    transport = CardJson("other", reply)
+    decision = await _agent(transport).decide("t1", _to_card(final_call=True))
+    assert (decision.action, decision.say) == ("reply", "The message is waiting for you.")
+    (call,) = transport.asked("voice_decision")
+    assert "instruction" not in str(call["user_payload"])  # which asks for a question
+
+
+def test_no_sentence_said_around_a_card_holds_an_answer_to_it() -> None:
+    # The microphone may pick up the last word of one of these, and it comes back as the user's.
+    said = [*VOICE_WAITING.values(), VOICE_CANNOT_CHANGE_TEXT, VOICE_CHANGE_CARD_TEXT,
+            VOICE_CARD_GONE_TEXT, VOICE_CHANGE_TOO_LONG_TEXT]
+    answers = {"yes", "no", "okay", "ok", "sure", "go", "stop", "wait", "approve", "approval"}
+    for sentence in said:
+        assert not answers & set(sentence.lower().strip(".").split()), sentence
+        assert not sentence.endswith("?")
+    assert VOICE_WAITING["send"] in SCREEN_NEEDS_USER["waiting"]
+    assert "your yes" not in SCREEN_NEEDS_USER["waiting"]

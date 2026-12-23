@@ -57,6 +57,8 @@ _SAY_MAX_CHARS = 400
 # where an 8 s limit failed turns that would have been answered. The desktop host gives up
 # at 15 s, so this stays under it.
 VOICE_DECIDE_TIMEOUT_SEC = 12.0
+# How long an answer to a card that may go on ("Yes, and") waits for the decision that tells.
+UNFINISHED_WAIT_SEC = 2.0
 _BASIS_MAX_CHARS = 2000
 VOICE_WHICH_CHANGE_TEXT = "Which change should I make?"
 # Words that only point at something said earlier ("do it", "yeah, go ahead", "yes please").
@@ -73,15 +75,17 @@ _GENERIC_WORDS = _REFERENTIAL_WORDS | frozenset({
     "is", "was", "be", "as", "so", "all", "there", "here", "its", "it's",
 })
 VOICE_CHANGE_CARD_TEXT = "I'll change it."
-VOICE_CANNOT_CHANGE_TEXT = "I can't change this step. Say yes or no."
+# No sentence said around a card holds a word that answers one, nor asks anything: the microphone
+# may pick up its last word, and the next yes would be for the question.
+VOICE_CANNOT_CHANGE_TEXT = "I can't change this step. The card is still open."
 # What is open while an approval card waits, by its kind: nothing the card says.
 VOICE_WAITING: dict[CardKind, str] = {
-    "send": "The message is waiting for your yes.",
-    "delete": "The deletion is waiting for your yes.",
-    "replace": "The new text is waiting for your yes.",
-    "share": "Sharing it is waiting for your yes.",
+    "send": "The message is waiting for you.",
+    "delete": "The deletion is waiting for you.",
+    "replace": "The new text is waiting for you.",
+    "share": "The sharing step is waiting for you.",
     "buy": "The payment is waiting for your click.",
-    "other": "The next step is waiting for your yes.",
+    "other": "The next step is waiting for you.",
 }
 _HISTORY_ENTRIES = 12
 _HISTORY_ENTRY_CHARS = 1200
@@ -152,7 +156,9 @@ _DECIDE_SYSTEM = (
 _CARD_RULE = (
     "An approval card is open on the user's screen, and what they just said has not answered it. "
     "If they ask what is going on, or seem to answer the card, choose reply and say \"{waiting}\" "
-    "Never say that it was approved, or that you can't see the screen.\n"
+    "Never say that it was approved, or that you can't see the screen. Ask nothing, not even when "
+    "final_call is true: their answer would be taken for one to the card. Never say the words yes "
+    "and no yourself.\n"
 )
 # Sent only on the final question: Haiku ignored the same rule in the system prompt live.
 _FINAL_CALL_INSTRUCTION = (
@@ -261,8 +267,10 @@ def _normalize(raw: dict[str, object], ctx: VoiceContext) -> VoiceDecision:
     action = str(action)
     if turn != "complete":
         action = "listen"
+    # With a card open nothing is asked here: what is waiting is said instead.
+    fallback = ("reply", VOICE_WAITING[ctx.card.kind]) if ctx.card is not None else None
     if ctx.final_call and action == "listen":
-        action, say = "clarify", say or VOICE_CHECKIN_TEXT
+        action, say = fallback or ("clarify", say or VOICE_CHECKIN_TEXT)
     if ctx.progress is not None and action == "start_task":
         action = "steer"
     elif ctx.progress is None and action == "steer":
@@ -271,10 +279,9 @@ def _normalize(raw: dict[str, object], ctx: VoiceContext) -> VoiceDecision:
     if action in ("start_task", "steer") and not request:
         request = ctx.utterance
     if action in ("start_task", "steer") and _unresolved_reference(ctx.utterance, request):
-        action, say = "clarify", (
-            VOICE_WAITING[ctx.card.kind] if ctx.card is not None else VOICE_WHICH_CHANGE_TEXT)
+        action, say = fallback or ("clarify", VOICE_WHICH_CHANGE_TEXT)
     if action in ("reply", "clarify") and not say:
-        action, say = "clarify", VOICE_CHECKIN_TEXT
+        action, say = fallback or ("clarify", VOICE_CHECKIN_TEXT)
     if action not in ("start_task", "steer"):
         basis = ""
     return VoiceDecision(turn=str(turn), action=action, say=say, request=request, basis=basis)
@@ -441,7 +448,8 @@ class VoiceAgent:
 
     async def _decide_at_card(self, thread_id: str, ctx: VoiceContext) -> VoiceDecision:
         """What the words mean for the card, or the normal decision when they are no answer to it.
-        Both are asked at once, so that neither costs an extra second."""
+        Both are asked at once, so that neither costs an extra second. The tokens of the one that
+        is cancelled are not counted: a provider reports them only at the end."""
         card = ctx.card if ctx.card is not None and ctx.card.id == ctx.spoken_to else None
         with private_call():
             normal = asyncio.create_task(self._decide_in_time(thread_id, ctx))
@@ -457,8 +465,8 @@ class VoiceAgent:
                 return replace(await normal, meaning=meaning)
             if meaning in ("unsure", "change") and not ctx.final_call:
                 # "Yes, and" goes on. A clear answer never waits for this.
-                with suppress(VoiceAgentUnavailable):
-                    unfinished = await normal
+                with suppress(VoiceAgentUnavailable, TimeoutError):
+                    unfinished = await asyncio.wait_for(normal, UNFINISHED_WAIT_SEC)
                     if unfinished.turn != "complete":
                         return replace(unfinished, meaning=meaning)
             if meaning != "change":
@@ -500,7 +508,7 @@ class VoiceAgent:
             "utterance": ctx.utterance, "silence_ms": ctx.silence_ms,
             "final_call": ctx.final_call, "history": ctx.history, "progress": ctx.progress,
             "project": ctx.project}
-        if ctx.final_call:
+        if ctx.final_call and ctx.card is None:
             payload["instruction"] = _FINAL_CALL_INSTRUCTION
         system = self._decide_system
         if ctx.card is not None:

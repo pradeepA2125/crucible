@@ -14,6 +14,8 @@ interface Props {
   isHoldToTalk: boolean;
   /** Somebody hears what is said. */
   isListening: boolean;
+  /** Nobody could tell what the last answer meant. */
+  hasMissed: boolean;
   /** How long the approving button is disabled, from when the card is visible. */
   approveInMs: number;
   revision: number; max: CardMessage["max"];
@@ -26,9 +28,10 @@ interface Props {
 const iconFor = (kind: Card["kind"]): IconName => kind === "send" ? "send" : kind === "delete" ? "trash" : "warn";
 /** The click that doesn't wait for the countdown, which there never is for buying. */
 const NOW: Record<Card["kind"], string> = { send: "Send now", delete: "Delete now", replace: "Replace now", share: "Share now", other: "Go on now", buy: "" };
-function hintFor(kind: Card["kind"], voice: boolean, isHoldToTalk: boolean, isListening: boolean): string {
+function hintFor(kind: Card["kind"], voice: boolean, isHoldToTalk: boolean, isListening: boolean, hasMissed: boolean): string {
   if (!isListening) return kind === "send" ? "Only a click sends it, or use Change…" : "Only a click approves this.";
   const say = isHoldToTalk ? "hold ⌥ and say" : "say";
+  if (hasMissed) return `I didn’t catch that. Click, or ${say} it again.`;
   if (voice && kind !== "buy") return `Click, or ${say} yes or no.`;
   return kind === "send" ? `Only a click sends it. You can still ${say} “stop”, or use Change…`
     : `Only a click approves this. You can still ${say} “stop”.`;
@@ -43,7 +46,7 @@ const ignorePressKeys = (event: KeyboardEvent) => { if (isPressKey(event)) event
 const either = (label: string, other: string) => <span className="C-swap"><span data-was aria-hidden="true">{other}</span><span>{label}</span></span>;
 
 /** The question before something that can't be taken back. All its text comes from other apps. */
-export function ScreenCard({ card, countdown, voice, isHoldToTalk, isListening, approveInMs, revision, max, visibleSince, painted, send }: Props) {
+export function ScreenCard({ card, countdown, voice, isHoldToTalk, isListening, hasMissed, approveInMs, revision, max, visibleSince, painted, send }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const [isEditing, setEditing] = useState(false);
   const [text, setText] = useState("");
@@ -133,7 +136,7 @@ export function ScreenCard({ card, countdown, voice, isHoldToTalk, isListening, 
               {card.kind === "send" && <BtnGhost disabled={isSent} className="C-change" onClick={() => { if (canClick()) edit(true); }}>Change…</BtnGhost>}
             </>}
           </div>
-          <p className={`C-hint${voice ? " is-voice" : ""}`}>{countdown ? countdownHint(countdown.phrase, isHoldToTalk) : hintFor(card.kind, voice, isHoldToTalk, isListening)}</p>
+          <p className={`C-hint${voice ? " is-voice" : ""}`}>{countdown ? countdownHint(countdown.phrase, isHoldToTalk) : hintFor(card.kind, voice, isHoldToTalk, isListening, hasMissed)}</p>
         </>}
     </div>
   );
