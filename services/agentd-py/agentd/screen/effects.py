@@ -266,6 +266,11 @@ def _command_rule(text: str) -> LabelRule | None:
                        if _counts_in_command(match)])
 
 
+def is_known_command(name: str, role: str) -> bool:
+    """Whether it is a button or menu item whose name a rule knows."""
+    return role in _COMMAND_ROLES and _command_rule(name) is not None
+
+
 def _content_rule(text: str) -> LabelRule | None:
     """For anything else, which can be any sentence: a subject, a title, a last message."""
     return _strongest([match for match in _matches(_words(text)) if _counts_in_content(match)])

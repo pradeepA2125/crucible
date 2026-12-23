@@ -1222,18 +1222,35 @@ async def test_a_draft_counts_again_after_a_look_at_another_app() -> None:
     assert [card.app for card in user.cards] == ["Slack"]  # no draft of ours is in Notes
 
 
+def _page_without_the_field(label: str, title: str) -> Look:
+    look = _chat(title=title, send=_unknown(label))
+    return {**look, "focused": None, "elements": [look["elements"][0], _unknown(label)]}
+
+
+async def _after_an_approved(step: Step, first: str, then: str) -> tuple[_Mac, _User]:
+    """Type, carry out the approved step, then press a button on a page without the field."""
+    ready = _chat(DRAFT, send=_unknown(first))
+    last = _page_without_the_field(then, "Page 2")
+    mac = _Mac(_chat("", send=_unknown(first)), ready, ready, last, last,
+               _page_without_the_field(then, "Page 3"))
+    user = _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, _type(), step, _press(effect="write"), _done("Ready.")), mac, user)
+    return mac, user
+
+
 @pytest.mark.asyncio
-async def test_a_draft_out_of_sight_counts_until_an_approved_step_let_it_go() -> None:
-    def window(*more: dict[str, object], title: str = "Send?") -> Look:
-        look = _swedish(title=title)
-        return {**look, "focused": None,
-                "elements": [look["elements"][0], _unknown(), *more]}
-    mac = _Mac(_swedish(), _swedish(DRAFT), window(), window(), window(title="Inbox"),
-               window(title="Next"))
-    user = _User(APPROVE)
-    model = _Model(OBSERVE, _type(), OBSERVE, _press(effect="write"), _press(effect="write"),
-                   _done("Ready."))
-    await _run(model, mac, user)
+@pytest.mark.parametrize("label", ["Finish", "Create", "Done", "Complete", "Skicka"])
+async def test_an_approved_next_does_not_end_a_draft(label: str) -> None:
+    mac, user = await _after_an_approved(_press(effect="write"), "Next", label)
+    assert [card.title for card in user.cards] == ["Press “Next”?", f"Press “{label}”?"]
+    assert len(mac.acts) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("step", "first"), [
+    (_press(), "Send"), (_press(effect="write"), "Senden"), (_key("return"), "Send")])
+async def test_an_approved_send_ends_a_draft(step: Step, first: str) -> None:
+    mac, user = await _after_an_approved(step, first, "Finish")
     assert len(user.cards) == 1 and len(mac.acts) == 3
 
 
