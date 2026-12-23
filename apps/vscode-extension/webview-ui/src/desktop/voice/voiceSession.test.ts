@@ -730,6 +730,51 @@ describe("desktop voice session", () => {
     });
   }
 
+  /** The microphone runs with a detector whose answers wait until `answerLate`. */
+  async function slowDetector() {
+    vi.clearAllMocks();
+    const voice = fixture(); withDetector(voice, () => 0.9);
+    const prompt = voice.request.getMockImplementation()!, late: (() => void)[] = [];
+    voice.request.mockImplementation(command => command.type === "vad"
+      ? new Promise(resolve => { late.push(() => resolve(prompt(command))); }) : prompt(command));
+    await voice.session.start("thread", "whisper-small", "system");
+    await vi.waitFor(() => expect(audio.openMicrophone).toHaveBeenCalledOnce()); await settle();
+    const answerLate = async () => { while (late.length) { late.shift()!(); await settle(); } };
+    return { ...voice, answerLate, isCapturing: () => voice.callbacks.state.mock.calls.some(([patch]) => patch.capturing === true) };
+  }
+
+  it("speech the detector answers for after the switch to push to talk is dropped, and no hold sends it", async () => {
+    const voice = await slowDetector();
+    frames(14, 0.03); voice.session.setPushToTalk(true); await voice.answerLate();
+    expect(voice.isCapturing()).toBe(false);
+    voice.session.beginHold(); voice.session.sendNow(); await voice.answerLate();
+    expect(voice.sent("snapshot")).toEqual([]); expect(voice.sent("decode")).toEqual([]);
+    voice.session.close();
+  });
+
+  it.each(["cancelHold", "sendNow"] as const)("an answer after %s adds nothing to it or to the next hold", async end => {
+    const voice = await slowDetector();
+    frames(14, 0.03); voice.session.setPushToTalk(true);
+    voice.session.beginHold(); frames(20, 0.03); voice.session[end](); await voice.answerLate();
+    const decoded = end === "sendNow" ? 1 : 0;
+    expect(voice.sent("decode")).toHaveLength(decoded);
+    if (decoded) expect(voice.sent("decode")[0]).toMatchObject({ pcm: expect.objectContaining({ byteLength: 20 * CAPTURE_FRAME_BYTES }) });
+    voice.session.beginHold(); voice.session.sendNow(); await voice.answerLate();
+    expect(voice.sent("decode")).toHaveLength(decoded);
+    voice.session.close();
+  });
+
+  it("switched back to always listening, old speech stays dropped and new speech is heard in step", async () => {
+    const voice = await slowDetector();
+    frames(14, 0.03); voice.session.setPushToTalk(true);
+    voice.session.beginHold(); frames(20, 0.03); voice.callbacks.state.mockClear();
+    voice.session.setPushToTalk(false); await voice.answerLate();
+    expect(voice.isCapturing()).toBe(false);
+    frames(16, 0.03); await voice.answerLate();
+    expect(voice.isCapturing()).toBe(true); expect(voice.sent("snapshot")).toHaveLength(2); // the hold's own, and this
+    voice.session.close();
+  });
+
   /** A reply playing at level 0.1, with the speech detector running at `level()`. */
   async function replying(transcript: string, level: { value: number }) {
     vi.clearAllMocks();

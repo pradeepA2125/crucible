@@ -146,6 +146,36 @@ describe("the talk key in the app", () => {
     h.release(); h.key.helperEvent("talk_up"); expect(h.phases).toEqual(["down", "cancelled"]);
   });
 
+  it("letting go of everything is passed on while hold is wanted: the button's hold isn't known here", async () => {
+    const h = fixture(); h.key.letGo(); expect(h.phases).toEqual([]);
+    h.key.follow(true); h.key.letGo(); expect(h.phases).toEqual(["cancelled"]);
+    h.key.follow(false); h.key.letGo(); expect(h.phases).toEqual(["cancelled"]);
+  });
+
+  it("an on that timed out may still have counted, so the helper is told to stop", async () => {
+    const h = fixture(); h.state.answer = async () => { throw new Error("The screen helper did not answer in time."); };
+    h.key.follow(true); await h.pass(0); h.state.answer = async () => {}; h.key.follow(false);
+    expect(h.asked).toEqual([true, false]);
+  });
+
+  it("an off that failed is tried again until it counts, the helper stops, or the key is wanted again", async () => {
+    const h = fixture(), refuse = async () => { throw new Error("The screen helper did not answer in time."); };
+    h.key.follow(true); await h.pass(0); h.state.answer = refuse; h.key.follow(false); await h.pass(0);
+    await h.pass(2_000); expect(h.asked).toEqual([true, false, false]);
+    h.state.answer = async () => {}; await h.pass(2_000); await h.pass(10_000); expect(h.asked).toEqual([true, false, false, false]);
+    h.key.follow(true); await h.pass(0); h.state.answer = refuse; h.key.follow(false); await h.pass(0); h.asked.length = 0;
+    h.key.helperEvent("stopped"); await h.pass(10_000); expect(h.asked).toEqual([]);
+    h.state.answer = async () => {}; h.key.follow(true); await h.pass(0); h.state.answer = refuse; h.key.follow(false); await h.pass(0);
+    h.state.answer = async () => {}; h.key.follow(true); await h.pass(10_000); expect(h.asked).toEqual([true, false, true]);
+  });
+
+  it("the answer to an earlier off doesn't stand for a later on", async () => {
+    const h = fixture(); h.key.follow(true); await h.pass(0);
+    let answerOff = () => {}; h.state.answer = () => new Promise(resolve => { answerOff = resolve; }); h.key.follow(false);
+    h.state.answer = async () => {}; h.key.follow(true); answerOff(); await h.pass(0);
+    h.key.follow(false); expect(h.asked).toEqual([true, false, true, false]);
+  });
+
   it("no longer wanted, a hold is cancelled at once", async () => {
     const h = fixture(); h.key.follow(true); await h.pass(0);
     h.key.helperEvent("talk_down"); h.key.follow(false); expect(h.phases).toEqual(["down", "cancelled"]);

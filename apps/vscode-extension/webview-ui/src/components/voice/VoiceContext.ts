@@ -33,7 +33,8 @@ export interface VoiceComposerModel {
   toggleMicrophone(): void;
   stopSpeaking(): void;
   sendNow(): void;
-  beginHold(): void;
+  /** Whether this began a hold: not when one runs already, or the microphone is off. */
+  beginHold(): boolean;
   cancelHold(): void;
   cancelDownload(): void;
   discardReview(id: string): void;

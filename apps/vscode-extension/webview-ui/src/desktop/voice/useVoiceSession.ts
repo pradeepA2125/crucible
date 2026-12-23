@@ -230,7 +230,7 @@ export function useVoiceSession({ bridge, threadId, identity, ready, messages, m
       },
       stopSpeaking: () => session.current?.stopSpeaking(),
       sendNow: () => session.current?.sendNow(),
-      beginHold: () => session.current?.beginHold(),
+      beginHold: () => session.current?.beginHold() ?? false,
       cancelHold: () => session.current?.cancelHold(),
       cancelDownload: () => {
         void voiceRequest(bridge, { type: "cancelInstall" }).catch(failure => { if (alive.current) setError(errorText(failure)); });

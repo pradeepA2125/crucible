@@ -16,6 +16,8 @@ export type GodModeVoice = VoiceComposerModel & {
   spoken: { id: string; text: string } | null;
   /** What was heard and said this session, oldest first. */
   said: Said[];
+  /** The last hold ran into the limit and was dropped. */
+  isHoldTooLong: boolean;
 };
 
 /** The voice session for god mode's own conversation. It belongs to no project view: it
@@ -53,28 +55,48 @@ export function useGodModeVoice({ bridge, threadId, microphone }: {
   const latest = useRef(voice);
   latest.current = voice;
   const holdLimit = useRef<ReturnType<typeof setTimeout>>();
-  const hold = useMemo(() => ({
-    beginHold: () => {
-      latest.current?.beginHold();
+  const [isHoldTooLong, setHoldTooLong] = useState(false);
+  // Key and button may be down together. Only the one that began the hold ends it, or letting go
+  // of the other would send half a sentence.
+  const holder = useRef<"key" | "button" | null>(null);
+  const { hold, key } = useMemo(() => {
+    const finish = (how: "sendNow" | "cancelHold") => {
       clearTimeout(holdLimit.current);
-      holdLimit.current = setTimeout(() => latest.current?.cancelHold(), HOLD_LIMIT_MS);
-    },
-    sendNow: () => { clearTimeout(holdLimit.current); latest.current?.sendNow(); },
-    cancelHold: () => { clearTimeout(holdLimit.current); latest.current?.cancelHold(); },
-  }), []);
+      holder.current = null;
+      latest.current?.[how]();
+    };
+    const heldBy = (who: "key" | "button") => ({
+      beginHold: () => {
+        if (!latest.current?.beginHold()) return false;
+        holder.current = who;
+        setHoldTooLong(false);
+        clearTimeout(holdLimit.current);
+        holdLimit.current = setTimeout(() => {
+          // Muted or switched to always listening meanwhile: it wasn't the limit that ended it.
+          if (latest.current?.state.holding) setHoldTooLong(true);
+          finish("cancelHold");
+        }, HOLD_LIMIT_MS);
+        return true;
+      },
+      sendNow: () => { if (holder.current === who) finish("sendNow"); },
+      cancelHold: () => { if (holder.current === who) finish("cancelHold"); },
+    });
+    // The app's "cancelled" also means that the screen was locked, so it ends the button's hold too.
+    return { hold: heldBy("button"), key: { ...heldBy("key"), cancelHold: () => finish("cancelHold") } };
+  }, []);
   useEffect(() => () => clearTimeout(holdLimit.current), []);
   useEffect(() => {
     if (microphone !== "hold") return;
     const onMessage = (event: MessageEvent) => {
       if (event.data?.type !== "godMode/talk") return;
       const { phase } = event.data as GodModeTalk;
-      if (phase === "down") hold.beginHold();
-      else if (phase === "up") hold.sendNow();
-      else hold.cancelHold();
+      if (phase === "down") key.beginHold();
+      else if (phase === "up") key.sendNow();
+      else key.cancelHold();
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [microphone, hold]);
+  }, [microphone, key]);
 
-  return useMemo(() => (voice ? { ...voice, ...hold, spoken, said } : undefined), [voice, hold, spoken, said]);
+  return useMemo(() => (voice ? { ...voice, ...hold, spoken, said, isHoldTooLong } : undefined), [voice, hold, spoken, said, isHoldTooLong]);
 }

@@ -128,6 +128,8 @@ interface CapturedFrame {
   clean: boolean;
   masked: boolean;
   generation: number;
+  /** Counts the changes between push to talk and always listening, see `process`. */
+  mode: number;
 }
 
 // More than a second waiting for the detector means it cannot keep up: use loudness instead.
@@ -161,6 +163,7 @@ export class VoiceSession {
   private playbackText = "";
   private lastPlaybackAt = -Infinity;
   private pushToTalk = false;
+  private mode = 0;
   private holding = false;
   /** The microphone stream is there, so a hold can be heard. */
   private isMicrophoneOpen = false;
@@ -245,7 +248,7 @@ export class VoiceSession {
           const masked = performance.now() < this.cueMaskUntil;
           const captured: CapturedFrame = {
             frame: masked ? { ...frame, rms: 0 } : frame, rms: frame.rms, outputRms: this.audio.outputLevel(),
-            playing, masked, generation,
+            playing, masked, generation, mode: this.mode,
             clean: !playing && performance.now() - this.lastPlaybackAt > playbackTailMs,
           };
           // Push to talk needs no detector: the speaker decides when the turn ends.
@@ -310,6 +313,7 @@ export class VoiceSession {
     this.cancelHold();
     this.clearCapture();
     this.pushToTalk = enabled;
+    this.mode += 1;
     this.audio.setMicrophoneEnabled(!enabled);
   }
 
@@ -321,10 +325,12 @@ export class VoiceSession {
     this.events.state({ holding: isHolding });
   }
 
-  beginHold() {
-    if (!this.pushToTalk || this.holding || !this.isMicrophoneOpen || this.closed) return;
+  /** Whether this began a hold: not when one runs already, or the microphone is off. */
+  beginHold(): boolean {
+    if (!this.pushToTalk || this.holding || !this.isMicrophoneOpen || this.closed) return false;
     this.setHolding(true);
     if (this.audio.playing) this.stopSpeaking();
+    return true;
   }
 
   sendNow() {
@@ -383,6 +389,9 @@ export class VoiceSession {
   /** One frame through speech detection, with Silero's probability when the detector runs. */
   private process(captured: CapturedFrame, speechProb?: number) {
     if (!this.isCaptureCurrent(captured.generation) || this.closed) return;
+    // Heard before a switch between push to talk and always listening, answered after it: a hold
+    // must not send it. Only here, so that the aligner still counts its samples.
+    if (captured.mode !== this.mode) return;
     // Over a reply, only the user's voice counts: the reply's own echo is masked out.
     if (speechProb !== undefined && captured.playing
       && !this.echoGate.observe(captured.rms, captured.outputRms, speechProb)) speechProb = 0;

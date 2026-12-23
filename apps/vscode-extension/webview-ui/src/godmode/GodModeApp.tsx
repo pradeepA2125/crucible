@@ -66,7 +66,8 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
   const voiceEnded = listened && !!voice?.error && !voice.active && !voice.starting;
   const notice = state.unavailable || state.notice || unavailable
     || (voice?.download ? `Downloading ${voice.download.label}…` : "")
-    || (voiceEnded ? "Voice stopped. Leave God mode and enter again to listen; typing still works." : voice?.error || "");
+    || (voiceEnded ? "Voice stopped. Leave God mode and enter again to listen; typing still works."
+      : isHold && voice?.isHoldTooLong ? "That was too long. Hold again." : voice?.error || "");
   const mute = voice?.active ? { muted, toggle: voice.toggleMicrophone } : null;
   const talk = voice?.active && isHold ? { isReady: session.microphone === "on", isHeld: session.holding,
     begin: voice.beginHold, send: voice.sendNow, cancel: voice.cancelHold } : null;

@@ -316,6 +316,41 @@ describe("holding a key or a button to talk to god mode", () => {
     expect(h.sent("start")).toHaveLength(1); expect(h.sent("stop")).toEqual([]);
   });
 
+  it("key and button together: only the one that began the hold ends it", async () => {
+    const h = await holding(), press = { button: 0, isPrimary: true, pointerId: 1 };
+    talk("down"); speak(); fireEvent.pointerDown(button(), press); fireEvent.pointerUp(button(), press); expect(isOpen()).toBe(true);
+    talk("up"); expect(isOpen()).toBe(false); await waitFor(() => expect(h.sent("commit")).toHaveLength(1));
+    fireEvent.pointerDown(button(), press); speak(); talk("down"); talk("up"); expect(isOpen()).toBe(true);
+    fireEvent.pointerUp(button(), press); expect(isOpen()).toBe(false); await waitFor(() => expect(h.sent("commit")).toHaveLength(2));
+    // A press that began nothing doesn't give the hold more time either.
+    vi.useFakeTimers(); talk("down"); act(() => { vi.advanceTimersByTime(59_000); }); fireEvent.pointerDown(button(), press);
+    act(() => { vi.advanceTimersByTime(1_000); }); expect(isOpen()).toBe(false);
+  });
+
+  it("a cancelled from the app ends the button's hold too: the screen was locked", async () => {
+    await holding(); fireEvent.pointerDown(button(), { button: 0, isPrimary: true, pointerId: 1 }); expect(isOpen()).toBe(true);
+    talk("cancelled"); expect(isOpen()).toBe(false);
+  });
+
+  it("a hold that ran into the limit says so until the next one", async () => {
+    await holding(); vi.useFakeTimers(); const text = "That was too long. Hold again.";
+    talk("down"); act(() => { vi.advanceTimersByTime(59_999); }); expect(screen.queryByText(text)).toBeNull();
+    act(() => { vi.advanceTimersByTime(1); }); expect(screen.getByTestId("stage-notice")).toHaveTextContent(text);
+    talk("up"); expect(screen.getByTestId("stage-notice")).toHaveTextContent(text);
+    talk("down"); expect(screen.queryByText(text)).toBeNull();
+    // Muted meanwhile, it wasn't the limit that ended it.
+    fireEvent.click(screen.getByRole("button", { name: "Mute microphone" })); act(() => { vi.advanceTimersByTime(60_000); }); expect(screen.queryByText(text)).toBeNull();
+  });
+
+  it("pressed only as a click it starts the hold, and the next one sends; a mouse click starts no second hold", async () => {
+    const h = await holding(); expect(button()).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(button(), { detail: 0 }); expect(isOpen()).toBe(true); expect(button()).toHaveAttribute("aria-pressed", "true"); speak();
+    fireEvent.click(button(), { detail: 0 }); expect(isOpen()).toBe(false); expect(button()).toHaveAttribute("aria-pressed", "false");
+    await waitFor(() => expect(h.sent("commit")).toHaveLength(1));
+    const press = { button: 0, isPrimary: true, pointerId: 1 };
+    fireEvent.pointerDown(button(), press); fireEvent.pointerUp(button(), press); fireEvent.click(button(), { detail: 1 }); expect(isOpen()).toBe(false);
+  });
+
   it("a letter typed with the talk button focused opens the field; Space talks", async () => {
     await holding(); button().focus();
     fireEvent.keyDown(button(), { key: " " }); expect(screen.queryByLabelText("Type instead")).toBeNull(); fireEvent.keyUp(button(), { key: " " });

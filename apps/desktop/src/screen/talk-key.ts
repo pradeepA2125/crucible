@@ -65,6 +65,7 @@ type Source = "helper" | "window";
 /** A real press is held this long before it counts, so one that starts sooner after the last hold is
  *  the other source's late copy of that. A little less, for the time the helper's lines take. */
 const COPY_MS = TALK_HOLD_MS - 50;
+const OFF_AGAIN_MS = 2_000;
 
 /** One key out of two sources: it is down once either says so, and up once either does. Whatever is
  *  unclear ends the hold without sending, because then the microphone is closed. */
@@ -77,6 +78,11 @@ export class TalkKey {
   private readonly detector = new TalkKeyDetector();
   private holdTimer: NodeJS.Timeout | undefined;
   private lastFailure = "";
+  /** An "on" was sent and no "off" has been confirmed since. A request that timed out may have counted. */
+  private isMaybeWatching = false;
+  /** The answer to an earlier request says nothing about a later one. */
+  private request = 0;
+  private offTimer: NodeJS.Timeout | undefined;
 
   constructor(private readonly ports: Ports) {}
 
@@ -90,16 +96,18 @@ export class TalkKey {
       return;
     }
     if (!isChange) return;
-    this.letGo();
-    if (this.helper === "off") return;
+    this.dropKey();
     this.helper = "off";
-    this.ports.watch(false).catch((error: unknown) => { this.failed(error); });
+    this.turnOff();
   }
 
   helperEvent(event: ScreenHelperEvent): void {
     if (event === "stopped") {
       this.helper = "off";
-      this.letGo();
+      this.isMaybeWatching = false;
+      this.request += 1;
+      clearTimeout(this.offTimer);
+      this.dropKey();
     } else if (event === "talk_down") this.note("helper", "down");
     else if (event === "talk_up") this.note("helper", "up");
     else if (event === "talk_cancelled") this.note("helper", "cancelled");
@@ -120,8 +128,16 @@ export class TalkKey {
     if (this.isHeld && !this.holding.has("helper")) this.end("cancelled");
   }
 
-  /** The Mac sleeps, its screen is locked, or the key means nothing any more. */
+  /** The Mac sleeps or its screen is locked. Always passed on: a hold made with the button is known
+   *  only to the page. */
   letGo(): void {
+    const wasHeld = this.isHeld;
+    this.dropKey();
+    if (this.isWanted && !wasHeld) this.ports.post("cancelled");
+  }
+
+  /** Whoever holds the key, it counts no longer. */
+  private dropKey(): void {
     this.windowBlurred();
     if (this.isHeld) this.end("cancelled");
   }
@@ -158,18 +174,34 @@ export class TalkKey {
 
   private ask(): void {
     this.helper = "asking";
+    this.isMaybeWatching = true;
+    clearTimeout(this.offTimer);
+    const request = ++this.request;
     this.ports.watch(true).then(
-      () => { if (this.helper === "asking") { this.helper = "on"; this.lastFailure = ""; } },
+      () => { if (request === this.request) { this.helper = "on"; this.lastFailure = ""; } },
       (error: unknown) => {
-        if (this.helper === "asking") this.helper = "off";
-        this.failed(error);
+        if (request === this.request) this.helper = "off";
+        this.failed("the talk key works only in Crucible's windows", error);
+      });
+  }
+
+  /** Until the helper confirms it: after god mode is left nobody else would ask again, and it must
+   *  not go on watching the keyboard. */
+  private turnOff(): void {
+    if (!this.isMaybeWatching) return;
+    const request = ++this.request;
+    this.ports.watch(false).then(
+      () => { if (request === this.request) this.isMaybeWatching = false; },
+      (error: unknown) => {
+        this.failed("the helper may still watch the talk key", error);
+        if (request === this.request) this.offTimer = setTimeout(() => { this.turnOff(); }, OFF_AGAIN_MS);
       });
   }
 
   /** Once for each reason: it is tried again every two seconds. */
-  private failed(error: unknown): void {
+  private failed(what: string, error: unknown): void {
     const reason = error instanceof Error ? error.message : "unknown";
-    if (reason !== this.lastFailure) this.ports.log(`[god mode] the talk key works only in Crucible's windows: ${reason}\n`);
+    if (reason !== this.lastFailure) this.ports.log(`[god mode] ${what}: ${reason}\n`);
     this.lastFailure = reason;
   }
 }
