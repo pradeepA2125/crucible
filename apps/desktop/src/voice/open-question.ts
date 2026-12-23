@@ -14,6 +14,7 @@ export type Closes = "never" | "at_end" | "at_start";
  *  another chat say, answers nothing. */
 export class OpenQuestion {
   private isAsked = false;
+  private pauses = 0;
 
   get isOpen(): boolean { return this.isAsked; }
 
@@ -25,6 +26,11 @@ export class OpenQuestion {
 
   close(): void { this.isAsked = false; }
 
+  /** The user, or a noise, was heard: the app pauses what is playing. When a sentence begun before
+   *  that has been heard to its end is no longer known here, so its end closes nothing. */
+  heardSpeech(): void { this.pauses++; }
+  get timesPaused(): number { return this.pauses; }
+
   /** A sentence about the card that is going to be spoken. Stopped before its end it closes nothing:
    *  the user may not have heard what a yes would now mean. */
   spokenBy(closes: Closes, stopped: AbortSignal): CardSentence { return new CardSentence(this, closes, stopped); }
@@ -33,8 +39,11 @@ export class OpenQuestion {
 export class CardSentence {
   /** When what was made of it so far has been played. */
   private playedAt = 0;
+  private readonly pausesBefore: number;
 
-  constructor(private readonly question: OpenQuestion, private readonly closes: Closes, private readonly stopped: AbortSignal) {}
+  constructor(private readonly question: OpenQuestion, private readonly closes: Closes, private readonly stopped: AbortSignal) {
+    this.pausesBefore = question.timesPaused;
+  }
 
   /** A piece of it goes to the speaker: 16-bit samples, played one after another. */
   audio(bytes: number, sampleRate: number): void {
@@ -46,7 +55,7 @@ export class CardSentence {
   async made(): Promise<void> {
     const left = this.playedAt - Date.now();
     if (left > 0) await delay(left, undefined, { signal: this.stopped }).catch(() => {});
-    this.close();
+    if (this.question.timesPaused === this.pausesBefore) this.close();
   }
 
   /** The voice failed, so it can only be read: waiting for its end would ask again forever. */

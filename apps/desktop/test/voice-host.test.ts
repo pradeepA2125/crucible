@@ -894,6 +894,13 @@ describe("answering god mode's approval card by voice", () => {
         await h.voice.say("Send it."); expect(h.counted()).toBe(false); expect(h.voice.said().at(-1)).toBe(ASK); h.control.end();
       });
 
+      it("paused by a noise, which its clock doesn't see: a yes after its end is only asked about, and the next one counts", async () => {
+        const h = await announced({ seconds: 0.1, isMadeToTheEnd: true });
+        await h.voice.begin(); await new Promise(done => setTimeout(done, 200)); // a cough: no words follow
+        await h.voice.say("Send it."); expect(h.counted()).toBe(false); expect(h.voice.said().at(-1)).toBe(ASK); await spoken(3);
+        await h.voice.say("Send it."); expect(h.counted()).toBe(true); h.control.end();
+      });
+
       it.each([["played to its end", { seconds: 0.02, isMadeToTheEnd: true }], ["shown only, as the voice failed", "fails"]] as const)("%s: a yes counts", async (_when, voice) => {
         const h = await announced(voice); await new Promise(done => setTimeout(done, 80));
         await h.voice.say("Send it."); expect(h.counted()).toBe(true); h.control.end();

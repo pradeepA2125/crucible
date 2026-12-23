@@ -427,6 +427,7 @@ export class VoiceHost {
     // Before anything is awaited: a countdown must not run on while the user speaks.
     const shown = session.card?.shown() ?? null, isAboutCard = !!session.card?.open();
     session.card?.speechBegan();
+    session.question.heardSpeech();
     const answer: { cardShown?: true } = shown ? { cardShown: true } : {};
     if (session.utterances.has(id)) return answer;
     if (session.utterances.size >= 32) {
