@@ -97,6 +97,8 @@ _NO_ANSWER = ("No answer came, so it isn't known whether the step happened. Don'
 _PAUSED = ("Not carried out: the user took over for a while, or a password was being entered. "
            "The window may be another one now. Decide again what to do.")
 _NOT_DONE = "Not carried out. The app says:"
+_ALL_TYPED = "The whole text is in the field, so don't type it again."
+_NONE_TYPED = "Nothing was typed: the field is as it was."
 _MAYBE_TYPED = "Part of the text may have been typed. Check the field."
 _NOT_FOUND = ("Not carried out: after the user approved, that control was no longer there or "
               "could not be told from another one. Decide again what to do.")
@@ -500,7 +502,8 @@ class Driver:
             await _or_end(self._gate.while_paused())
             said = _PAUSED
         if is_partly_typed:
-            said = f"{said}\n{_MAYBE_TYPED}"
+            after = await self._look_once(run)
+            return _Result(f"{said}\n{_settle_typing(run, attempt, after)}", after)
         if reason in _PAUSES:
             return _Result(said, await self._look_once(run))
         if reason not in _STALE:
@@ -647,6 +650,31 @@ def _note_typing(run: ScreenRun, attempt: _Attempt) -> None:
     if (text.strip() and field.role != SEARCH_FIELD_ROLE
             and not is_address_bar(look, field)):
         run.drafted_at = run.steps
+
+
+def _settle_typing(run: ScreenRun, attempt: _Attempt, after: Observation | None) -> str:
+    """What came of typing that broke off, read from the field itself. It stays uncertain when
+    the field can't be read or holds something else."""
+    before, field = _typed_field(attempt)
+    alike = [] if after is None or after.app.name != before.app.name else [
+        element for element in after.elements if field_key(element) == field_key(field)]
+    if after is None or len(alike) != 1:
+        return _MAYBE_TYPED
+    old, new = read_field(before, field), read_field(after, alike[0])
+    if not old.is_complete or not new.is_complete:
+        return _MAYBE_TYPED
+    if has_same_text(new.text, old.text):
+        # In another window the same, often empty, field proves nothing.
+        if after.window.title != before.window.title:
+            return _MAYBE_TYPED
+        attempt.result = "not_done"
+        return _NONE_TYPED
+    is_alone = bool(attempt.step.get("replace")) or not old.text.strip()
+    if is_alone and has_same_text(new.text, str(attempt.step["text"])):
+        attempt.result = "done"
+        _note_typed(run, attempt)
+        return _ALL_TYPED
+    return _MAYBE_TYPED
 
 
 def _note_typed(run: ScreenRun, attempt: _Attempt) -> None:

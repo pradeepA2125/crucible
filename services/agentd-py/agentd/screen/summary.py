@@ -130,6 +130,18 @@ def sent_steps(actions: Sequence[ActionRecord]) -> list[ActionRecord]:
             if action.effect in NEEDS_APPROVAL and action.result in _DOUBTS]
 
 
+def _without_retried_typing(
+    steps: Sequence[ActionRecord], actions: Sequence[ActionRecord],
+) -> list[ActionRecord]:
+    """Typing that broke off is no longer in doubt once the same field was typed into again."""
+    def is_settled(step: ActionRecord) -> bool:
+        return step.action == "type" and step.result == "uncertain" and any(
+            later.action == "type" and later.result == "done" and later.step > step.step
+            and (later.app, later.role, later.target) == (step.app, step.role, step.target)
+            for later in actions)
+    return [step for step in steps if not is_settled(step)]
+
+
 def _approved_sentence(steps: Sequence[ActionRecord]) -> str:
     named = [f"I {'also ' if at else ''}{_what(step)}{_DOUBTS[step.result]}."
              for at, step in enumerate(steps[:_MAX_NAMED_STEPS])]
@@ -226,11 +238,13 @@ def _on_a_failed_send(denials: Sequence[str], look: Observation | None) -> str:
 def finished_summary(
     summary: str, actions: Sequence[ActionRecord], *, drafted_at: int | None,
     addresses_opened: Collection[int] = (), last_look: Observation | None = None,
+    is_draft_untouched: bool = False,
 ) -> str:
     """For a run that ended with `done`: what the records show, then those of the model's own
     words that they back. What they can't tell is said to be so. `last_look` is where a text
-    that the model quotes from the app must be."""
-    steps = sent_steps(actions)
+    that the model quotes from the app must be. With `is_draft_untouched` nothing can have been
+    sent, so that is only said to correct the model."""
+    steps = _without_retried_typing(sent_steps(actions), actions)
     sent = _was_sent(steps, drafted_at, addresses_opened)
     parts = _sentences(summary)
     denials = [part for part in parts if sent != "no" and _DENIES_SENDING.search(part)]
@@ -240,10 +254,13 @@ def finished_summary(
     kept = [part for part in parts if part not in dropped]
     if not steps:
         return spoken(" ".join(
-            [NOTHING_SENT, *kept] if dropped or drafted_at is not None else kept))
+            [NOTHING_SENT, *kept] if dropped or (drafted_at is not None and not is_draft_untouched)
+            else kept))
     hedge = ""
     if drafted_at is not None:
         hedge = _on_the_draft(steps, drafted_at, sent)
+        if is_draft_untouched and hedge == _DRAFT_ITSELF and not dropped:
+            hedge = ""
     elif sent != "yes" and any(
             _SENDS.fullmatch(claim) for part in dropped for claim in _claims(part)):
         hedge = _NOT_SENT if sent == "no" else _NOT_KNOWN
@@ -256,7 +273,7 @@ def finished_summary(
 
 def ended_summary(sentence: str, actions: Sequence[ActionRecord]) -> str:
     """For a run that failed or was stopped, which may already have sent something."""
-    steps = sent_steps(actions)
+    steps = _without_retried_typing(sent_steps(actions), actions)
     if not steps:
         return sentence
     approved = _approved_sentence(steps)

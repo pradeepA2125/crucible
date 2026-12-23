@@ -59,6 +59,10 @@ def is_changed(before: Observation, after: Observation, *, with_places: bool = F
     return _state(before, with_places=with_places) != _state(after, with_places=with_places)
 
 
+# Results of steps that happened, or may have.
+CARRIED_OUT = frozenset({"done", "no_change", "uncertain"})
+
+
 @dataclass(frozen=True)
 class ActionRecord:
     """What came of one acting step. `target` is the control's label, a key's name, or empty;
@@ -105,6 +109,14 @@ class ScreenRun:
     expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     # The history entries that hold a listing, with what is left of them without it.
     _listings: list[tuple[dict[str, object], str]] = field(default_factory=list)
+
+    @property
+    def is_draft_untouched(self) -> bool:
+        """Nothing was carried out after the latest draft was typed, so nothing can have sent
+        it. Except a line break, which some chat apps take as Return."""
+        return self.drafted_at is not None and "\n" not in self.typed_texts[-1] and not any(
+            action.step > self.drafted_at and action.result in CARRIED_OUT
+            for action in self.actions)
 
     def announce(self, text: str) -> None:
         self.on_step(one_line(text, _STEP_TEXT_MAX))

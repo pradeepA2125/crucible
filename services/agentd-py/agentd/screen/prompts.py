@@ -280,7 +280,8 @@ RULES
 - To ask the user something, finish with done and the question.
 - Finish with done. The summary is read aloud: say in one to three short sentences what you did
   and what you didn't, without element ids or lists. Say that something was sent, deleted or
-  bought only when a result says that step was carried out.
+  bought only when a result says that step was carried out. When you wrote a message and didn't
+  send it, say that too.
 """
 
 

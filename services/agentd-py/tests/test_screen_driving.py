@@ -355,7 +355,54 @@ async def test_a_pause_waits_and_drops_the_action(reason: str) -> None:
     assert user.pauses == 1 and len(mac.acts) == 1 and outcome.state == "done"
     assert [op for op, _ in mac.calls][-3:] == ["screen.act", "screen.observe", "screen.drive"]
     assert "the user took over" in _result(model)
-    assert "Part of the text may have been typed" in _result(model)
+    assert "Nothing was typed" in _result(model)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["paused", "window_changed"])
+@pytest.mark.parametrize(("after", "result", "told"), [
+    (_chat("New"), "done", "don't type it again"),
+    (_chat("Old"), "not_done", "Nothing was typed"),
+    (_chat("Ne"), "uncertain", "Part of the text"),
+    (_chat("Old", title="Bob"), "uncertain", "Part of the text"),
+    (_chat("New", app="Claude"), "uncertain", "Part of the text")])
+async def test_typing_that_broke_off_is_judged_by_the_field(
+        after: Look, result: str, told: str, reason: str) -> None:
+    mac = _Mac(_chat("Old"), _chat("Old"), after,
+               acts=[{"ok": False, "reason": reason, "sentence": "Broke off."}])
+    records: list[ActionRecord] = []
+    model = _Model(OBSERVE, _type("New", replace=True), _done())
+    await _run(model, mac, _User(APPROVE), records=records)
+    assert [record.result for record in records] == [result]
+    assert told in _result(model)
+
+
+def test_a_retry_that_worked_leaves_no_doubt() -> None:
+    def typed(step: int, result: str, target: str = "Text") -> ActionRecord:
+        return ActionRecord(step, "type", "destructive", "TextEdit", target, result, "AXTextArea")
+    tries = [typed(2, "uncertain"), typed(4, "uncertain"), typed(6, "done")]
+    heard = finished_summary("It reads: Two.", tries, drafted_at=6, is_draft_untouched=True)
+    assert heard == "With your approval I typed into “Text” in TextEdit. It reads: Two."
+    assert "can't tell" in finished_summary("Hm.", tries[:2], drafted_at=4)
+    assert "can't tell" in finished_summary(
+        "Hm.", [typed(2, "uncertain", "Title"), typed(6, "done")], drafted_at=6)
+    # A press can have happened twice.
+    sends = [ActionRecord(at, "press", "outward", "Mail", "Send", result, "AXButton")
+             for at, result in ((2, "uncertain"), (3, "done"))]
+    assert "can't tell whether it worked" in finished_summary("Hm.", sends, drafted_at=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("text", "says_so"), [(DRAFT, False), (f"{DRAFT}\nAnna", True)])
+async def test_a_text_that_nothing_followed_is_not_said_to_be_unsent(
+        text: str, says_so: bool) -> None:
+    mac = _Mac(_chat(), _chat(text))
+    outcome = await _run(_Model(OBSERVE, _type(text), _done("The note is there.")), mac)
+    assert ("nothing was sent" in outcome.summary) is says_so
+    # A step after it could have.
+    mac = _Mac(_chat(), _chat(text), _chat(text, focused="e2"))
+    outcome = await _run(_Model(OBSERVE, _type(text), _key("tab"), _done("Ready.")), mac)
+    assert "nothing was sent" in outcome.summary
 
 
 @pytest.mark.asyncio
@@ -850,7 +897,7 @@ async def test_a_field_in_a_toolbar_on_the_page_is_no_address_bar() -> None:
     field = _element("e1", "AXTextField", "Reply", y=100, parent="tb")
     mac = _Mac(_browser("", bar, field), _browser("", bar, {**field, "value": DRAFT}))
     outcome = await _run(_Model(OBSERVE, _type(), _done("It is ready.")), mac)
-    assert outcome.summary == "As far as I can tell, nothing was sent or deleted. It is ready."
+    assert outcome.summary == "It is ready."  # typing was the last step
 
 
 def _acted(action: str, effect: Effect, target: str = "X", step: int = 2) -> ActionRecord:
