@@ -314,7 +314,7 @@ describe("answering", () => {
 });
 
 describe("a countdown", () => {
-  const counting = (left: 3 | 2 | 1) => ({ left, phrase: "go for it" });
+  const counting = (left: 3 | 2 | 1) => ({ left, phrase: "go for it", doing: "Sending" });
   const strip = (left: number): StripView => ({ state: "waiting", title: `Sending in ${left}`, detail: "You said “go for it”", reason: null });
   /** On screen in both windows, past the guard. */
   const started = async () => {
@@ -380,8 +380,8 @@ describe("a countdown", () => {
     expect(h.latest("card").state.visible).toBe(true); expect(h.last("card", "screen/card")).toMatchObject({ countdown: null });
     await h.send("card", { type: "screen/approve", revision: old }); await h.paint("card");
     await h.send("card", { type: "screen/approve", revision: h.revision("card") }); expect(h.control.decide).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(600); await h.send("card", { type: "screen/approve", revision: h.revision("card") });
-    expect(h.control.decide).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(600); await h.send("card", { type: "screen/reject", revision: h.revision("card") });
+    expect(h.control.decide).toHaveBeenCalledExactlyOnceWith("card-1", "reject", undefined);
   });
 
   it("a card that goes while it counts stays 300 ms, for a click on Cancel that comes too late", async () => {
@@ -398,12 +398,12 @@ describe("a countdown, with the real control", () => {
   const wired = async () => {
     const h = fixture(), post = vi.fn(async (_path: string, _body: Record<string, unknown>) => ({ status: 200, body: {} }));
     const control = new ScreenControl({ post, helper: () => null, surface: h.windows, log: vi.fn(), voiceApproval: () => true });
-    h.wiring.control = control;
+    h.wiring.control = control; control.listeningStarted();
     await control.handle("screen.status", { state: "driving", title: "Crucible is driving", detail: "" });
     await control.handle("screen.card", { card: card() });
     await h.send("strip", { type: "screen/ready" }); await h.send("card", { type: "screen/ready" });
     await h.paint("strip"); await h.paint("card"); vi.advanceTimersByTime(600);
-    return { ...h, control, before: h.last("card", "screen/card").revision as number, pass: (ms: number) => vi.advanceTimersByTimeAsync(ms),
+    return { ...h, post, click: (type: string) => h.send("card", { type, revision: h.last("card", "screen/card").revision }), control, before: h.last("card", "screen/card").revision as number, pass: (ms: number) => vi.advanceTimersByTimeAsync(ms),
       sent: () => post.mock.calls.filter(([path]) => path.endsWith("/decision")).map(([, body]) => body.decision) };
   };
 
@@ -444,6 +444,48 @@ describe("a countdown, with the real control", () => {
     expect(h.last("card", "screen/card").countdown).toBeNull();
     await h.paint("card"); await h.pass(5_000); expect(h.sent()).toEqual([]);
   });
+  /** Speech ends the countdown, and the card is painted with its own buttons again. */
+  const brokenOff = async () => {
+    const h = await wired(); h.control.hear("card-1", "send it"); await h.paint("card"); await h.pass(1_500);
+    h.control.speechBegan(); await h.pass(400); await h.paint("card");
+    return h;
+  };
+  it.each([700, 1_500, 1_999])("a click on Send %i ms after the countdown broke off was meant for Cancel", async ms => {
+    const h = await brokenOff(); expect(h.last("card", "screen/card")).toMatchObject({ countdown: null, approveInMs: 2_000 });
+    await h.pass(ms); await h.click("screen/approve"); expect(h.sent()).toEqual([]);
+  });
+  it("from 2 s on Send sends", async () => {
+    const h = await brokenOff(); await h.pass(2_001); await h.click("screen/approve"); expect(h.sent()).toEqual(["approve"]);
+  });
+  it("Don't send and Change… keep their ordinary wait then", async () => {
+    const h = await brokenOff(); await h.pass(599); await h.click("screen/reject"); expect(h.sent()).toEqual([]);
+    await h.pass(1); await h.click("screen/reject"); expect(h.sent()).toEqual(["reject"]);
+    const other = await brokenOff(); await other.pass(600);
+    await other.send("card", { type: "screen/editing", revision: other.last("card", "screen/card").revision, open: true });
+    expect(other.windows.isCardBeingChanged("card-1")).toBe(true);
+  });
+  it("shown again meanwhile, Send waits for what is left of the 2 s", async () => {
+    const h = await brokenOff(); await h.pass(1_200); h.control.listeningEnded();
+    expect(h.last("card", "screen/card")).toMatchObject({ voice: false, approveInMs: 800 });
+    await h.paint("card"); await h.pass(799); await h.click("screen/approve"); expect(h.sent()).toEqual([]);
+    await h.pass(1); await h.click("screen/approve"); expect(h.sent()).toEqual(["approve"]);
+  });
+  it("a new spoken approval in that time counts down as ever", async () => {
+    const h = await brokenOff(); await h.pass(500); expect(h.control.hear("card-1", "send it")).toBe("approving");
+    await h.paint("card"); await h.pass(3_000); expect(h.sent()).toEqual(["approve"]);
+  });
+  it("another card doesn't inherit the wait", async () => {
+    const h = await brokenOff(); await h.control.handle("screen.card", { card: card({ id: "card-2" }) });
+    expect(h.last("card", "screen/card").approveInMs).toBe(0);
+    await h.paint("card"); await h.pass(600); await h.click("screen/approve"); expect(h.sent()).toEqual(["approve"]);
+  });
+  it("a card back because its spoken approval didn't get through waits too: Cancel was just there", async () => {
+    const h = await wired(); h.post.mockResolvedValueOnce({ status: 500, body: {} });
+    h.control.hear("card-1", "send it"); await h.paint("card"); await h.pass(3_300);
+    expect(h.sent()).toEqual(["approve"]); expect(h.last("card", "screen/card")).toMatchObject({ card: { id: "card-1" }, approveInMs: 2_000 });
+    await h.paint("card"); await h.pass(1_999); await h.click("screen/approve"); expect(h.sent()).toEqual(["approve"]);
+    await h.pass(2); await h.click("screen/approve"); expect(h.sent()).toEqual(["approve", "approve"]);
+  });
   it("approving clicks still wait", async () => {
     const h = await wired(); h.control.hear("card-1", "send it");
     await h.send("card", { type: "screen/approve", revision: h.before }); await h.paint("card");
@@ -460,7 +502,7 @@ describe("since when the card has been shown", () => {
     h.windows.status(DRIVING); h.windows.card(view); await h.send("card", { type: "screen/ready" });
     expect(h.windows.cardShownSince("card-1")).toBeNull();
     await h.paint("card"); const since = Date.now();
-    vi.advanceTimersByTime(1_000); h.windows.card(view, { left: 3, phrase: "send it" }, true); await h.paint("card");
+    vi.advanceTimersByTime(1_000); h.windows.card(view, { left: 3, phrase: "send it", doing: "Sending" }, true); await h.paint("card");
     expect(h.windows.cardShownSince("card-1")).toBe(since); expect(h.windows.cardShownSince("card-2")).toBeNull();
     h.windows.card(null); expect(h.windows.cardShownSince("card-1")).toBeNull();
   });
@@ -486,7 +528,7 @@ describe("since when the card has been shown", () => {
   });
   it("Change… opened at the last moment ends a countdown", async () => {
     const h = fixture(), view = card(); await h.showCard(view);
-    h.windows.card(view, { left: 3, phrase: "send it" }, true); await h.paint("card");
+    h.windows.card(view, { left: 3, phrase: "send it", doing: "Sending" }, true); await h.paint("card");
     await h.send("card", { type: "screen/editing", revision: h.last("card", "screen/card").revision, open: true });
     expect(h.control.cancelCountdown).toHaveBeenCalledExactlyOnceWith("card-1");
   });

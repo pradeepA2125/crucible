@@ -47,6 +47,8 @@ export interface VoiceCard {
   /** Carries it out, after checking everything again. */
   hear(cardId: string, text: string): HeardAnswer;
   speechBegan(): void;
+  /** The microphone is on, and what is said is heard. */
+  listeningStarted(): void;
   /** The microphone is off, so "stop" would not be heard. */
   listeningEnded(): void;
 }
@@ -258,6 +260,7 @@ export class VoiceHost {
     const session = this.requireSession(request.sessionId);
     switch (request.type) {
       case "interrupt": this.interrupt(session); return {};
+      case "listening": session.card?.listeningStarted(); return {};
       case "muted": session.card?.listeningEnded(); return {};
       case "voiceModel": session.voiceModel = request.model ?? undefined; return {};
       case "snapshot": return this.snapshot(session, request.utteranceId, request.overPlayback);

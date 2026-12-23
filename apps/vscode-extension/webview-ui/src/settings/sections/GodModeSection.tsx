@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { GodModeSettings } from "../../../../../desktop/src/god-mode-protocol";
+import type { GodModeChoices, GodModeSettings } from "../../../../../desktop/src/god-mode-protocol";
 import { BtnGhost, BtnPrimary } from "../../components/shared/buttons";
 import { CardShell } from "../../components/shared/CardShell";
 import { Switch } from "../../components/shared/Switch";
@@ -17,6 +17,11 @@ export function GodModeSection() {
   const [isAsking, setAsking] = useState(false);
   useEffect(() => {
     const receive = (event: MessageEvent) => {
+      if (event.data?.type === "desktop/godModeChoices") {
+        const { type: _type, ...choices } = event.data;
+        setSettings(previous => previous && { ...previous, ...(choices as GodModeChoices) });
+        return;
+      }
       if (event.data?.type !== "desktop/godModeSettings") return;
       const { type: _type, ...next } = event.data;
       setSettings(next as GodModeSettings);
@@ -77,6 +82,7 @@ export function GodModeSection() {
       <CardShell icon="mic" title="Approve by voice" trailing={<Switch checked={settings.voiceApproval} label="Approve by voice"
         onChange={next => { if (next) setAsking(true); else setVoiceApproval(false); }} />}>
         <p className="px-3 pb-3 text-meta text-text-2">Say “send it”, “approve it” or “go for it” instead of clicking. Three seconds to cancel.</p>
+        {settings.voiceApprovalError && <p role="alert" className="px-3 pb-3 text-meta" style={{ color: "var(--danger)" }}>{settings.voiceApprovalError}</p>}
       </CardShell>
     </div>}
     {isAsking && <VoiceApprovalDialog onClose={() => setAsking(false)} onAccept={() => { setAsking(false); setVoiceApproval(true); }} />}

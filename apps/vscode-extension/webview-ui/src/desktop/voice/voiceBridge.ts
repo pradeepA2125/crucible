@@ -31,6 +31,8 @@ export type VoiceCommand =
   | { type: "install" | "remove"; model: VoiceModelAsset }
   | { type: "start"; threadId: string; stt: VoiceRecognizer; tts: VoiceSynthesizer; voiceModel?: string | null }
   | ({ type: "stop" | "interrupt" } & SessionCommand)
+  /** The microphone is on and what is said is heard, so a card may offer to be approved by voice. */
+  | ({ type: "listening" } & SessionCommand)
   /** The microphone was turned off: a countdown by voice ends, as "stop" would not be heard. */
   | ({ type: "muted" } & SessionCommand)
   | ({ type: "voiceModel"; model: string | null } & SessionCommand)

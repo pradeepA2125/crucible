@@ -535,6 +535,15 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
         await shell.openExternal(ACCESSIBILITY_SETTINGS);return{};
       }
       const driver=driverId?pool.get(driverId):undefined;
+      if(payload.type==="desktop/godModeSettingsChange"){
+        try{await godModePreferences.change({voiceApproval:payload.voiceApproval as boolean|undefined,microphone:payload.microphone as GodModeChoices["microphone"]|undefined});}
+        catch(failure){console.error("[god mode] a setting could not be saved:",failure);}
+        // Also after a failure: "off" counts without being saved, and must end a countdown.
+        driver?.screenControl.voiceApprovalChanged();
+        // Answered here, because the reads below can take seconds and the switch waits for this.
+        if(requestCurrent())post({type:"desktop/godModeChoices",...godModePreferences.read()});
+        return{};
+      }
       if(payload.type==="desktop/godModeOpenSetup"){if(!driver)throw new Error("God mode is not available in this app.");await openDriverSetup();return{};}
       // The provider is copied only here, on the user's click, and only from the project on screen.
       const source=requestHost&&context.projectId&&context.projectId!==driverId?{host:requestHost,id:context.projectId}:undefined;
@@ -546,12 +555,6 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
           if(!setup)throw new Error(`${registry.get(source.id).name} has no provider set up yet.`);
           await driver.adoptProvider(setup);refreshGodAvailability();
         }catch(failure){error=failure instanceof Error?failure.message:"The setup could not be copied.";}
-      }
-      if(payload.type==="desktop/godModeSettingsChange"){
-        try{await godModePreferences.change({voiceApproval:payload.voiceApproval as boolean|undefined,microphone:payload.microphone as GodModeChoices["microphone"]|undefined});}
-        catch(failure){console.error("[god mode] a setting could not be saved:",failure);error="The change could not be saved.";}
-        // Also after a failure: "off" counts without being saved, and must end a countdown.
-        driver?.screenControl.voiceApprovalChanged();
       }
       const screenAccess=await driver?.screenAccess()??"unavailable";
       if(!requestCurrent())return{};

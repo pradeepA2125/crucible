@@ -113,8 +113,9 @@ export function godModeBounds(mode: "stage" | "bar", frame: GodModeFrame, window
  *  as in a build without the screen helper. */
 export type ScreenAccess = "granted" | "missing" | "unavailable";
 /** `voiceApproval`: spoken words may approve a card. `microphone`: always listening, or only while
- *  the talk key is held. */
-export interface GodModeChoices { voiceApproval: boolean; microphone: "open" | "hold" }
+ *  the talk key is held. `voiceApprovalError`: why the last change will not last; else empty.
+ *  Also sent by itself as `desktop/godModeChoices`, the answer to a change. */
+export interface GodModeChoices { voiceApproval: boolean; microphone: "open" | "hold"; voiceApprovalError: string }
 /** Settings › God mode. `copyFrom` is the open project whose provider god mode may use. */
 export interface GodModeSettings extends GodModeChoices {
   enabled: boolean; runtime: boolean; provider: { backend: string; model: string } | null;

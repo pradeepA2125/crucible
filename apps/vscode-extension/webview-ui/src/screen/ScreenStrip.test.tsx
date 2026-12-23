@@ -63,7 +63,7 @@ describe("ScreenStrip", () => {
 
 describe("ScreenStrip, while an approval by voice counts down", () => {
   const post = (data: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
-  const count = () => post({ type: "screen/strip", revision: 2, max: { width: 760, height: 60 }, countdown: { left: 3, phrase: "go for it" },
+  const count = () => post({ type: "screen/strip", revision: 2, max: { width: 760, height: 60 }, countdown: { left: 3, phrase: "go for it", doing: "Sending" },
     strip: { state: "waiting", title: "Sending in 3", detail: "You said “go for it”", reason: null } });
   const tick = (left: number) => post({ type: "screen/countdown", revision: 2, left });
   const sent = (type: string) => send.mock.calls.map(([message]) => message).filter(message => message.type === type);

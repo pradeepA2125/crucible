@@ -514,7 +514,7 @@ describe("approving by voice", () => {
   /** A driving task with a card, the setting on, and time in the test's hands. */
   const asked = async (view: CardView = card) => {
     vi.useFakeTimers();
-    const h = harness(); await h.drive(); h.state.voiceApproval = true;
+    const h = harness(); await h.drive(); h.state.voiceApproval = true; h.control.listeningStarted();
     await h.control.handle("screen.card", { card: view }); h.calls.length = 0;
     return h;
   };
@@ -523,7 +523,7 @@ describe("approving by voice", () => {
   it("counts down 3, 2, 1 and then decides once, by voice", async () => {
     const h = await asked();
     expect(h.control.hear("card-1", "Send it.")).toBe("approving");
-    expect(h.countdown()).toEqual({ left: 3, phrase: "Send it." });
+    expect(h.countdown()).toEqual({ left: 3, phrase: "Send it.", doing: "Sending" });
     expect(h.strip()).toEqual({ state: "waiting", title: "Sending in 3", detail: "You said “Send it.”", reason: null });
     await later(1_000); expect(h.countdown()?.left).toBe(2); expect(h.strip()!.title).toBe("Sending in 2");
     await later(1_000); expect(h.countdown()?.left).toBe(1);
@@ -606,6 +606,29 @@ describe("approving by voice", () => {
     h.state.voiceApproval = true; h.control.voiceApprovalChanged();
     expect(h.surface.card).toHaveBeenLastCalledWith(card, null, true);
     await later(10_000); expect(h.calls).toEqual([]);
+  });
+
+  it("the hint names voice only while somebody listens, and follows it while the card is open", async () => {
+    const h = harness(); await h.drive(); h.state.voiceApproval = true; await h.show();
+    const isNamed = () => h.surface.card.mock.lastCall![2];
+    expect(isNamed()).toBe(false); // no voice session yet
+    h.control.listeningStarted(); expect(isNamed()).toBe(true);
+    h.control.listeningEnded(); expect(isNamed()).toBe(false); // muted, or the session ended
+    h.control.listeningStarted(); expect(isNamed()).toBe(true);
+    const shown = h.surface.card.mock.calls.length; h.control.listeningStarted(); expect(h.surface.card).toHaveBeenCalledTimes(shown);
+    await h.control.handle("screen.card", { card: { ...card, id: "card-2", kind: "buy" } }); expect(isNamed()).toBe(false);
+    await h.control.stop(); await h.drive(); await h.show(); expect(isNamed()).toBe(true); // the session outlives a task
+  });
+
+  it("muting ends a countdown and takes voice out of the hint in one step", async () => {
+    const h = await asked(); h.control.hear("card-1", "send it"); const shown = h.surface.card.mock.calls.length;
+    h.control.listeningEnded();
+    expect(h.surface.card).toHaveBeenCalledTimes(shown + 1); expect(h.surface.card).toHaveBeenLastCalledWith(card, null, false);
+  });
+
+  it("listening that starts or ends with no task shows nothing", () => {
+    const h = harness(); h.control.listeningStarted(); h.control.listeningEnded();
+    expect(h.surface.card).not.toHaveBeenCalled(); expect(h.surface.status).not.toHaveBeenCalled();
   });
 
   it("Send now decides at once, as a click", async () => {

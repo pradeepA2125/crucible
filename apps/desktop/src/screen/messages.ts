@@ -8,13 +8,12 @@ export interface Size { width: number; height: number }
 export const CLICK_GUARD_MS = 600;
 /** The longest text for "Change…". The backend's limit (gate.py) is the same. */
 export const MAX_CHANGE_CHARS = 2_000;
-/** What is about to happen while a spoken approval counts down, which it never does for buying. */
-export const COUNTING: Record<CardView["kind"], string> = { send: "Sending", delete: "Deleting", share: "Sharing", other: "Going on", buy: "" };
 
 /** App to document. `max` is the room there is, in the document's own pixels. */
 export interface StripMessage { type: "screen/strip"; revision: number; strip: StripView; max: Size; countdown: Countdown | null }
-/** `voice`: this card can be approved by voice, so its hint may say so. */
-export interface CardMessage { type: "screen/card"; revision: number; card: CardView | null; max: Size; countdown: Countdown | null; voice: boolean }
+/** `voice`: spoken words can approve this card now, so its hint says so. `approveInMs`: how long its
+ *  approving button is disabled from when the card is visible. */
+export interface CardMessage { type: "screen/card"; revision: number; card: CardView | null; max: Size; countdown: Countdown | null; voice: boolean; approveInMs: number }
 /** One second less, on both windows. The revision stays, or the buttons would start their wait again
  *  and Cancel could never be clicked; so nothing may move or change its size for it either. */
 export interface CountdownMessage { type: "screen/countdown"; revision: number; left: Countdown["left"] }

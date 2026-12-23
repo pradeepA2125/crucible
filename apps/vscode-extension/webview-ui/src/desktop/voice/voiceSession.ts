@@ -261,6 +261,8 @@ export class VoiceSession {
       if (opened && this.isCaptureCurrent(generation)) {
         if (this.pushToTalk) this.audio.setMicrophoneEnabled(false);
         this.events.state({ microphone: "on" });
+        // With push to talk nothing is heard until the key is held.
+        if (!this.pushToTalk) this.tellHost("listening", "Could not tell the app that the microphone is on.");
       }
     } catch (error) {
       if (!this.isCaptureCurrent(generation)) return;
@@ -279,9 +281,13 @@ export class VoiceSession {
     this.clearCapture();
     this.audio.closeMicrophone();
     this.events.state({ microphone: "off" });
+    this.tellHost("muted", "Could not tell the app that the microphone is off.");
+  }
+
+  private tellHost(type: "listening" | "muted", failure: string) {
     if (!this.sessionId || this.closed) return;
-    void voiceRequest(this.bridge, { type: "muted", sessionId: this.sessionId })
-      .catch(error => { if (!this.closed) this.events.error(messageOf(error, "Could not tell the app that the microphone is off.")); });
+    void voiceRequest(this.bridge, { type, sessionId: this.sessionId })
+      .catch(error => { if (!this.closed) this.events.error(messageOf(error, failure)); });
   }
 
   /** Takes effect on the next decision; null goes back to Automatic. */

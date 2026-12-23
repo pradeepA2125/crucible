@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GodModeSection } from "./GodModeSection";
 import { sectionsForHost } from "./meta";
@@ -8,7 +8,7 @@ let post: ReturnType<typeof vi.fn>;
 beforeEach(async () => { post = (await import("../../vscodeApi")).vscode.postMessage as ReturnType<typeof vi.fn>; post.mockClear(); });
 const PROJECT = "a".repeat(64);
 const settings = (patch: Record<string, unknown> = {}) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: {
-  type: "desktop/godModeSettings", enabled: true, runtime: true, provider: null, copyFrom: null, error: "", screenAccess: "unavailable", voiceApproval: false, microphone: "open", ...patch } })); });
+  type: "desktop/godModeSettings", enabled: true, runtime: true, provider: null, copyFrom: null, error: "", screenAccess: "unavailable", voiceApproval: false, microphone: "open", voiceApprovalError: "", ...patch } })); });
 
 describe("Settings › God mode", () => {
   it("is a desktop section only, and only when god mode is on", () => {
@@ -90,6 +90,8 @@ describe("Settings › God mode", () => {
 });
 
 describe("Settings › God mode › Approve by voice", () => {
+  const choices = (patch: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", {
+    data: { type: "desktop/godModeChoices", voiceApproval: false, microphone: "open", voiceApprovalError: "", ...patch } })); });
   const changes = () => post.mock.calls.map(([message]) => message).filter(message => message.type === "desktop/godModeSettingsChange");
   const toggle = () => screen.getByRole("switch", { name: "Approve by voice" });
   const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
@@ -129,6 +131,22 @@ describe("Settings › God mode › Approve by voice", () => {
     render(<GodModeSection />); settings({ voiceApproval: true });
     fireEvent.click(toggle());
     expect(screen.queryByRole("dialog")).toBeNull(); expect(changes()).toEqual([{ type: "desktop/godModeSettingsChange", voiceApproval: false }]);
+  });
+
+  it("follows the quick answer to a change, which carries nothing else", () => {
+    render(<GodModeSection />); settings({ screenAccess: "granted" });
+    choices({ voiceApproval: true });
+    expect(toggle()).toHaveAttribute("aria-checked", "true"); expect(screen.getByText("Screen control: on")).toBeInTheDocument();
+  });
+
+  it("says in its own card that a change could not be saved, until one is", () => {
+    render(<GodModeSection />); settings({ voiceApproval: true });
+    const text = "Off until Crucible restarts. The change could not be saved.";
+    choices({ voiceApprovalError: text });
+    const card = toggle().closest(".mt-3") as HTMLElement;
+    expect(within(card).getByRole("alert")).toHaveTextContent(text); expect(screen.getAllByRole("alert")).toHaveLength(1);
+    settings({ voiceApprovalError: text }); expect(within(card).getByRole("alert")).toHaveTextContent(text);
+    choices({}); expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("shows no choice of microphone yet", () => {

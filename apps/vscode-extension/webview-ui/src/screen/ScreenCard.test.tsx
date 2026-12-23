@@ -11,7 +11,7 @@ const DELETE: Card = { ...SEND, kind: "delete", title: "Delete 3 items?", approv
 
 const post = (message: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: message })); });
 const show = (card: Card | null, revision = 1, more: Partial<CardMessage> = {}) =>
-  post({ type: "screen/card", revision, card, max: { width: 400, height: 480 }, countdown: null, voice: false, ...more });
+  post({ type: "screen/card", revision, card, max: { width: 400, height: 480 }, countdown: null, voice: false, approveInMs: 0, ...more });
 const visible = (revision = 1) => post({ type: "screen/visible", revision });
 const pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const button = (name: string) => screen.getByRole("button", { name });
@@ -161,16 +161,16 @@ describe("ScreenCard", () => {
 describe("ScreenCard, approved by voice", () => {
   const SHARE: Card = { ...SEND, kind: "share", title: "Share this?", approve: "Share", reject: "Don't share" };
   const OTHER: Card = { ...SEND, kind: "other", title: "Press “Next”?", approve: "Press it", reject: "Don't" };
-  const count = (card = SEND, revision = 2, phrase = "go for it") => show(card, revision, { voice: true, countdown: { left: 3, phrase } });
+  const count = (card = SEND, revision = 2, phrase = "go for it") => show(card, revision, { voice: true, countdown: { left: 3, phrase, doing: { send: "Sending", delete: "Deleting", share: "Sharing", other: "Going on", buy: "" }[card.kind] } });
   const tick = (left: number, revision = 2) => post({ type: "screen/countdown", revision, left });
   const names = () => screen.getAllByRole("button").map(item => item.getAttribute("aria-label") ?? item.textContent);
 
-  it("Cancel takes the place of the approving button, with Send now and Don't send after it", () => {
+  it("Cancel takes the place of the approving button, Don't send keeps its own, and Send now comes last", () => {
     ready(); const actions = document.querySelector(".C-actions")!.children;
     expect(actions[0]).toBe(button("Send"));
     count();
     const now = document.querySelector(".C-actions")!.children;
-    expect([...now]).toEqual([button("Cancel"), button("Send now"), button("Don't send")]);
+    expect([...now]).toEqual([button("Cancel"), button("Don't send"), button("Send now")]);
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull(); expect(screen.queryByRole("button", { name: "Change…" })).toBeNull();
     // As wide as the button it replaces, so that it is under the pointer wherever that is.
     expect(now[0]!.querySelector("[data-was]")).toHaveTextContent("Send");
@@ -184,6 +184,27 @@ describe("ScreenCard, approved by voice", () => {
       expect(screen.getByRole("dialog", { name: `${title}…` })).toBeInTheDocument(); expect(button(now)).toBeInTheDocument();
       expect(names()).toHaveLength(3);
     });
+
+  it("still says what it is about where the facts and the quote don't", () => {
+    count({ ...OTHER, content: [] }); expect(screen.getByText("Press “Next”?")).toBeVisible();
+    expect(screen.getByText("Press “Next”?").closest("[aria-hidden]")).toBeNull();
+    count({ ...SHARE, content: [] }, 3); expect(screen.getByText("Share this?")).toBeVisible();
+    count(OTHER, 4); expect(screen.getByText("Press “Next”?")).toBeVisible();
+  });
+
+  it.each([700, 1_500, 1_999])("after a countdown Send is disabled: a click after %i ms was meant for Cancel", ms => {
+    count(); visible(2); pass(1_500);
+    show(SEND, 3, { voice: true, approveInMs: 2_000 }); expect(button("Send")).toBeDisabled(); pass(100); visible(3); pass(ms);
+    expect(button("Send")).toBeDisabled(); fireEvent.click(button("Send")); expect(sent("screen/approve")).toHaveLength(0);
+    expect(button("Don't send")).toBeEnabled(); expect(button("Change…")).toBeEnabled();
+    fireEvent.click(button("Don't send")); expect(sent("screen/reject")).toHaveLength(1);
+  });
+  it("and sends again from 2 s on, also when Change… was opened and closed meanwhile", () => {
+    show(SEND, 3, { approveInMs: 2_000 }); visible(3); pass(700);
+    fireEvent.click(button("Change…")); pass(600); fireEvent.click(button("Back")); visible(3);
+    pass(600); expect(button("Send")).toBeDisabled(); pass(101); expect(button("Send")).toBeEnabled();
+    fireEvent.click(button("Send")); expect(sent("screen/approve")).toHaveLength(1);
+  });
 
   it("a tick changes the number and nothing else: no new paint, no new buttons", () => {
     count(); pass(100); const paints = sent("screen/painted").length, cancel = button("Cancel");

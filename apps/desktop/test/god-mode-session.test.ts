@@ -719,13 +719,13 @@ describe("the choices for approving by voice", () => {
     const directory = mkdtempSync(join(tmpdir(), "god-mode-choices-"));
     try { await run(join(directory, "preferences.json")); } finally { rmSync(directory, { recursive: true, force: true }); }
   };
-  const OFF = { voiceApproval: false, microphone: "open" };
+  const OFF = { voiceApproval: false, microphone: "open", voiceApprovalError: "" };
 
   it("is off with an open microphone, until the user changes it, and stays changed", () => withFile(async file => {
     const choices = new GodModePreferences(new JsonState(file)); expect(choices.read()).toEqual(OFF);
     await choices.change({ voiceApproval: true }); expect(choices.read()).toEqual({ ...OFF, voiceApproval: true });
     await choices.change({ microphone: "hold" });
-    expect(new GodModePreferences(new JsonState(file)).read()).toEqual({ voiceApproval: true, microphone: "hold" });
+    expect(new GodModePreferences(new JsonState(file)).read()).toEqual({ ...OFF, voiceApproval: true, microphone: "hold" });
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ "godMode.voiceApproval": true, "godMode.microphone": "hold" });
   }));
 
@@ -734,12 +734,27 @@ describe("the choices for approving by voice", () => {
     expect(new GodModePreferences(new JsonState(file)).read()).toEqual(OFF);
   }));
 
-  it("a change that can't be saved: off counts all the same, on does not", async () => {
-    const saved: Record<string, unknown> = { "godMode.voiceApproval": true };
-    const state = { get: (key: string) => saved[key], update: vi.fn(async () => { throw new Error("The disk is full."); }) } as unknown as JsonState;
-    const choices = new GodModePreferences(state); expect(choices.read().voiceApproval).toBe(true);
-    await expect(choices.change({ voiceApproval: false })).rejects.toThrow("The disk is full."); expect(choices.read()).toEqual(OFF);
-    await expect(choices.change({ voiceApproval: true })).rejects.toThrow("The disk is full."); expect(choices.read()).toEqual(OFF);
+  it("off that can't be saved is off now, says so, and is saved with the next change", async () => {
+    const saved: Record<string, unknown> = { "godMode.voiceApproval": true }; let isFull = true;
+    const state = { get: (key: string) => saved[key], update: async (key: string, value: unknown) => { if (isFull) throw new Error("The disk is full."); saved[key] = value; } } as unknown as JsonState;
+    const choices = new GodModePreferences(state), untilRestart = "Off until Crucible restarts. The change could not be saved.";
+    await expect(choices.change({ voiceApproval: false })).rejects.toThrow("The disk is full.");
+    expect(choices.read()).toEqual({ ...OFF, voiceApprovalError: untilRestart });
+    await expect(choices.change({ voiceApproval: true })).rejects.toThrow("The disk is full."); // never on unsaved
+    expect(choices.read()).toEqual({ ...OFF, voiceApprovalError: untilRestart });
+    isFull = false; await choices.change({ microphone: "hold" });
+    expect(saved).toEqual({ "godMode.voiceApproval": false, "godMode.microphone": "hold" });
+    expect(choices.read()).toEqual({ ...OFF, microphone: "hold" });
+  });
+
+  it("on that can't be saved stays off, says so until a save works, and is not turned on later by itself", async () => {
+    const saved: Record<string, unknown> = {}; let isFull = true;
+    const state = { get: (key: string) => saved[key], update: async (key: string, value: unknown) => { if (isFull) throw new Error("The disk is full."); saved[key] = value; } } as unknown as JsonState;
+    const choices = new GodModePreferences(state);
+    await expect(choices.change({ voiceApproval: true })).rejects.toThrow("The disk is full.");
+    expect(choices.read()).toEqual({ ...OFF, voiceApprovalError: "The change could not be saved." });
+    isFull = false; await choices.change({ microphone: "hold" });
+    expect(saved).toEqual({ "godMode.microphone": "hold" }); expect(choices.read()).toEqual({ ...OFF, microphone: "hold" });
   });
 
   it("the command takes only those two, as they are meant", () => {

@@ -31,6 +31,7 @@
 .C-body > * { flex: none; margin: 0; }
 /* Text from the app's other fields gives way, so that the message itself is always in sight. */
 .C-note { max-height: 4.35em; overflow-y: auto; font-size: calc(var(--gm-px) * 12); color: var(--gm-t2); overflow-wrap: anywhere; }
+.C-about { color: inherit; }
 .C-body > .C-facts { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
 .C-facts { display: grid; align-content: start; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: calc(var(--gm-px) * 12.5); }
 .C-facts > div { display: contents; }

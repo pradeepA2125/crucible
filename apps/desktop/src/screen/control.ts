@@ -7,7 +7,6 @@
 import { z } from "zod";
 import type { Answer, BackendReply } from "../driver/bridge.js";
 import type { ScreenHelper, ScreenHelperEvent, ScreenRequestType } from "./helper.js";
-import { COUNTING } from "./messages.js";
 import { BAD_ARGUMENTS, driveArgs, noArgs, screenOps, type ScreenHandler } from "./ops.js";
 import { spokenAnswer, type SpokenAnswer } from "./spoken.js";
 import { cardView, screenRect, statusArgs, type CardView, type Countdown, type PauseReason, type ScreenRect, type Status, type StripView } from "./views.js";
@@ -27,7 +26,7 @@ const look = z.object({ elements: z.array(z.object({ id: z.string(), frame: scre
 export interface ScreenSurface {
   /** Called for every second of a countdown too, with the same `phrase`. */
   status(view: StripView, countdown: Countdown | null): void;
-  /** `voice`: this card can be approved by voice. */
+  /** `voice`: spoken words can approve this card now; for its hint only. */
   card(view: CardView | null, countdown: Countdown | null, voice: boolean): void;
   /** Since when the user can see that card and answer it; null while they can't. Without this the
    *  card counts as shown from when it was given. */
@@ -52,6 +51,8 @@ const PAUSED: Record<PauseReason, string> = {
   user_input: "You’re using the mouse or keyboard",
   secure_input: "A password field is active. I’ll wait until you’re done",
 };
+/** What is about to happen while a spoken approval counts down, which it never does for buying. */
+const DOING: Record<CardView["kind"], string> = { send: "Sending", delete: "Deleting", share: "Sharing", other: "Going on", buy: "" };
 const STOPPED: Answer = { ok: false, error: "The task was stopped." };
 const NO_CARD: Answer = { ok: false, error: "The approval card could not be shown." };
 const NO_STRIP: Answer = { ok: false, error: "The strip could not be shown." };
@@ -100,6 +101,8 @@ export class ScreenControl {
   private card: OpenCard | undefined;
   /** A spoken approval of the open card, on its way. */
   private counting: { countdown: Countdown; isPainted: boolean; timer: NodeJS.Timeout } | undefined;
+  /** God mode's voice session hears the user: it runs, and its microphone is on. */
+  private isListening = false;
   private hasRing = false;
   /** The helper rests for a card. */
   private isResting = false;
@@ -222,8 +225,10 @@ export class ScreenControl {
   /** Somebody speaks, and it may be "stop" or a change, so a countdown doesn't go on. */
   speechBegan(): void { this.breakOff("the user spoke"); }
 
+  listeningStarted(): void { this.setListening(true); }
+
   /** The microphone is off: a "stop" would not be heard any more. */
-  listeningEnded(): void { this.breakOff("nobody was listening any more"); }
+  listeningEnded(): void { this.setListening(false); }
 
   cancelCountdown(cardId: string): void {
     if (this.card?.view.id === cardId) this.breakOff("cancelled");
@@ -249,6 +254,13 @@ export class ScreenControl {
     if (this.counting) await this.answer(cardId, "approve", { by: "click" });
   }
 
+  private setListening(isListening: boolean): void {
+    const isChange = isListening !== this.isListening;
+    this.isListening = isListening;
+    const hasEnded = !isListening && this.endCountdown("nobody was listening any more");
+    if (this.active && (isChange || hasEnded)) this.render(); // the card's hint follows
+  }
+
   private understand(cardId: string, text: string): Understood {
     const card = this.card;
     if (!card || this.cardShown()?.id !== cardId) return null;
@@ -262,7 +274,7 @@ export class ScreenControl {
   private startCountdown(kind: CardView["kind"], phrase: string): boolean {
     // Never the words: only that there were some.
     this.note(`an approval by voice was heard: ${kind}`);
-    this.counting = { countdown: { left: 3, phrase }, isPainted: false,
+    this.counting = { countdown: { left: 3, phrase, doing: DOING[kind] }, isPainted: false,
       timer: setTimeout(() => { this.breakOff("no window showed it"); }, COUNTDOWN_PAINT_MS) };
     return this.showCountdown();
   }
@@ -276,9 +288,9 @@ export class ScreenControl {
     const { counting, card } = this;
     if (!counting || !card) return;
     if (!this.ports.voiceApproval()) { this.breakOff("the setting was switched off"); return; }
-    const { left, phrase } = counting.countdown;
+    const { left } = counting.countdown;
     if (left === 1) { void this.answer(card.view.id, "approve", { by: "voice" }); return; }
-    counting.countdown = { left: left === 3 ? 2 : 1, phrase };
+    counting.countdown = { ...counting.countdown, left: left === 3 ? 2 : 1 };
     this.nextTick(counting);
     this.showCountdown();
   }
@@ -519,9 +531,9 @@ export class ScreenControl {
   }
 
   private strip(): StripView {
-    if (this.counting && this.card) {
-      const { left, phrase } = this.counting.countdown;
-      return { state: "waiting", title: `${COUNTING[this.card.view.kind]} in ${left}`, detail: `You said “${phrase}”`, reason: null };
+    if (this.counting) {
+      const { left, phrase, doing } = this.counting.countdown;
+      return { state: "waiting", title: `${doing} in ${left}`, detail: `You said “${phrase}”`, reason: null };
     }
     const reason = this.active && !this.isHeldBack ? this.pause : null;
     return reason ? { state: "paused", title: "Paused", detail: PAUSED[reason], reason } : { ...this.status, reason: null };
@@ -532,7 +544,7 @@ export class ScreenControl {
     try {
       const view = this.card && !this.card.isDecided ? this.card.view : null, countdown = this.counting?.countdown ?? null;
       this.ports.surface.status(this.strip(), countdown);
-      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.ports.voiceApproval());
+      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.isListening && this.ports.voiceApproval());
       return true;
     } catch {
       this.note("the strip or the card could not be shown");

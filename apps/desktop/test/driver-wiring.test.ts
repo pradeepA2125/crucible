@@ -13,7 +13,7 @@ describe("god mode wiring", () => {
   it("only god mode's own voice session is given the approval card", () => {
     const control = { cardShown: vi.fn(() => ({ id: "card-1", since: 5 })), reading: vi.fn(() => "approving" as const),
       hear: vi.fn(() => "approving" as const), speechBegan: vi.fn(),
-      openCard: vi.fn(() => ({ id: "card-1", isBeingChanged: true })), listeningEnded: vi.fn() };
+      openCard: vi.fn(() => ({ id: "card-1", isBeingChanged: true })), listeningStarted: vi.fn(), listeningEnded: vi.fn() };
     expect(voiceCardFor("view", control)).toBeUndefined();
     expect(voiceCardFor(undefined, control)).toBeUndefined();
     expect(voiceCardFor("godMode", undefined)).toBeUndefined();
@@ -25,6 +25,8 @@ describe("god mode wiring", () => {
     expect(control.hear).toHaveBeenCalledExactlyOnceWith("card-1", "send it");
     expect(control.speechBegan).toHaveBeenCalledOnce();
     expect(card.open()).toEqual({ id: "card-1", isBeingChanged: true });
+    card.listeningStarted();
+    expect(control.listeningStarted).toHaveBeenCalledOnce(); expect(control.listeningEnded).not.toHaveBeenCalled();
     card.listeningEnded();
     expect(control.listeningEnded).toHaveBeenCalledOnce();
   });

@@ -607,6 +607,21 @@ describe("desktop voice session", () => {
     voice.session.close();
   });
 
+  it("tells the host each time the microphone opens, and never when it doesn't", async () => {
+    vi.clearAllMocks();
+    const voice = fixture();
+    await voice.session.start("thread", "whisper-small", "system");
+    await vi.waitFor(() => expect(voice.sent("listening")).toEqual([{ type: "listening", sessionId: "session" }]));
+    voice.session.mute();
+    audio.openMicrophone.mockRejectedValueOnce(new Error("busy"));
+    await voice.session.unmute(); expect(voice.sent("listening")).toHaveLength(1);
+    await voice.session.unmute(); expect(voice.sent("listening")).toHaveLength(2);
+    voice.session.close();
+    const held = fixture(); held.session.setPushToTalk(true); // hears nothing until the key is held
+    await held.session.start("thread", "whisper-small", "system"); await settle();
+    expect(held.sent("listening")).toEqual([]); held.session.close();
+  });
+
   it("a backchannel at a pause never decides", async () => {
     vi.clearAllMocks();
     const voice = fixture("Mm-hmm.");

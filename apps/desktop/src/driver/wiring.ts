@@ -39,11 +39,11 @@ export function driverProjects(input: WiringInput): DriverProject[] {
 /** The approval card for a voice session that is starting. A conversation's own session gets
  *  none, so nothing said there can answer it. */
 export function voiceCardFor(scope: VoiceScope | undefined,
-  control: Pick<ScreenControl, "cardShown" | "openCard" | "reading" | "hear" | "speechBegan" | "listeningEnded"> | undefined): VoiceCard | undefined {
+  control: Pick<ScreenControl, "cardShown" | "openCard" | "reading" | "hear" | "speechBegan" | "listeningStarted" | "listeningEnded"> | undefined): VoiceCard | undefined {
   if (scope !== "godMode" || !control) return undefined;
   return { shown: () => control.cardShown(), open: () => control.openCard(), reading: (id, text) => control.reading(id, text),
     hear: (id, text) => control.hear(id, text), speechBegan: () => control.speechBegan(),
-    listeningEnded: () => control.listeningEnded() };
+    listeningStarted: () => control.listeningStarted(), listeningEnded: () => control.listeningEnded() };
 }
 
 interface GodMode {

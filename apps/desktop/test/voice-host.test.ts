@@ -644,6 +644,7 @@ describe("answering god mode's approval card by voice", () => {
       reading: vi.fn(reading),
       hear: vi.fn((id: string, text: string) => { calls.push(`hear ${id}`); return reading(id, text); }),
       speechBegan: vi.fn(() => { calls.push("speechBegan"); }),
+      listeningStarted: vi.fn(() => { calls.push("listeningStarted"); }),
       listeningEnded: vi.fn(() => { calls.push("listeningEnded"); }),
     };
     return { state, calls, card };
@@ -856,7 +857,7 @@ describe("answering god mode's approval card by voice", () => {
     const { control, countdowns, posted } = await realCard();
     const voice = await listening(voiceCardFor("godMode", control));
     await voice.say("Send it.");
-    expect(countdowns.at(-1)).toEqual({ left: 3, phrase: "Send it." });
+    expect(countdowns.at(-1)).toEqual({ left: 3, phrase: "Send it.", doing: "Sending" });
     const { utteranceId } = await voice.begin();
     expect(countdowns.at(-1)).toBeNull();
     voice.decide.mockResolvedValueOnce({ decisionId: "d1", turn: "complete", action: "reply", say: "I'll change it.",
@@ -933,6 +934,13 @@ describe("answering god mode's approval card by voice", () => {
     if (how === "the session ends") await voice.host.end();
     else expect(await voice.host.request(voiceRequest.parse({ type: "muted", sessionId: voice.sessionId }))).toEqual({});
     expect(calls).toEqual(["listeningEnded"]);
+  });
+
+  it("the card hears when the microphone opens, and not before", async () => {
+    const { card, calls } = openCard(), voice = await listening(card);
+    expect(calls).toEqual([]);
+    expect(await voice.host.request(voiceRequest.parse({ type: "listening", sessionId: voice.sessionId }))).toEqual({});
+    expect(calls).toEqual(["listeningStarted"]);
   });
 
   it("send it, and a click on Send that fails: the words said before the warning approve nothing", async () => {

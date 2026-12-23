@@ -87,6 +87,9 @@ export function panelNative(window: BrowserWindow): PanelNative {
 const ONLY = "This document only controls the screen task.";
 const PAINT_LIMIT_MS = 5_000;
 const RETURN_AFTER_MS = 250;
+/** After a countdown the approving button is back where Cancel was, and a user on the way to Cancel
+ *  must not hit it. */
+const APPROVE_HOLD_MS = 2_000;
 /** An answered card or a stopped strip stays this long, or the second click of a double click
  *  would land in the app underneath. */
 const LINGER_MS = 300;
@@ -124,6 +127,9 @@ export class ScreenWindows implements ScreenSurface {
   private canApproveByVoice = false;
   /** What its document was last told about that. */
   private toldVoice = false;
+  /** The card whose countdown ended, which takes no approving click until `until`; null before its
+   *  own buttons are painted again. */
+  private hold: { cardId: string; until: number | null } | undefined;
   /** Since when this card has been on screen, wherever it moved and whatever its buttons were. */
   private cardSince: number | undefined;
   /** "Change…" is open on it. */
@@ -168,6 +174,9 @@ export class ScreenWindows implements ScreenSurface {
   card(view: CardView | null, countdown: Countdown | null = null, voice = false): void {
     const change = countdownChange(this.cardCountdown, countdown), isOtherVoice = voice !== this.canApproveByVoice;
     const panel = this.panels.get("card");
+    if (countdown) this.hold = undefined;
+    // Also when the card goes with it: it comes back if the approval didn't reach the backend.
+    else if (this.cardCountdown && this.cardView) this.hold = { cardId: this.cardView.id, until: null };
     this.cardCountdown = countdown;
     this.canApproveByVoice = voice;
     if (view === this.cardView) {
@@ -178,6 +187,7 @@ export class ScreenWindows implements ScreenSurface {
       return;
     }
     this.cardView = view;
+    if (view && view.id !== this.hold?.cardId) this.hold = undefined;
     this.cardSince = undefined;
     if (view === null) this.answered = null;
     // It went by itself, and the user may just be clicking Cancel.
@@ -274,7 +284,7 @@ export class ScreenWindows implements ScreenSurface {
         if (payload.revision === panel.revision && panel.shownAt !== undefined && !panel.lingerTimer) this.edit(panel, payload.open === true);
         return;
       case "screen/approve":
-        if (this.canClick(panel, payload.revision)) await this.decide(panel, "approve");
+        if (this.approveInMs === 0 && this.canClick(panel, payload.revision)) await this.decide(panel, "approve");
         return;
       case "screen/reject":
         // While it counts, one for the buttons that were there before still refuses.
@@ -387,7 +397,12 @@ export class ScreenWindows implements ScreenSurface {
     const zoom = panel.native.contents.zoomFactor(), max = this.room(panel.kind);
     const common = { revision: panel.revision, max: { width: Math.floor(max.width / zoom), height: Math.floor(max.height / zoom) } };
     this.post(panel, panel.kind === "strip" ? { type: "screen/strip", ...common, strip: this.strip, countdown: this.stripCountdown }
-      : { type: "screen/card", ...common, card: this.cardView, countdown: this.cardCountdown, voice: this.canApproveByVoice });
+      : { type: "screen/card", ...common, card: this.cardView, countdown: this.cardCountdown, voice: this.canApproveByVoice, approveInMs: this.approveInMs });
+  }
+
+  private get approveInMs(): number {
+    if (!this.hold) return 0;
+    return this.hold.until === null ? APPROVE_HOLD_MS : Math.max(0, this.hold.until - Date.now());
   }
 
   private room(kind: PanelKind): Size {
@@ -402,6 +417,7 @@ export class ScreenWindows implements ScreenSurface {
     if (panel.kind === "strip" ? this.strip.state === "idle" : !this.cardView) return;
     const isNew = panel.paintedRevision !== panel.revision;
     panel.paintedRevision = panel.revision;
+    if (panel.kind === "card" && this.hold) this.hold.until ??= Date.now() + APPROVE_HOLD_MS;
     const zoom = panel.native.contents.zoomFactor();
     panel.size = { width: Math.ceil(size.width * zoom), height: Math.ceil(size.height * zoom) };
     this.arrange();

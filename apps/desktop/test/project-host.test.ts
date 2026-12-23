@@ -209,11 +209,12 @@ it("the card can be approved by voice only while the app's setting is on",async(
  const voiced=()=>surface.card.mock.lastCall![2];
  const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface,voiceApproval:()=>isOn});
  try{
+  h.screenControl.listeningStarted();
   await h.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);
   isOn=true;h.screenControl.voiceApprovalChanged();expect(voiced()).toBe(true);
  }finally{await h.dispose();}
  const other=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface});
- try{await other.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);}finally{await other.dispose();}
+ try{other.screenControl.listeningStarted();await other.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);}finally{await other.dispose();}
 });
 
 it("a stop from the backend interrupts a text being typed",async()=>{
