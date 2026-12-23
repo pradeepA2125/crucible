@@ -16,6 +16,9 @@ public enum TakeoverEvent: String {
 /// input only while driving.
 public struct TakeoverDetector {
     private static let grace: TimeInterval = 1
+    /// Longer, since driving often starts with a click on a card or on Continue, and the hand then
+    /// moves away.
+    private static let moveGrace: TimeInterval = 3
     private static let escapeWindow: TimeInterval = 1
     private static let moveWindow: TimeInterval = 0.5
     private static let moveDistance = 12.0
@@ -48,6 +51,7 @@ public struct TakeoverDetector {
         }
         guard let since = drivingSince, time - since >= Self.grace else { return nil }
         if case let .mouseMoved(dx, dy) = input {
+            guard time - since >= Self.moveGrace else { return nil }
             return isDeliberateMove(dx: dx, dy: dy, at: time) ? .userInput : nil
         }
         return .userInput

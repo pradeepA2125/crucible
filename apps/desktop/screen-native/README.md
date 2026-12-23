@@ -100,7 +100,7 @@ task: it also clears a stop. Between `on` and `off` these lines can come at any 
 
 | Line | When |
 |---|---|
-| `{"type":"event","event":"user_input"}` | While `on`, after its first second: a key, a click, a scroll, or a mouse movement of 12 points within half a second. Acting is paused until `resume` |
+| `{"type":"event","event":"user_input"}` | While `on`, after its first second: a key, a click, a scroll, or, after its first 3 seconds, a mouse movement of 12 points within half a second (the hand leaves the mouse after a click on a card or on Continue). Acting is paused until `resume` |
 | `{"type":"event","event":"esc_twice"}` | Esc twice within a second, also while `resting`. Acting is stopped until `off` |
 | `{"type":"event","event":"secure_input"}`, `…"secure_input_ended"` | macOS secure input went on or off (checked every half second). Nothing to resume: actions are refused only while it is on |
 

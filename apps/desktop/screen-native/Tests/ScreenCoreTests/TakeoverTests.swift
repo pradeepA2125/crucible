@@ -58,6 +58,20 @@ final class TakeoverTests: XCTestCase {
         XCTAssertEqual(detector.note(.click, at: 11.5), .userInput)
     }
 
+    /// The hand leaves the mouse after a click on a card or on Continue.
+    func testMovingAwayAfterAClickIsNotTakeover() {
+        var detector = driving()
+        for at in [1.1, 2, 2.9] {
+            XCTAssertNil(detector.note(.mouseMoved(dx: 200, dy: 50), at: at))
+        }
+        XCTAssertNil(detector.note(.mouseMoved(dx: 1, dy: 0), at: 3), "the earlier moves don't add up")
+        XCTAssertEqual(detector.note(.mouseMoved(dx: 20, dy: 0), at: 3.1), .userInput)
+        for input in [letter, .click, .scroll] {
+            var other = driving()
+            XCTAssertEqual(other.note(input, at: 1.1), .userInput)
+        }
+    }
+
     func testEscTwiceStopsEvenAtRest() {
         var quick = driving()
         quick.rested()
