@@ -153,6 +153,25 @@ def test_with_a_line_less_in_some_entries_no_other_one_is_shown() -> None:
         assert not {"shows another entry", "misses some of its own"} & set(result), layout
 
 
+def test_no_approval_survives_a_change_of_the_entrys_own_text() -> None:
+    """Whatever the card says, and however close the neighbour's text is."""
+    rng = random.Random(72)
+    survived = []
+    for layout in (_random_layout(rng, is_uneven=at % 2 == 1) for at in range(400)):
+        look = _look(layout)
+        for person in range(1, layout.people - 1):
+            step = {"type": "press", "element_id": f"b{person}"}
+            card = build_card(step, look, "outward")
+            for line in range(len(layout.lines_of(person))):
+                changed = look.model_copy(update={"elements": [
+                    each.model_copy(update={"value": "Mallory"})
+                    if each.id == f"t{person}.{line}" else each for each in look.elements]})
+                if card.covers(build_card(step, changed, "outward")):
+                    survived.append((layout, person, line))
+    assert not survived, f"{len(survived)}, such as {survived[0]}"
+
+
+
 @pytest.mark.parametrize("columns", [1, 2, 3])
 @pytest.mark.parametrize("button_line", [0, 0.5, 1])
 def test_every_row_spacing_with_the_button_beside_each_line(

@@ -184,25 +184,35 @@ def find_again(
 ) -> Element | None:
     """The same control in a later look, where its id can be another one's. None when it is
     gone, belongs to something else, or can't be told apart."""
+    own, found = _find_by_belonging(run, element, before, after)
+    return found[0] if found is not None and own.is_same_as(found[1]) else None
+
+
+def _find_by_belonging(
+    run: ScreenRun, element: Element, before: Observation, after: Observation,
+) -> tuple[Belonging, tuple[Element, Belonging] | None]:
+    """What the control belongs to, and the one that belongs to the same later. What stands
+    near them doesn't tell equal ones apart here: another entry can have moved in between."""
     equals = _alike(run, before, element, before)
     own = next(belonging for control, belonging in equals if control.id == element.id)
-    was_one_of = [control for control, belonging in equals if own.is_same_as(belonging)]
-    same = [control for control, belonging in _alike(run, before, element, after)
-            if own.is_same_as(belonging)]
+    was_one_of = [control for control, belonging in equals if own.says_the_same_as(belonging)]
+    later = [(control, belonging) for control, belonging in _alike(run, before, element, after)
+             if own.says_the_same_as(belonging)]
+    same = [control for control, _ in later]
     if not same:
-        return None
+        return own, None
     is_named = bool((element.label or "").strip() or (element.value or "").strip()
                     or texts_inside(before, element))
     if is_named and len(was_one_of) == len(same) == 1:
-        return same[0]
+        return own, later[0]
     if len(was_one_of) > 1 or len(same) > 1:
         # An entry may have moved up or down into its place, unless one unchanged item holds all.
         held = text_around_all(before, was_one_of)
         is_in_place = bool(held) and held == text_around_all(after, same)
         if not is_in_place and is_changed(before, after, with_places=True):
-            return None
-    there = [control for control in same if _is_same_place(place_of(control), place_of(element))]
-    return there[0] if len(there) == 1 else None
+            return own, None
+    there = [each for each in later if _is_same_place(place_of(each[0]), place_of(element))]
+    return own, there[0] if len(there) == 1 else None
 
 
 def _moved_to(

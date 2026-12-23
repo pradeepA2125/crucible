@@ -561,6 +561,65 @@ async def test_an_approval_counts_for_what_the_button_belongs_to(case: Case) -> 
         assert len(user.cards) == 1
 
 
+def people_below(*names: str, inside: int = 19, between: int = 11) -> Nodes:
+    """A list in which each name is closer to the button before it than to its own."""
+    return (*(part for name in names for part in (
+        text(name, gap=between), Node("AXButton", "Remove", is_beside=False, gap=inside))),
+        text("Only admins see this", gap=between))
+
+
+def rows_of(*names: str) -> Nodes:
+    """Each name and each button is a row of its own."""
+    return (listing(*(each for name in names for each in (
+        row(text(name)), row(button())))),)
+
+
+BOTH_SIDES = [
+    Case("the name is not on the card, and becomes another one",
+         people_below("Anna", "Ben", "Cora"), people_below("Anna", "Mallory", "Cora"), None,
+         "Cora, Anna", "b2"),
+    Case("the name stands above, and one that isn't on the card changes",
+         stacked("Anna", "Ben", "Cora", inside=19, between=11),
+         stacked("Anna", "Mallory", "Cora", inside=19, between=11), None, "Ben (below it)", "b2"),
+    Case("nothing between the buttons beside it changed",
+         (*people_below("Anna", "Ben", "Cora"), heading("Help"), text("One")),
+         (*people_below("Anna", "Ben", "Cora"), heading("Help"), text("Two")), "b2",
+         "Cora, Anna", "b2"),
+    Case("an entry comes in farther up", flat(ANNA, BOB, "Cora: 5 days off"),
+         flat(MALLORY, ANNA, BOB, "Cora: 5 days off"), "b3", BOB, "b2"),
+    Case("the next entry becomes another one", flat(ANNA, BOB, "Cora: 5 days off"),
+         flat(ANNA, BOB, MALLORY), None, BOB, "b2"),
+    Case("the same, in items of their own", (entry(ANNA), entry(BOB), entry("Cora: 5 days off")),
+         (entry(ANNA), entry(BOB), entry(MALLORY)), "b2", BOB, "b2"),
+    Case("three entries that say the same, and a fourth comes in", flat(ANNA, ANNA, ANNA),
+         flat(ANNA, ANNA, ANNA, ANNA), None, ANNA),
+    Case("a message that comes in beside equal Send buttons",
+         (text("Hi"), button("Send"), text("Hello"), note(), button("Send")),
+         (text("Hi"), button("Send"), text("Hello"), text("New"), note(), button("Send")), "b1",
+         "Hello (below it)", "b1"),
+    Case("a message beside equal Send buttons becomes another one",
+         (text("Hi"), button("Send"), text("Hello"), note(), button("Send")),
+         (text("Hi"), button("Send"), text("Bye"), note(), button("Send")), None,
+         "Hello (below it)", "b1"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", BOTH_SIDES, ids=lambda case: case.name)
+async def test_all_between_the_equal_buttons_on_both_sides_is_compared(case: Case) -> None:
+    await test_an_approval_counts_for_what_the_button_belongs_to(case)
+
+
+@pytest.mark.parametrize("at", [1, 2, 3])
+def test_a_name_in_a_row_of_its_own_is_compared(at: int) -> None:
+    names = ["Anna", "Ben", "Cora"]
+    before = _press_card(page(*rows_of(*names)), f"b{at}")
+    names[at - 1] = "Mallory"
+    if at > 1:
+        assert not before.covers(_press_card(page(*rows_of(*names)), f"b{at}"))
+    assert before.covers(_press_card(page(*rows_of("Anna", "Ben", "Cora")), f"b{at}"))
+
+
 SEVERAL = ("Note", "There are several “Remove” buttons here and I can't tell which one this is.")
 
 

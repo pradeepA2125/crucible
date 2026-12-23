@@ -72,20 +72,24 @@ class Belonging:
     texts: tuple[_Text, ...] = ()
     can_grow: bool = False  # whether a text more leaves it the same
     is_unclear: bool = False  # whether an equal control may be meant just as well
-
-    @property
-    def _compared(self) -> list[tuple[str, str]]:
-        return [(each.element.role, each.text) for each in self.texts if not each.is_status]
+    # The other texts up to the equal controls before and after it. How they divide among the
+    # controls is a guess, so they are never shown, but a change in them counts.
+    nearby: tuple[_Text, ...] = ()
 
     def is_same_as(self, later: Belonging) -> bool:
-        """The one comparison, for finding a control again and for its card. Beside a message
-        new texts may come in, since a chat goes on; every text that was there must still
-        be there, unchanged and in its order. Where nothing was there, a new text can be the
-        name of another chat, so that counts as a change."""
-        if not (self.can_grow and later.can_grow and self._compared):
-            return self._compared == later._compared
-        rest = iter(later._compared)
-        return all(text in rest for text in self._compared)
+        """Whether an approval for the one is one for the other: nothing changed in what it
+        belongs to, nor in what may belong to it as well."""
+        can_grow = self.can_grow and later.can_grow
+        return self.says_the_same_as(later) and _is_same(
+            _compared(self.nearby), _compared(later.nearby), can_grow=can_grow)
+
+    def says_the_same_as(self, later: Belonging) -> bool:
+        """The same without the texts nearby: such controls can't be told apart by what they
+        belong to. Where nothing was beside a message, a new text can be the name of another
+        chat, so that counts as a change."""
+        own = _compared(self.texts)
+        return _is_same(own, _compared(later.texts),
+                        can_grow=self.can_grow and later.can_grow and bool(own))
 
     @property
     def has_hidden_doubt(self) -> bool:
@@ -115,6 +119,19 @@ class Belonging:
         """`known` are the elements whose text is on the card already."""
         return ", ".join(dict.fromkeys(
             each.shown for each in self._shown if each.element.id not in known))
+
+
+def _compared(texts: Iterable[_Text]) -> list[tuple[str, str]]:
+    return [(each.element.role, each.text) for each in texts if not each.is_status]
+
+
+def _is_same(own: list[tuple[str, str]], later: list[tuple[str, str]], *, can_grow: bool) -> bool:
+    """Beside a message new texts may come in, since a chat goes on; every text that was there
+    must still be there, unchanged and in its order."""
+    if not can_grow:
+        return own == later
+    rest = iter(later)
+    return all(text in rest for text in own)
 
 
 def _with_groups(look: Observation) -> Observation:
@@ -457,7 +474,10 @@ class _Search:
     than half of the window, and at one that holds the field being written; of that last one it
     also takes the texts around, and the label unless it is a page.
 
-    Nothing in a look tells a name from a counter, so what stands in this range counts."""
+    Nothing in a look tells a name from a counter, so what stands in this range counts.
+
+    The comparison also has all that stands between the control and the equal ones next to it
+    (`_nearby`), since a list can be divided wrongly."""
 
     def __init__(self, look: Observation, controls: list[Element], written: Element | None,
                  is_command: Callable[[Element], bool], *, is_message: bool) -> None:
@@ -465,6 +485,7 @@ class _Search:
         self._is_command = is_command
         self._is_message = is_message
         self._controls = {control.id for control in controls}
+        self._in_order = controls
         self._holds_control = Counter(
             holder.id for control in controls
             for holder in (control, *elements_around(look, control)))
@@ -474,6 +495,7 @@ class _Search:
         self._in_pages = self._ids_inside(self._is_page)
         self._in_headings = self._ids_inside(  # which say it all themselves
             lambda element: element.role == "AXHeading" and bool(self._text(element)))
+        self._places = {element.id: at for at, element in enumerate(look.elements)}
         self._runs: dict[tuple[str, str | None], tuple[_Run, dict[str, int]]] = {}
 
     def _ids_inside(self, is_holder: Callable[[Element], bool]) -> dict[str, str]:
@@ -533,8 +555,34 @@ class _Search:
                 break
             taken |= {holder.id, *(part.id for part in inside)}
         texts = [replace(text, is_tool=self._is_tool(text.element, control)) for text in texts]
-        return Belonging(tuple({each.element.id: each for each in texts}.values()),
-                         can_grow=self._is_message)
+        own = {each.element.id: each for each in texts}
+        return Belonging(
+            tuple(own.values()), can_grow=self._is_message,
+            nearby=tuple(each for each in self._nearby(control) if each.element.id not in own))
+
+    def _nearby(self, control: Element) -> list[_Text]:
+        """The texts between the equal control before and the one after, on the same page. What
+        is in an item together with only one of those two is that one's."""
+        page = self._in_pages.get(control.id)
+        equals = [each for each in self._in_order if self._in_pages.get(each.id) == page]
+        at = next(n for n, each in enumerate(equals) if each.id == control.id)
+        before, after = equals[max(at - 1, 0)], equals[min(at + 1, len(equals) - 1)]
+        theirs = {held for each in (before, after) if each is not control
+                  for held in self._item_apart_from(each, control)}
+        start, end = self._places[before.id], self._places[after.id]
+        return self._texts(
+            part for part in self._look.elements[start + 1:end]
+            if part.id not in theirs and part.id not in self._in_headings
+            and self._in_pages.get(part.id) == page)
+
+    def _item_apart_from(self, other: Element, control: Element) -> set[str]:
+        """The largest item that holds the other control and not this one, with all in it."""
+        around = {holder.id for holder in elements_around(self._look, control)}
+        item = next((holder for holder in elements_around(self._look, other)
+                     if holder.id not in around and holder.role in ITEM_ROLES | LIST_ROLES), None)
+        if item is None:
+            return set()
+        return {item.id, *(part.id for part in elements_inside(self._look, item))}
 
     def _is_tool(self, element: Element, control: Element) -> bool:
         return (self._is_message and element.role == "AXButton"

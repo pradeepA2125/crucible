@@ -38,6 +38,11 @@ class Shown:
 
 ALL = CHANGES
 NOT_SWAPPED = ("inserted", "moved", "unrelated")
+# In pages that tell of no rows, all up to the buttons before and after counts too. So an approval
+# there ends when the entry next to it becomes another one, as it does when the order changes.
+NOT_MOVED = ("swapped", "inserted", "unrelated")
+NEITHER = ("inserted", "unrelated")
+NOT_BESIDE = ("swapped", "unrelated")  # something came in right beside it
 SURE = "This can't be undone., Remove Ben Holt from the team?"
 
 # What each row or card says, the text on the line of the button first.
@@ -58,28 +63,29 @@ ROWS = {
                       "$310, Hotel, Sunday, Sent Tuesday, Cora Lind"),
 }
 SHOWN = [
-    *(Shown(page, "Approve", at, f"{said}, Requests", NOT_SWAPPED if at == 1 else ALL)
+    *(Shown(page, "Approve", at, f"{said}, Requests", NOT_MOVED if at == 2 else NEITHER)
       for page, rows in ROWS.items() for at, said in enumerate(rows)),
-    *(Shown("grid", "Remove", at, f"{name}, People", NOT_SWAPPED if at == 1 else ALL)
-      for at, name in enumerate(("Anna Berg", "Ben Holt", "Cora Lind", "Dan Moss"))),
-    *(Shown("products", "Buy", at, f"{said}, Shop", NOT_SWAPPED if at == 1 else ALL)
-      for at, said in enumerate(("$20, In stock, Lamp", "$50, Two left, Chair",
-                                 "$90, Sent by post, Table"))),
-    Shown("members_divs", "Remove", 0, "Anna Berg, anna@example.test, Members", ALL),
-    Shown("members_divs", "Remove", 1, "Ben Holt, ben@example.test, Members", NOT_SWAPPED),
-    Shown("members_divs", "Remove", 2, "Cora Lind, cora@example.test, Members", ALL),
+    *(Shown("grid", "Remove", at, f"{name}, People", counts)
+      for at, (name, counts) in enumerate((
+          ("Anna Berg", NEITHER), ("Ben Holt", NEITHER), ("Cora Lind", NOT_MOVED),
+          ("Dan Moss", ALL)))),
+    *(Shown("products", "Buy", at, f"{said}, Shop", counts)
+      for at, (said, counts) in enumerate((
+          ("$20, In stock, Lamp", ("unrelated",)), ("$50, Two left, Chair", NEITHER),
+          ("$90, Sent by post, Table", NEITHER)))),
+    Shown("members_divs", "Remove", 0, "Anna Berg, anna@example.test, Members", NOT_BESIDE),
+    Shown("members_divs", "Remove", 1, "Ben Holt, ben@example.test, Members", NEITHER),
+    Shown("members_divs", "Remove", 2, "Cora Lind, cora@example.test, Members", NEITHER),
     # A plain text above the list can be the name of a section, so its number counts.
     *(Shown("native_members", "Remove", at, f"{name}, Members, 3 people online", counts)
       for at, (name, counts) in enumerate((
-          ("Anna Berg", ("swapped", "inserted", "moved")), ("Ben Holt", ("inserted", "moved")),
-          ("Cora Lind", ("swapped", "inserted", "moved"))))),
+          ("Anna Berg", ("swapped",)), ("Ben Holt", ("inserted",)),
+          ("Cora Lind", ("inserted",))))),
     # So does one below the list, for the last entry.
-    Shown("members_flat", "Remove", 0, "Anna Berg, Members, 3 people online",
-          ("swapped", "inserted")),
-    Shown("members_flat", "Remove", 1, "Ben Holt, Members, 3 people online",
-          ("inserted", "moved")),
+    Shown("members_flat", "Remove", 0, "Anna Berg, Members, 3 people online", ("swapped",)),
+    Shown("members_flat", "Remove", 1, "Ben Holt, Members, 3 people online", ("inserted",)),
     Shown("members_flat", "Remove", 2, "Cora Lind, Only admins see this list. (below it), "
-          "Members, 3 people online", ("swapped", "inserted")),
+          "Members, 3 people online", ("inserted",)),
     Shown("members_list", "Remove", 0, "Anna Berg, Members", ALL),
     Shown("members_list", "Remove", 1, "Ben Holt, Members", NOT_SWAPPED),
     Shown("native_table", "Remove", 0, "Anna Berg, Members", ALL),
@@ -88,27 +94,29 @@ SHOWN = [
     # The heading is above the first request only, so one that comes in above it counts.
     *(Shown("requests_nested", name, at, shown, counts) for name in ("Deny", "Approve")
       for at, (shown, counts) in enumerate((
-          ("3 days off, Anna Berg, Requests", ALL),
-          ("Sent on Monday, Laptop, $1,200, Team West, Ben Holt, Requests", NOT_SWAPPED),
-          ("5 days off, Cora Lind, Requests", ALL)))),
-    Shown("one_person_twice", "Approve", 0, "May, 3 days off, Anna Berg, Requests", NOT_SWAPPED),
+          ("3 days off, Anna Berg, Requests", NEITHER),
+          ("Sent on Monday, Laptop, $1,200, Team West, Ben Holt, Requests", NEITHER),
+          ("5 days off, Cora Lind, Requests", NOT_MOVED)))),
+    Shown("one_person_twice", "Approve", 0, "May, 3 days off, Anna Berg, Requests", NEITHER),
     Shown("one_person_twice", "Approve", 1, "June, Laptop, $1,200, Anna Berg, Requests",
-          NOT_SWAPPED),
-    Shown("payment", "Pay", 0, "$20.00, To Anna Berg, Payments", ALL),
-    Shown("payment", "Pay", 1, "$50.00, To Ben Holt, Payments", NOT_SWAPPED),
+          NEITHER),
+    Shown("payment", "Pay", 0, "$20.00, To Anna Berg, Payments", NEITHER),
+    Shown("payment", "Pay", 1, "$50.00, To Ben Holt, Payments", NEITHER),
     Shown("pay_alone", "Pay", 0, "Fee $1, Total $51, To Ben Holt, $50, Invoice", ("unrelated",)),
-    Shown("pay_twice", "Pay", 0, "Fee $2, Total $22, To Anna Berg, $20, Invoices", BILL_CHANGES),
+    Shown("pay_twice", "Pay", 0, "Fee $2, Total $22, To Anna Berg, $20, Invoices",
+          ("beside", "below", "unrelated")),
     Shown("pay_twice", "Pay", 1, "Fee $1, Total $51, To Ben Holt, $50, Invoices", ("unrelated",)),
-    Shown("pay_under", "Pay", 0, "To Anna Berg, Total $22, Invoices", BILL_CHANGES),
+    Shown("pay_under", "Pay", 0, "To Anna Berg, Total $22, Invoices",
+          ("beside", "below", "unrelated")),
     Shown("pay_under", "Pay", 1, "To Ben Holt, Total $51, Invoices", ("beside", "unrelated")),
     Shown("chat", "Send", 0, "The transfer is $50, Hi there, Trip, Ben Holt, Anna Berg",
           ("inserted", "unrelated")),
     Shown("chat", "Emoji", 0, "The transfer is $50", ("unrelated",)),
     Shown("comment_form", "Post comment", 0, "Leave a comment",
           ("swapped", "inserted", "unrelated")),
-    Shown("dialog", "Remove", 0, "Anna Berg, Members", ALL),
-    Shown("dialog", "Remove", 1, "Ben Holt, Members", NOT_SWAPPED),
-    Shown("dialog", "Remove", 2, "Cora Lind, Members", ALL),
+    Shown("dialog", "Remove", 0, "Anna Berg, Members", NOT_BESIDE),
+    Shown("dialog", "Remove", 1, "Ben Holt, Members", NEITHER),
+    Shown("dialog", "Remove", 2, "Cora Lind, Members", NEITHER),
     Shown("dialog", "Remove", 3, f"{SURE}, Please confirm", NOT_SWAPPED),
     Shown("dialog", "Cancel", 0, f"{SURE}, Please confirm", NOT_SWAPPED),
     Shown("native_sheet", "Remove", 0, SURE, NOT_SWAPPED),
