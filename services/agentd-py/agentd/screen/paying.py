@@ -141,16 +141,23 @@ def _has_dialog(look: Observation) -> bool:
     return any(each.dialog or each.role in DIALOG_ROLES for each in look.elements)
 
 
-def _is_beside(look: Observation, field: Element, controls: Set[str]) -> bool:
-    return any(controls & {part.id for part in group} for group in groups_around(look, field))
-
-
 def _only_searches(look: Observation, field: Element, paying: Set[str]) -> bool:
-    """Return in the search field of a web page submits that field's own form. In a window of an
-    app it can go on to the default button."""
+    """Return in a field of a web page submits the form it is in, through a button and never
+    through a link. That form can be a checkout, with a field that finds an address, so any
+    button that pays counts, but for an offer of the app elsewhere on a page without a price."""
+    buttons = {control.id for control in look.elements
+               if control.id in paying and control.role != "AXLink"}
     return (field.role == SEARCH_FIELD_ROLE and not _has_dialog(look)
             and any(holder.role == "AXWebArea" for holder in elements_around(look, field))
-            and not _is_beside(look, field, paying))
+            and (not buttons or (_are_offers_elsewhere(look, field, buttons)
+                                 and not _shows_amount(look))))
+
+
+def _are_offers_elsewhere(look: Observation, field: Element, controls: Set[str]) -> bool:
+    return (all(_is_an_offer(look, control) for control in look.elements
+                if control.id in controls)
+            and not any(controls & {part.id for part in group}
+                        for group in groups_around(look, field)))
 
 
 def _only_sends(
@@ -171,9 +178,7 @@ def _only_sends(
     own = {field.id, *(part.id for part in elements_inside(look, field))}
     return (bool(groups_around(look, field)) and says_who_gets_it(look, field)
             and not _shows_amount(look, leaving_out=own)
-            and all(_is_an_offer(look, control) for control in look.elements
-                    if control.id in paying)
-            and not _is_beside(look, field, paying))
+            and _are_offers_elsewhere(look, field, paying))
 
 
 def _is_an_offer(look: Observation, control: Element) -> bool:

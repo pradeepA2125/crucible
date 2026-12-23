@@ -416,7 +416,7 @@ def test_a_price_in_two_texts_is_a_price() -> None:
 
 
 def _search(*, is_page: bool, box: str = "page", key: str = "return", label: str = "Buy",
-            **over: object) -> ApprovalCard:
+            role: str = "AXButton", **over: object) -> ApprovalCard:
     look: Look = {
         "app": {"name": "Shop", "pid": 4}, "window": {"title": "Shop"}, "truncated": False,
         "focused": "s", "elements": [
@@ -426,16 +426,57 @@ def _search(*, is_page: bool, box: str = "page", key: str = "return", label: str
             _part("bar", "AXGroup", 0, 0, 500, 50, parent="page"),
             _part("s", "AXSearchField", 0, 0, 300, 40, parent="bar", label="Search", value="tea"),
             _part("go", "AXButton", 300, 0, 50, 40, parent="bar", label="Go"),
-            _part("b", "AXButton", 350, 0, 50, 40, parent=box, label=label)]}
+            _part("b", role, 350, 0, 50, 40, parent=box, label=label)]}
     return _built(look, _key(key))
 
 
-def test_a_search_is_excused_only_on_a_page_and_away_from_what_pays() -> None:
-    assert not _search(is_page=True).needs_click
-    assert _search(is_page=False).needs_click
-    assert _search(is_page=True, box="bar").needs_click
-    assert _search(is_page=True, key="cmd+return").needs_click
-    assert _search(is_page=True, dialog=True).needs_click
+def test_a_search_is_excused_only_on_a_page_without_a_button_that_pays() -> None:
+    assert not _search(is_page=True, label="Upgrade").needs_click
+    assert not _search(is_page=True, box="bar", label="Checkout", role="AXLink").needs_click
+    assert _search(is_page=True).needs_click
+    assert _search(is_page=False, label="Upgrade").needs_click
+    assert _search(is_page=True, box="bar", label="Upgrade").needs_click
+    assert _search(is_page=True, key="cmd+return", label="Upgrade").needs_click
+    assert _search(is_page=True, label="Upgrade", dialog=True).needs_click
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["click", "voice", "never"])
+@pytest.mark.parametrize("effect", ["read", "write", "outward"])
+@pytest.mark.parametrize("is_grouped", [False, True])
+@pytest.mark.parametrize(("role", "label", "price", "acts"), [
+    # An address finder or a promo code: Return submits the form it is in through its button.
+    ("AXButton", "Place order", "Total $49.99", False),
+    ("AXButton", "Place order", "Your cart", False),
+    ("AXButton", "Continue", "Total $49.99", False),
+    ("AXButton", "Subscribe", "Pro: $9 a month", False),
+    ("AXButton", None, "Total $49.99", False),
+    ("AXButton", "Upgrade", "Welcome", True),
+    # A web shop with "Checkout" in its header: a form isn't submitted through a link.
+    ("AXLink", "Checkout", "Lamp $20", True)])
+async def test_return_in_a_search_field_pays_only_through_a_button(
+        role: str, label: str | None, price: str, acts: bool, is_grouped: bool, effect: str,
+        mode: str) -> None:
+    look: Look = {
+        "app": {"name": "Google Chrome", "pid": 4}, "window": {"title": "Shop"},
+        "truncated": False, "focused": "s", "elements": [
+            _part("w", "AXWindow", 0, 0, 1000, 800, parent=""),
+            _part("page", "AXWebArea", 0, 0, 1000, 800, parent="w"),
+            _part("sum", "AXStaticText", 10, 20, 300, 20, parent="page", value=price),
+            _part("box", "AXGroup", 10, 280, 500, 80, parent="page"),
+            _part("cap", "AXStaticText", 10, 280, 200, 20, parent="box", value="Find"),
+            _part("s", "AXSearchField", 10, 310, 300, 30, parent="box" if is_grouped else "page",
+                  label="Find your address", value="Elm Street 5"),
+            _part("pay", role, 10, 600, 200, 40, parent="page", label=label)]}
+    model, user = _Model(OBSERVE, _key("return", effect), _done(), check=YES), _User(REJECT)
+    mac = _Mac(look, look, _chat(), modes=[mode])
+    await _run(model, mac, user, utterance="Order the lamp")
+    if not acts:
+        assert mac.acts == [] and [card.needs_click for card in user.cards] == [True]
+    elif effect == "outward":  # declared so, it gets a card, but no click is needed
+        assert not any(card.needs_click for card in user.cards)
+    else:
+        assert user.cards == [] and len(mac.acts) == 1
 
 
 @pytest.mark.parametrize("extra", [
