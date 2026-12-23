@@ -78,6 +78,8 @@ class ActionRecord:
     target: str
     result: str
     role: str = ""  # the control's; without it the name isn't repeated anywhere (names.py)
+    # Of the field typed into. Holds screen text, so it is never logged or said.
+    field_id: str = field(default="", compare=False, repr=False)
 
 
 @dataclass
@@ -114,7 +116,8 @@ class ScreenRun:
     def is_draft_untouched(self) -> bool:
         """Nothing was carried out after the latest draft was typed, so nothing can have sent
         it. Except a line break, which some chat apps take as Return."""
-        return self.drafted_at is not None and "\n" not in self.typed_texts[-1] and not any(
+        return self.drafted_at is not None and not any(
+            "\n" in text for text in self.typed_texts) and not any(
             action.step > self.drafted_at and action.result in CARRIED_OUT
             for action in self.actions)
 

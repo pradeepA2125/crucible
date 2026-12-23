@@ -146,6 +146,7 @@ class _Attempt:
     target: str
     role: str = ""  # the control's
     result: str = "not_done"
+    drafted_before: int | None = None  # the run's drafted_at before this one typed
 
     @property
     def kind(self) -> str:
@@ -358,7 +359,7 @@ class Driver:
 
     def _note(self, run: ScreenRun, attempt: _Attempt) -> None:
         record = ActionRecord(run.steps, attempt.kind, attempt.effect, attempt.app,
-                              attempt.target, attempt.result, attempt.role)
+                              attempt.target, attempt.result, attempt.role, _field_id(attempt))
         run.actions.append(record)
         if self._on_action is None:
             return
@@ -492,6 +493,7 @@ class Driver:
 
     async def _not_done(self, run: ScreenRun, attempt: _Attempt, acted: _Acted) -> _Result:
         reason, sentence = acted.reason, one_line(acted.sentence)
+        logger.info("[screen] %s broke off: %s, %s", attempt.kind, reason, sentence)
         is_partly_typed = attempt.kind == "type" and reason in _PAUSES | _STALE
         attempt.result = "uncertain" if is_partly_typed else reason or "not_done"
         said = f"{_NOT_DONE}\n{untrusted(attempt.kind, {}, sentence)}"
@@ -503,7 +505,15 @@ class Driver:
             said = _PAUSED
         if is_partly_typed:
             after = await self._look_once(run)
-            return _Result(f"{said}\n{_settle_typing(run, attempt, after)}", after)
+            if reason in _STALE:  # a slow app can still show the old text
+                await asyncio.sleep(SETTLE_SEC[-1])
+                after = await self._look_once(run)
+            told = _settle_typing(run, attempt, after, was_paused=reason in _PAUSES)
+            if attempt.result == "not_done":
+                self._count_unchanged(run)
+            else:
+                run.unchanged = 0
+            return _Result(f"{said}\n{told}", after)
         if reason in _PAUSES:
             return _Result(said, await self._look_once(run))
         if reason not in _STALE:
@@ -640,9 +650,23 @@ def _typed_field(attempt: _Attempt) -> tuple[Observation, Element]:
     return attempt.look, field
 
 
+def _field_id(attempt: _Attempt) -> str:
+    """Tells the field of a typing step from every other. Empty when typing there again leaves
+    open what the first try did: a line break can have sent it."""
+    if attempt.kind != "type" or "\n" in str(attempt.step["text"]):
+        return ""
+    look, field = _typed_field(attempt)
+    place = place_of(field)
+    if place is None:
+        return ""
+    return "|".join((look.app.name, look.window.title or "", field_key(field),
+                     f"{place.x},{place.y}"))
+
+
 def _note_typing(run: ScreenRun, attempt: _Attempt) -> None:
     """Before the text goes out: from now on the field may hold some of it."""
     look, field = _typed_field(attempt)
+    attempt.drafted_before = run.drafted_at
     run.last_typed = field_key(field)
     run.typed.setdefault(run.last_typed, "")
     text = str(attempt.step["text"])
@@ -652,7 +676,9 @@ def _note_typing(run: ScreenRun, attempt: _Attempt) -> None:
         run.drafted_at = run.steps
 
 
-def _settle_typing(run: ScreenRun, attempt: _Attempt, after: Observation | None) -> str:
+def _settle_typing(
+    run: ScreenRun, attempt: _Attempt, after: Observation | None, *, was_paused: bool,
+) -> str:
     """What came of typing that broke off, read from the field itself. It stays uncertain when
     the field can't be read or holds something else."""
     before, field = _typed_field(attempt)
@@ -663,16 +689,21 @@ def _settle_typing(run: ScreenRun, attempt: _Attempt, after: Observation | None)
     old, new = read_field(before, field), read_field(after, alike[0])
     if not old.is_complete or not new.is_complete:
         return _MAYBE_TYPED
+    text, is_same_window = str(attempt.step["text"]), after.window.title == before.window.title
     if has_same_text(new.text, old.text):
-        # In another window the same, often empty, field proves nothing.
-        if after.window.title != before.window.title:
+        # In another window the same, often empty, field proves nothing. A line break can have
+        # sent the text, and so can the user during a pause: that empties the field again.
+        if not is_same_window or was_paused or "\n" in text:
             return _MAYBE_TYPED
         attempt.result = "not_done"
+        run.drafted_at = attempt.drafted_before
         return _NONE_TYPED
     is_alone = bool(attempt.step.get("replace")) or not old.text.strip()
-    if is_alone and has_same_text(new.text, str(attempt.step["text"])):
+    is_only_here = is_same_window or text not in run.typed_texts[:-1]
+    if is_alone and is_only_here and has_same_text(new.text, text):
         attempt.result = "done"
-        _note_typed(run, attempt)
+        if not was_paused:  # else the user may have written some of it
+            _note_typed(run, attempt)
         return _ALL_TYPED
     return _MAYBE_TYPED
 

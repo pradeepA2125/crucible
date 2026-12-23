@@ -135,9 +135,8 @@ def _without_retried_typing(
 ) -> list[ActionRecord]:
     """Typing that broke off is no longer in doubt once the same field was typed into again."""
     def is_settled(step: ActionRecord) -> bool:
-        return step.action == "type" and step.result == "uncertain" and any(
-            later.action == "type" and later.result == "done" and later.step > step.step
-            and (later.app, later.role, later.target) == (step.app, step.role, step.target)
+        return bool(step.field_id) and step.result == "uncertain" and any(
+            later.result == "done" and later.step > step.step and later.field_id == step.field_id
             for later in actions)
     return [step for step in steps if not is_settled(step)]
 

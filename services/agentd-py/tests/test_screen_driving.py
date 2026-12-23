@@ -355,11 +355,12 @@ async def test_a_pause_waits_and_drops_the_action(reason: str) -> None:
     assert user.pauses == 1 and len(mac.acts) == 1 and outcome.state == "done"
     assert [op for op, _ in mac.calls][-3:] == ["screen.act", "screen.observe", "screen.drive"]
     assert "the user took over" in _result(model)
-    assert "Nothing was typed" in _result(model)
+    # Unchanged, but the user could have finished and sent it before Continue.
+    assert "Part of the text may have been typed" in _result(model)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["paused", "window_changed"])
+@pytest.mark.parametrize("reason", ["gone", "window_changed"])
 @pytest.mark.parametrize(("after", "result", "told"), [
     (_chat("New"), "done", "don't type it again"),
     (_chat("Old"), "not_done", "Nothing was typed"),
@@ -377,15 +378,59 @@ async def test_typing_that_broke_off_is_judged_by_the_field(
     assert told in _result(model)
 
 
+BROKE_OFF: Look = {"ok": False, "reason": "window_changed", "sentence": "It changed."}
+
+
+@pytest.mark.asyncio
+async def test_a_text_with_a_line_break_can_have_been_sent_line_by_line() -> None:
+    records: list[ActionRecord] = []
+    model = _Model(OBSERVE, _type("Hi\nAnna"), _done())
+    await _run(model, _Mac(_chat(), acts=[BROKE_OFF]), records=records)
+    assert records[0].result == "uncertain" and records[0].field_id == ""
+    assert "Part of the text" in _result(model)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_app_gets_time_to_show_the_text() -> None:
+    mac, records = _Mac(_chat(), _chat(), _chat(DRAFT), acts=[BROKE_OFF]), []
+    await _run(_Model(OBSERVE, _type(), _done()), mac, records=records)
+    assert [record.result for record in records] == ["done"]
+
+
+@pytest.mark.asyncio
+async def test_typing_that_never_gets_through_stops_the_run() -> None:
+    mac = _Mac(_chat(), acts=[BROKE_OFF] * 9)
+    outcome = await _run(_Model(OBSERVE, *[_type()] * 9), mac)
+    assert outcome.state == "failed" and len(mac.acts) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_text_that_was_not_typed_is_no_draft() -> None:
+    mac = _Mac(_chat(DRAFT), _chat(DRAFT), _chat(), acts=[{"ok": True}, BROKE_OFF])
+    model = _Model(OBSERVE, _press(), _type("Bye"), _done("I sent the message."))
+    outcome = await _run(model, mac, _User(APPROVE))
+    assert outcome.summary == "With your approval I pressed “Send” in Slack. I sent the message."
+
+
+@pytest.mark.asyncio
+async def test_a_text_the_user_may_have_finished_is_not_the_operators() -> None:
+    mac = _Mac(_chat(), _chat(DRAFT), acts=[{**BROKE_OFF, "reason": "paused"}])
+    user = _User(REJECT)
+    await _run(_Model(OBSERVE, _type(), _type("Other", replace=True)), mac, user)
+    assert len(user.cards) == 1
+
+
 def test_a_retry_that_worked_leaves_no_doubt() -> None:
-    def typed(step: int, result: str, target: str = "Text") -> ActionRecord:
-        return ActionRecord(step, "type", "destructive", "TextEdit", target, result, "AXTextArea")
+    def typed(step: int, result: str, field_id: str = "a") -> ActionRecord:
+        return ActionRecord(step, "type", "destructive", "TextEdit", "Text", result, "AXTextArea",
+                            field_id)
     tries = [typed(2, "uncertain"), typed(4, "uncertain"), typed(6, "done")]
     heard = finished_summary("It reads: Two.", tries, drafted_at=6, is_draft_untouched=True)
     assert heard == "With your approval I typed into “Text” in TextEdit. It reads: Two."
     assert "can't tell" in finished_summary("Hm.", tries[:2], drafted_at=4)
-    assert "can't tell" in finished_summary(
-        "Hm.", [typed(2, "uncertain", "Title"), typed(6, "done")], drafted_at=6)
+    for other, again in (("b", "a"), ("", "")):  # another field, and one not known
+        assert "can't tell" in finished_summary(
+            "Hm.", [typed(2, "uncertain", other), typed(6, "done", again)], drafted_at=6)
     # A press can have happened twice.
     sends = [ActionRecord(at, "press", "outward", "Mail", "Send", result, "AXButton")
              for at, result in ((2, "uncertain"), (3, "done"))]

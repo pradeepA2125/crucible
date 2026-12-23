@@ -31,6 +31,7 @@ class ActionLog:
     def append(self, thread_id: str, task_id: str, record: ActionRecord) -> None:
         line = {"at": datetime.now(UTC).isoformat(timespec="seconds"), **asdict(record),
                 "target": _loggable_target(record)}
+        del line["field_id"]  # names the window, so it can hold a person or a subject
         try:
             folder = chat_turn_artifacts_root(thread_id, "screen", self._workspace_path)
             folder.mkdir(parents=True, exist_ok=True)
