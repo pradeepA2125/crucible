@@ -105,7 +105,8 @@ class _App:
                 "truncated": False, "elements": [
                     element("e0", "AXWindow", None, None, 0),
                     element("e1", "AXTextArea", "Message", self.draft, 50),
-                    element("e2", "AXButton", "Send", None, 100)]}
+                    element("e2", "AXButton", "Send", None, 100),
+                    element("name", "AXHeading", "Anna", None, 700)]}
 
 
 @asynccontextmanager

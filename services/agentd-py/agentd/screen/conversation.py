@@ -1,17 +1,17 @@
 """Whether a text field is still in the conversation, or the document, that the user saw on the
 card.
 
-There is one rule: everything around the field, up to the window or the dialog, must be as it was,
-except for what changes by itself (see `passing`). Only a list over the field that is high enough
-to scroll is compared differently, since it is the history of a chat: it may have moved, but some
-of it must visibly go on from where it was. Where the window shows nothing that could tell one
-conversation from another, that is a doubt, and the user is asked once more."""
+There is one rule: everything around the field, up to the window or the dialog, must be as it was.
+Only the history of the conversation may have moved, but then some of it must visibly go on from
+where it was. Where the window shows nothing that could tell one conversation from another, that is
+a doubt, and the user is asked once more."""
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections import Counter
 
-from agentd.screen.belonging import DIALOG_ROLES, STATE_ROLES, with_groups
-from agentd.screen.passing import is_passing, without_unread_count, words_of
+from agentd.screen.belonging import DIALOG_ROLES, STATE_ROLES, is_status, with_groups
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     LIST_ROLES,
@@ -23,6 +23,7 @@ from agentd.screen.reading import (
     is_editable,
     part_text,
     place_of,
+    without_unread_count,
 )
 
 # Nothing says that it is another conversation, and nothing that it is the same.
@@ -31,10 +32,8 @@ DOUBT = "no evidence"
 _SCROLLING_ROLES = LIST_ROLES | {"AXScrollArea"}
 # A lower list, such as the recipients of a mail, doesn't scroll.
 _MIN_HISTORY_HEIGHT = 0.25
-# So many telling texts must go on, and in a window that names nobody half of the history too:
-# one message can be the same in two chats, but hardly two that stand in the same place.
-_MIN_TELLING, _MIN_TELLING_UNNAMED = 2, 3
-_MIN_SHARE_UNNAMED = 0.5
+# So many telling texts must go on. Two can be the same greeting in two chats.
+_MIN_TELLING = 3
 # In a title or a field these name no conversation.
 _GENERIC_WORDS = frozenset((
     "a an the to for in on of at with and or your you my no here "
@@ -42,99 +41,102 @@ _GENERIC_WORDS = frozenset((
     "message messages text chat chats conversation comment comments direct dm group channel "
     "thread body subject from cc bcc note notes mail email inbox draft post edit untitled new "
     "window main").split())
+# In a history: when a message was sent, and whether it was read.
+_STATES = frozenset((
+    "active away busy idle ago sent sending delivered read seen edited typing new unread "
+    "today yesterday monday tuesday wednesday thursday friday saturday sunday "
+    "january february march april may june july august september october november december "
+    "jan feb mar apr jun jul aug sep sept oct nov dec").split())
+_STATE_FILLERS = frozenset((
+    "last just now at a an few is are second seconds sec s min mins minute minutes m "
+    "hour hours h day days week weeks am pm on message messages").split())
+_TIME = re.compile(r"\d{1,2}:\d{2}")
+# Around it: who is typing, how much is unread and, beside a name, who is there.
+_LIVE = re.compile(r"\S.* (?:is|are) typing\W*|\d+\+? (?:new|unread)(?: (?:message|item)s?)?",
+                   re.IGNORECASE)
+_PRESENCE = frozenset(("active", "away", "online", "offline", "busy", "idle"))
 
 _Said = tuple[str, str]  # the role, and what it says
 
 
 def conversation_changes(
-    field: Element, before: Observation, later: Element, after: Observation, *, can_grow: bool,
+    field: Element, before: Observation, later: Element, after: Observation, *,
+    is_typing: bool, is_doubt_settled: bool = False,
 ) -> tuple[str, ...]:
-    """The checks that failed, by name only: they are for the log. `can_grow` is for a window whose
-    history is no list: whether a text more around the field may be a new message in it."""
-    old, new = _Around(before, field), _Around(after, later)
-    can_grow = can_grow and old.history is None and new.history is None
+    """The checks that failed, by name only: they are for the log. How a draft is doing ("Saving…")
+    counts only when typing: the card for sending it doesn't count it either. `is_doubt_settled`
+    when the user was asked about the doubt and shown `before`."""
+    old = _Around(before, field, is_typing=is_typing)
+    new = _Around(after, later, is_typing=is_typing)
     checks = {
         "app": (before.app.bundle_id or before.app.name) == (after.app.bundle_id or after.app.name),
         "window title": old.title == new.title,
-        "surroundings": _is_same(old.fixed, new.fixed_as_in(old), can_grow=can_grow),
+        "surroundings": old.fixed == new.fixed,
         "selected chat": old.selected == new.selected,
         "history": _goes_on(old, new),
     }
     failed = tuple(name for name, is_same in checks.items() if not is_same)
     if failed:
         return failed
-    has_evidence = _telling(old.history or [], new.history or []) >= _MIN_TELLING or old.names_it
-    return () if has_evidence and not (before.truncated or after.truncated) else (DOUBT,)
+    is_sure = not (before.truncated or after.truncated) and (
+        old.has_name or _telling(old.history, old.history, new.history) >= _MIN_TELLING)
+    is_settled = is_doubt_settled and old.history == new.history
+    return () if is_sure or is_settled else (DOUBT,)
 
 
 class _Around:
     """What stands around a field."""
 
-    def __init__(self, look: Observation, field: Element) -> None:
+    def __init__(self, look: Observation, field: Element, *, is_typing: bool) -> None:
         look = with_groups(look)
         own = element_by_id(look, field.id)
         assert own is not None
         window = look.elements[0]
         self.title = one_line(without_unread_count(look.window.title or ""))
-        self._app = set(words_of(look.app.name))
-        self.is_named = bool(self._names(field.label or "") & self._names(self.title))
+        self._app = set(_words_of(look.app.name))
+        is_named = bool(self._names(field.label or "") & self._names(self.title))
 
         around = elements_around(look, own)
         outermost = next((each for each in reversed(around)
                           if each.role in DIALOG_ROLES or each.dialog), window)
         inside = elements_inside(look, outermost)
-        lists: list[tuple[Element, list[Element]]] = []
-        taken = {own.id, *(part.id for part in elements_inside(look, own))}
-        holding = {each.id for each in around}
-        for part in inside:  # the outermost list comes first
-            if (part.id not in taken | holding and part.role in _SCROLLING_ROLES
-                    and _is_high(part, window)):
-                held = elements_inside(look, part)
-                lists.append((part, held))
-                taken |= {part.id, *(each.id for each in held)}
-        # Without a list over the field none of them is known to be the history, so all count.
-        histories = [held for part, held in lists if _shares_column(part, own)]
-        beside = [held for part, held in lists if not _shares_column(part, own)]
+        holding = {own.id, *(each.id for each in around)}
+        in_field = {own.id, *(part.id for part in elements_inside(look, own))}
+        high = [part for part in inside
+                if part.id not in holding | in_field and _is_high(part, window)]
+        lists = [part for part in high if part.role in _SCROLLING_ROLES]
+        groups = [part for part in high if part.role == "AXGroup"]
+        histories = [part for part in lists if _shares_column(part, own)]
+        self.can_scroll = bool(histories)
         if not histories:
-            taken = {own.id, *(part.id for part in elements_inside(look, own))}
-        self._places = [place for part, _ in lists
-                        if _shares_column(part, own) and (place := place_of(part))]
-        self._fixed = [(part, text) for part in (outermost, *inside) if part.id not in taken
-                       and part.role != "AXWindow" for text in _said(look, part)]
-        # The names of the senders can be buttons, and other buttons are the same in every chat.
-        self.history = [text for held in histories for part in held
-                        if part.role not in PRESSABLE_ROLES - {"AXLink"}
-                        for text in _said(look, part)] if histories else None
+            histories = [part for part in groups if _shares_column(part, own)]
+        # Without a history none of the lists is known to be beside one, so all count.
+        beside = [part for part in lists if not _shares_column(part, own)] if histories else []
+
+        taken = set(in_field)
+        held: dict[str, list[Element]] = {}
+        for part in (*histories, *beside):
+            if part.id not in taken:  # one inside another comes later
+                held[part.id] = elements_inside(look, part)
+                taken |= {part.id, *(each.id for each in held[part.id])}
+        self.history = [text for part in histories for each in held.get(part.id, ())
+                        for text in _said_in_history(look, each)]
         # Of the chats beside it only which one is open: the first text of its row is its name.
-        self.selected = [next(iter(text for each in (part, *elements_inside(look, part))
-                                   for _, text in _said(look, each)), "")
-                         for held in beside for part in held if part.selected]
-
-    @property
-    def fixed(self) -> list[_Said]:
-        return [text for _, text in self._fixed]
-
-    def fixed_as_in(self, old: _Around) -> list[_Said]:
-        """In a named chat without a button that has come to float over the history, such as
-        "Jump to latest"."""
-        if not self.is_named:
-            return self.fixed
-        return [text for part, text in self._fixed if text in old.fixed
-                or part.role != "AXButton" or not self._floats(part)]
-
-    def _floats(self, button: Element) -> bool:
-        place = place_of(button)
-        return place is not None and any(each.holds(place) for each in self._places)
-
-    @property
-    def names_it(self) -> bool:
-        """Whether the title, the open chat or a text beside the field is a name."""
-        texts = [text for part, (_, text) in self._fixed
-                 if part.role not in PRESSABLE_ROLES and not is_editable(part)]
-        return any(self._names(text) for text in (self.title, *self.selected, *texts))
+        self.selected = [next((text for inner in (row, *elements_inside(look, row))
+                               for _, text in _said(look, inner)), "")
+                         for part in beside for row in held.get(part.id, ()) if row.selected]
+        fixed = [(part, said) for part in (outermost, *inside)
+                 if part.id not in taken and part.role != "AXWindow"
+                 for said in _said(look, part) if not (_is_plain(look, part) and (
+                     _is_live(said[1], is_named) or not is_typing and is_status(said[1])))]
+        self.fixed = [said for _, said in fixed]
+        names = [*self.selected, *(text for part, (_, text) in fixed if part.role == "AXHeading"
+                                   or is_editable(part) and part.value
+                                   or _is_in_a_list(look, part))]
+        self.has_name = is_named or any(self._names(name) for name in names)
 
     def _names(self, text: str) -> set[str]:
-        return {word for word in words_of(text) if len(word) > 1 and not word.isdecimal()
+        return {word for word in _words_of(text) if len(word) > 1 and not word.isdecimal()
                 } - _GENERIC_WORDS - self._app
 
 
@@ -156,57 +158,80 @@ def _right(place: Rect) -> float:
     return place.x + place.width
 
 
+def _is_in_a_list(look: Observation, part: Element) -> bool:
+    return any(holder.role in LIST_ROLES for holder in elements_around(look, part))
+
+
 def _said(look: Observation, part: Element) -> list[_Said]:
-    """What it says itself; nothing for what changes on its own. The text in another field is on
-    the card already."""
-    if (part.secure or part.role in STATE_ROLES
-            or any(is_editable(each) for each in elements_around(look, part))):
+    if part.secure or part.role in STATE_ROLES:
         return []
-    # The value of a button can be its state.
-    is_control = is_editable(part) or part.role in PRESSABLE_ROLES
-    line = without_unread_count(one_line(part.label or "" if is_control else part_text(part)))
-    is_badge = line.isdecimal() and len(line) < 3 and part.role != "AXHeading"
-    return [] if not line or is_badge or is_passing(line) else [(part.role, line)]
+    text = (" ".join(filter(None, (part.label, part.value)))
+            if is_editable(part) or part.role in PRESSABLE_ROLES else part_text(part))
+    # The page has the title of the window.
+    line = one_line(without_unread_count(text) if part.role == "AXWebArea" else text)
+    return [(part.role, line)] if line else []
 
 
-def _is_same(old: list[_Said], new: list[_Said], *, can_grow: bool) -> bool:
-    if not can_grow:
-        return old == new
-    rest = iter(new)
-    return all(text in rest for text in old)
+def _said_in_history(look: Observation, part: Element) -> list[_Said]:
+    """The names of the senders can be links; buttons are the same in every chat."""
+    if part.role in PRESSABLE_ROLES - {"AXLink"}:
+        return []
+    return [said for said in _said(look, part) if not _is_state(said[1])]
+
+
+def _is_plain(look: Observation, part: Element) -> bool:
+    """A heading, a control or a recipient can have the name of a state."""
+    return part.role == "AXStaticText" and not _is_in_a_list(look, part)
+
+
+def _is_live(text: str, is_named: bool) -> bool:
+    """Whether a text outside the history changes on its own. Never a date or a time."""
+    return bool(_LIVE.fullmatch(text)) or is_named and text.casefold() in _PRESENCE
+
+
+def _is_state(text: str) -> bool:
+    has_time = bool(_TIME.search(text))
+    words = [word for word in _words_of(_TIME.sub(" ", text)) if not word.isdecimal()]
+    return (all(word in _STATES | _STATE_FILLERS for word in words)
+            and (has_time or any(word in _STATES for word in words)))
 
 
 def _goes_on(old: _Around, new: _Around) -> bool:
     """Whether the one history is the other moved up or down: what both show is the same without a
-    gap, and it is enough. One that didn't change at all is no other one."""
-    if old.history is None or new.history is None or old.history == new.history:
-        return old.history == new.history
+    gap, enough of it is telling, and it is more than half of what there is. In a group that is no
+    list, a header or a recipient can stand as well: there texts may only come at the end."""
     one, other = old.history, new.history
-    is_named = old.is_named
-    for shift in range(1 - len(other), len(one)):
+    if one == other:
+        return True
+    is_list = old.can_scroll and new.can_scroll
+    for shift in range(1 - len(other), len(one)) if is_list else (0,):
         shared = one[max(shift, 0):shift + len(other)]
         start = max(-shift, 0)
-        if shared != other[start:start + len(shared)]:
-            continue
-        telling = _telling(one, other, shared)
-        if telling >= _MIN_TELLING if is_named else (
-                telling >= _MIN_TELLING_UNNAMED
-                and len(shared) >= _MIN_SHARE_UNNAMED * min(len(one), len(other))):
+        if (shared == other[start:start + len(shared)]
+                and _telling(shared, one, other) >= _MIN_TELLING
+                and 2 * len(shared) > min(len(one), len(other))
+                and (is_list or len(shared) == len(one))):
             return True
     return False
 
 
-def _telling(old: list[_Said], new: list[_Said], shared: list[_Said] | None = None) -> int:
+def _telling(shared: list[_Said], old: list[_Said], new: list[_Said]) -> int:
     """How many of the shared texts tell one chat from another: neither a single word ("Thanks")
     nor one that comes again and again, such as the name of a sender."""
     in_old, in_new = Counter(old), Counter(new)
-    return sum(1 for text in (old if shared is None else shared)
-               if in_old[text] == in_new[text] == 1 and _word_count(text[1]) > 1)
+    return sum(in_old[said] == in_new[said] == 1 and _word_count(said[1]) > 1 for said in shared)
+
+
+def _words_of(text: str) -> list[str]:
+    """Words and numbers. Vowel signs belong to their word, as in Hindi."""
+    marked = "".join(char if unicodedata.category(char)[0] in "LMN" else " " for char in text)
+    return marked.casefold().split()
 
 
 def _word_count(text: str) -> int:
     """Chinese, Japanese and Thai have no spaces; there two signs count as a word."""
-    return sum(max(1, sum(_has_no_spaces(char) for char in word) // 2) for word in words_of(text))
+    return sum(max(1, sum(_has_no_spaces(char) for char in word) // 2)
+               for word in _words_of(text))
 
 
 def _has_no_spaces(char: str) -> bool:

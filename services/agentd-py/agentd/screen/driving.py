@@ -82,12 +82,10 @@ SECURE_FIELD = "I can't type into password fields."
 NO_EFFECT = "That didn't work, so I stopped."
 NOT_SENT = "I didn't send it. The draft is still there."
 LEFT_ALONE = "I left it as it was."
-_MESSAGE_CHANGED = "The message changed after you approved, so nothing was sent."
-_ELSEWHERE = "This may be another conversation or window now, so nothing was {done}."
-_NOT_SURE_IT_IS_THE_SAME = (
-    "I can't tell whether this is still the same place, so nothing was {done}. "
-    "Please check it once more.")
-_CHANGED = "This changed after you approved, so nothing was done."
+_MESSAGE_CHANGED = "the message changed after you approved"
+_CHANGED = "this changed after you approved"
+_ELSEWHERE = "this may be another conversation or window now"
+_NOT_SURE_IT_IS_THE_SAME = "I can't tell whether this is still the same place"
 _EARLIER_TRY = {
     "uncertain": "An earlier try was cut off, so this may already have happened. Check the app.",
     "no_change": ("An earlier try went out, but nothing visible changed, so this may already "
@@ -304,13 +302,16 @@ def _is_in_a_conversation(look: Observation, field: Element) -> bool:
 
 def _other_conversation(
     run: ScreenRun, old_step: dict[str, object], before: Observation,
-    step: dict[str, object], after: Observation,
+    step: dict[str, object], after: Observation, *, is_doubt_settled: bool,
 ) -> tuple[str, ...]:
-    """The checks that say the step would now act in another conversation."""
+    """The checks that say the step would now act in another conversation. They come on top of
+    what the card compares, so they can only add a question."""
     field, later = _written_field(run, old_step, before), _written_field(run, step, after)
     if field is None or later is None:  # then the cards differ, or say that it isn't known
         return ()
-    return conversation_changes(field, before, later, after, can_grow=step["type"] != "type")
+    return conversation_changes(
+        field, before, later, after, is_typing=step["type"] == "type",
+        is_doubt_settled=is_doubt_settled)
 
 
 def _acted_on(attempt: _Attempt, look: Observation) -> Element | None:
@@ -488,7 +489,7 @@ class Driver:
         """None once the user approved exactly what is there now."""
         look = attempt.look
         assert look is not None  # only opening an app goes without, and that never asks
-        card, is_asked_again = self._card(run, attempt, look), False
+        card, had_doubt = self._card(run, attempt, look), False
         while True:
             decision = await _or_end(self._gate.ask(card))
             if decision.kind == "change":
@@ -507,10 +508,8 @@ class Driver:
                 if _is_still_there(attempt, look, fresh):
                     _count_expired(run, attempt)
                 return _Result(_NOT_FOUND, fresh)
-            elsewhere = _other_conversation(run, attempt.step, look, step, fresh)
-            # The user was asked once more, and nothing they saw then is any different now.
-            if elsewhere == (DOUBT,) and is_asked_again:
-                elsewhere = ()
+            elsewhere = _other_conversation(
+                run, attempt.step, look, step, fresh, is_doubt_settled=had_doubt)
             attempt.step, attempt.look, look = step, fresh, fresh
             judged = classify(step, fresh, run.typed, _draft_app(run))
             if judged in NEEDS_APPROVAL:
@@ -519,10 +518,11 @@ class Driver:
             if not elsewhere and approved.covers(card):
                 return None
             self._note_expired(attempt, elsewhere or approved.changes_to(card))
-            # A doubt is asked about only once, so it can't go on asking.
-            if card.content == approved.content and elsewhere != (DOUBT,):
+            # A doubt only counts when the answer to it didn't settle it.
+            if card.content == approved.content and (elsewhere != (DOUBT,) or had_doubt):
                 _count_expired(run, attempt)
-            card, is_asked_again = _with_note(card, _why_again(approved, elsewhere)), True
+            had_doubt = elsewhere == (DOUBT,)
+            card = _with_note(card, _why_again(approved, card, elsewhere))
 
     @staticmethod
     def _note_expired(attempt: _Attempt, failed: tuple[str, ...]) -> None:
@@ -690,12 +690,19 @@ def _check_text(step: dict[str, object], element: Element) -> None:
         raise UnusableReply(_NO_LINE_BREAK, step)
 
 
-def _why_again(approved: ApprovalCard, elsewhere: tuple[str, ...]) -> str:
-    is_send = approved.kind == "send"
+def _why_again(
+    approved: ApprovalCard, card: ApprovalCard, elsewhere: tuple[str, ...],
+) -> str:
+    """All the reasons: the next approval settles only what its card named."""
+    is_send, has_doubt = approved.kind == "send", elsewhere == (DOUBT,)
+    reasons = []
+    if card.content != approved.content or not elsewhere:
+        reasons.append(_MESSAGE_CHANGED if is_send else _CHANGED)
     if elsewhere:
-        note = _NOT_SURE_IT_IS_THE_SAME if elsewhere == (DOUBT,) else _ELSEWHERE
-        return note.format(done="sent" if is_send else "done")
-    return _MESSAGE_CHANGED if is_send else _CHANGED
+        reasons.append(_NOT_SURE_IT_IS_THE_SAME if has_doubt else _ELSEWHERE)
+    why = " and ".join(reasons)
+    note = f"{why[0].upper()}{why[1:]}, so nothing was {'sent' if is_send else 'done'}."
+    return f"{note} Please check it once more." if has_doubt else note
 
 
 def _with_note(card: ApprovalCard, note: str) -> ApprovalCard:

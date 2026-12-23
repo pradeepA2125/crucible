@@ -52,6 +52,7 @@ def _chat(draft: str = "", *more: dict[str, object], focused: str | None = "e1",
           title: str = "Anna", app: str = "Slack", send: dict[str, object] = SEND) -> Look:
     return {"app": {"name": app, "pid": 4}, "window": {"title": title},
             "elements": [_element("e0", "AXWindow", parent=None),
+                         _element("name", "AXHeading", "Anna", y=700),
                          _element("e1", "AXTextArea", "Message", draft), send, *more],
             "focused": focused, "truncated": False}
 
@@ -877,9 +878,10 @@ async def test_a_draft_that_was_then_sent_backs_the_claim() -> None:
     send = _element("e4", "AXButton", "Send")
     draft = _mail({**body, "value": "Yes"}, send, title="Re: Lunch", focused="e3")
     mac = _Mac(_mail(reply), _mail(reply), _mail(body, send, title="Re: Lunch"), draft, draft,
-               _mail(reply))
+               draft, _mail(reply))
     model = _Model(OBSERVE, _press(), _type("Yes", "e3"), _press("e4"), _done("I replied to Anna."))
-    outcome = await _run(model, mac, _User(APPROVE, APPROVE))
+    # Nothing in this window names the conversation, so the send is asked about twice.
+    outcome = await _run(model, mac, _User(APPROVE, APPROVE, APPROVE))
     assert outcome.summary == (
         "With your approval I pressed “Reply” in Mail. I also pressed “Send” in Mail. "
         "I replied to Anna.")

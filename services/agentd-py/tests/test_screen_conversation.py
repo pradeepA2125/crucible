@@ -82,12 +82,12 @@ def _scrolled(by: int = 2) -> Sequence[str]:
 # A longer title would hide a mistake: this is what an app without names in it shows.
 DM = {"title": "Priya (DM) - Acme - Chatter", "label": "Message to Priya", "header": "Priya"}
 CHEN = {"title": "陈丽 - Chatter", "label": "发送给 陈丽", "header": "陈丽"}
-CHINESE = ("中午一起吃饭吗", "明天下午见面吧", "带上你的笔记本", "没问题我会准时到")
+CHINESE = ("中午一起吃饭吗", "明天下午见面吧", "带上你的笔记本", "没问题我会准时到",
+           "晚上还要去公园散步")
 PLAIN = {"title": "Chatter", "label": GENERIC, "header": "Messages"}
 SAME = {
     "nothing changed": (chat(), chat()),
     "scrolled": (chat(), chat(_scrolled())),
-    "a little of it is still there": (chat(), chat(MESSAGES[8:])),
     "a new message": (chat(), chat((*MESSAGES[2:10], "See you there"))),
     "a new message pushed one out": (chat(), chat(MESSAGES[3:11])),
     "an unread count": (chat(), chat(title=f"(2) {TITLE}")),
@@ -123,15 +123,14 @@ def _text(value: str) -> dict[str, object]:
     return _part("text", "AXStaticText", 290, 770, 300, 20, parent="box", value=value)
 
 
-LATER = chat(_scrolled(), **DM)
 SAME |= {
-    "named, a button floats over the history": (
-        chat(**DM), _with(LATER, _button("Jump to latest", 600), after="box")),
     "named, typing": (chat(**DM), _with(chat(**DM), _text("Priya is typing…"), after="send")),
     "named, presence": (_with(chat(**DM), _beside_head("Active")),
                         _with(chat(**DM), _beside_head("Away"))),
     "named, a new item": (chat(**DM), chat(
-        **{**DM, "title": "* Priya (DM) - Acme - 1 new item - Chatter"})),
+        **{**DM, "title": "Priya (DM) - Acme - 1 new item - Chatter"})),
+    "more messages in a group that is no list": (
+        chat(history="AXGroup"), chat((*MESSAGES[2:10], *OTHERS[:2]), history="AXGroup")),
     "generic, times go on": (chat(("Hi", "2 min ago", *MESSAGES[:7]), **PLAIN),
                              chat(("Hi", "3 min ago", *MESSAGES[:7]), **PLAIN)),
     "generic, it was read": (chat((*MESSAGES[:7], "Delivered"), **PLAIN),
@@ -139,16 +138,16 @@ SAME |= {
     "generic, unread": (_with(chat(**PLAIN), _beside_head("3 unread")),
                         _with(chat(**PLAIN), _beside_head("4 unread messages"))),
     "an empty chat with a name": (chat((), **DM), chat((), **DM)),
-    "Chinese": (chat(CHINESE[:3], **CHEN), chat(CHINESE[1:], **CHEN)),
+    "Chinese": (chat(CHINESE[:4], **CHEN), chat(CHINESE[1:], **CHEN)),
 }
-# These come only one way: what goes away again, or a button that was there, does count.
-# A Send button is found again by what it belongs to, and without a box that holds the history: the
-# approval ends, and the model has to look and ask again.
-NOT_FOUND_AGAIN = {
-    "scrolled", "a little of it is still there", "a new message pushed one out",
-    "generic, scrolled", "generic, a new message pushed one out",
-    "named, a button floats over the history", "Chinese"}
-ONE_WAY = {"named, a button floats over the history"}
+# A Send button is found again by what it belongs to: that is all in its box, or without one the
+# history too. Else the approval ends, and the model has to look and ask again.
+NOT_FOUND_AGAIN = {"in a box": {"named, typing"}, "without a box": {
+    "scrolled", "a new message pushed one out", "generic, scrolled",
+    "generic, a new message pushed one out", "named, presence", "generic, times go on",
+    "generic, it was read", "generic, unread", "Chinese"}}
+# In a group that is no list, messages may come at the end, but none may go.
+ONE_WAY = {"more messages in a group that is no list"}
 
 
 def _only_the_history(title: str, label: str, header: str = "") -> tuple[str, Look, Look]:
@@ -162,17 +161,22 @@ def _header_outside(name: str, messages: Sequence[str]) -> Look:
     return look
 
 
-def _mail(to: str) -> Look:
+def _mail(*to: str, when: str = "", role: str = "AXStaticText") -> Look:
     return {"app": {"name": "Mail", "pid": 4}, "window": {"title": "Re: Lunch"},
             "truncated": False, "focused": "field", "elements": [
                 _part("w", "AXWindow", 0, 0, 1000, 800, parent=""),
-                _part("to", "AXStaticText", 90, 30, 300, 20, parent="w", value=to),
+                *(_part(f"to{at}", "AXStaticText", 90 + 100 * at, 30, 90, 20, parent="w",
+                        value=name)
+                  for at, name in enumerate(to)),
+                *([_part("when", role, 500, 30, 300, 20, parent="w", value=when)] if when else []),
                 _part("send", "AXButton", 900, 0, 80, 25, parent="w", label="Send"),
                 _part("page", "AXScrollArea", 0, 100, 1000, 700, parent="w"),
                 _part("field", "AXTextArea", 0, 100, 1000, 690, parent="page",
                       label="Message body", value=DRAFT)]}
 
 
+GREETING = ("Good morning", "How are you?")
+WORKSPACE = {**PLAIN, "title": "Acme - Chatter"}  # says no more than which app it is
 BOATS = {"title": "boats (Channel) - Acme - Chatter", "header": "boats"}
 WORDS_IN_BOTH = {
     "two threads of a channel": (TITLE, "Reply to thread in garden-club", "Thread"),
@@ -219,6 +223,38 @@ OTHER = {
     "a generic chat, a button floats over it": (
         "surroundings", chat(**PLAIN),
         _with(chat(**PLAIN), _button("Jump to latest", 600), after="box")),
+    "a named chat, a button floats over it": (
+        "surroundings", chat(**DM),
+        _with(chat(**DM), _button("Jump to latest", 600), after="box")),
+    "named, too little of it is still there": ("history", chat(), chat(MESSAGES[8:])),
+    # Dates, times and words for a state count wherever they aren't in the history.
+    **{f"{name} of an invitation": (
+        "surroundings", _mail("Ana", when="Tuesday, December 22, 10:00", role=role),
+        _mail("Ana", when="Tuesday, December 29, 10:00", role=role))
+       for name, role in (("the date", "AXStaticText"), ("the date in a button", "AXPopUpButton"))},
+    "the time of a planned message": (
+        "surroundings", chat(beside="Monday 9:00", **DM), chat(beside="Today 9:00", **DM)),
+    "a recipient with the name of a state": ("surroundings", _mail("Away"), _mail("Online")),
+    "a recipient with the name of a month": ("surroundings", _mail("May 12"), _mail("April 3")),
+    "a heading with the name of a state": (
+        "surroundings", chat((), **{**DM, "header": "Away"}),
+        chat((), **{**DM, "header": "Online"})),
+    # What is new is no message.
+    "one more recipient in a mail": ("surroundings", _mail("Ana"), _mail("Ana", "Ben")),
+    **{f"no list, empty and then full: {name}": (
+        "history", chat((), history="AXGroup", **names),
+        chat(OTHERS[:8], history="AXGroup", **names))
+       for name, names in (("generic", WORKSPACE), ("named", DM))},
+    # Nothing here is a name.
+    "both empty, only the workspace has a name": (
+        DOUBT, chat((), **WORKSPACE), chat((), **WORKSPACE)),
+    "both empty, a hint": (DOUBT, *[chat((), beside="Press Return to add a line", **PLAIN)] * 2),
+    "both with the same few words": (DOUBT, *[chat(("Thanks", "OK"), **WORKSPACE)] * 2),
+    "named, the same greeting": ("history", chat((*MESSAGES[:6], *GREETING), **DM),
+                                 chat((*GREETING, *OTHERS[:6]), **DM)),
+    "generic, three texts in common": (
+        "history", chat((*MESSAGES[:3], *GREETING, "See you soon"), **PLAIN),
+        chat((*GREETING, "See you soon", *OTHERS[:3]), **PLAIN)),
     "another recipient": ("surroundings", chat(recipients=("Ana",)), chat(recipients=("Ben",))),
     "one more recipient": (
         "surroundings", chat(recipients=("Ana",)), chat(recipients=("Ana", "Ben"))),
@@ -245,7 +281,7 @@ def _field(look: Observation) -> Element:
 
 def _failed(before: Look, after: Look) -> tuple[str, ...]:
     first, second = Observation.model_validate(before), Observation.model_validate(after)
-    return conversation_changes(_field(first), first, _field(second), second, can_grow=False)
+    return conversation_changes(_field(first), first, _field(second), second, is_typing=True)
 
 
 REPLACE = _type(NEW, "field", replace=True)
@@ -281,7 +317,7 @@ async def test_an_approval_holds_while_the_history_moves(
     before, after = map(SHAPES[shape], SAME[name])
     mac, user = _Mac(before, after, chat(draft=NEW)), _User(APPROVE, REJECT)
     await _run(_Model(OBSERVE, STEPS[kind], _done("Ready."), _done("Ready.")), mac, user)
-    if kind == "send" and shape == "without a box" and name in NOT_FOUND_AGAIN:
+    if kind == "send" and name in NOT_FOUND_AGAIN[shape]:
         assert mac.acts == []
         return
     assert len(mac.acts) == 1 and len(user.cards) == 1
@@ -323,11 +359,66 @@ async def test_a_doubt_is_asked_about_once_more_and_then_the_answer_counts() -> 
     outcome = await _run(_Model(OBSERVE, REPLACE, REPLACE, _done("Ready."), _done("Ready.")),
                          mac, user)
     assert len(mac.acts) == 2 and "keeps changing" not in outcome.summary
-    # But not for another conversation.
-    mac, user = _Mac(cut, cut, {**cut, **chat(header="boats"), "truncated": True}), _User(
-        APPROVE, APPROVE)
-    await _run(_Model(OBSERVE, REPLACE), mac, user)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("kind", STEPS)
+@pytest.mark.parametrize("later", [
+    chat(header="boats"), chat(_scrolled()), chat((*MESSAGES[2:10], "See you there"))],
+    ids=["another header", "scrolled", "a new message"])
+async def test_an_approval_after_a_doubt_is_only_for_what_its_card_showed(
+        later: Look, kind: str, shape: str) -> None:
+    looks = [SHAPES[shape]({**look, "truncated": True}) for look in (chat(), chat(), later)]
+    mac, user = _Mac(*looks), _User(APPROVE, APPROVE, REJECT)
+    await _run(_Model(OBSERVE, STEPS[kind], _done("Not done."), _done("Not done.")), mac, user)
     assert mac.acts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "acts"), [("send", 1), ("return", 1), ("type", 0)])
+async def test_how_the_draft_is_doing_counts_only_when_typing(kind: str, acts: int) -> None:
+    mac = _Mac(chat(beside="Saving…"), chat(beside="Draft saved"), chat(draft=NEW))
+    await _run(_Model(OBSERVE, STEPS[kind], _done("Ready."), _done("Ready.")), mac,
+               _User(APPROVE, REJECT))
+    assert len(mac.acts) == acts
+
+
+CHANGED_DRAFT = "Lunch at two?"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["send", "return"])
+async def test_an_approval_after_another_change_settles_no_doubt(kind: str) -> None:
+    changed = chat(draft=CHANGED_DRAFT)
+    mac, user = _Mac(chat(), changed, {**changed, "truncated": True}), _User(
+        APPROVE, APPROVE, REJECT)
+    await _run(_Model(OBSERVE, STEPS[kind]), mac, user)
+    assert mac.acts == []
+
+
+@pytest.mark.asyncio
+async def test_the_card_names_a_changed_message_and_a_doubt() -> None:
+    mac, user = _Mac(chat((), **PLAIN), chat((), draft=CHANGED_DRAFT, **PLAIN)), _User(
+        APPROVE, APPROVE)
+    await _run(_Model(OBSERVE, SEND, _done("Sent."), _done("Sent.")), mac, user)
+    assert [card.note for card in user.cards] == ["", (
+        "The message changed after you approved and I can't tell whether this is still the same "
+        "place, so nothing was sent. Please check it once more.")]
+    assert len(mac.acts) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_recipient_in_a_field_counts_when_typing() -> None:
+    def mail(to: str) -> Look:
+        field = _part("to", "AXTextField", 90, 30, 300, 20, parent="w", label="To:", value=to)
+        return _with(_mail(), field, after="w")
+    mac, user = _Mac(mail("Ana"), mail("Ben")), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, REPLACE), mac, user)
+    assert mac.acts == [] and len(user.cards) == 2
+    mac, user = _Mac(mail("Ana")), _User(APPROVE)
+    await _run(_Model(OBSERVE, REPLACE, _done("Ready."), _done("Ready.")), mac, user)
+    assert len(mac.acts) == 1
 
 
 @pytest.mark.asyncio
