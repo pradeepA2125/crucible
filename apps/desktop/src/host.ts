@@ -33,6 +33,7 @@ import { projectFiles } from "./project-files.js";
 import type { Payload } from "./contract.js";
 import type { VoiceThread } from "./voice/host.js";
 import type { ThemeSettings } from "../../vscode-extension/src/theme-settings.js";
+import type { Approvals } from "./god-mode-protocol.js";
 import type { Answer, BackendReply, DriverProject, ProjectFacts, RequestOptions } from "./driver/bridge.js";
 import { DriverPoller, SCREEN_PATHS, type PollerPorts } from "./driver/poller.js";
 import type { ScreenHelper, ScreenHelperEvent, UserInputKind } from "./screen/helper.js";
@@ -59,8 +60,8 @@ export interface HostPorts {
   screenHelper?(onEvent: (event: ScreenHelperEvent, input?: UserInputKind) => void): ScreenHelper | null;
   /** The strip and the approval card shown while god mode acts in other apps. */
   screenSurface?: ScreenSurface;
-  /** The user's setting: spoken words may approve a card. Off without it. */
-  voiceApproval?(): boolean;
+  /** The user's setting: how a step gets their approval. A click without it. */
+  approvals?(): Approvals;
   /** When the user last came back to the Mac. */
   userBackSince?(): number;
   /** The user's setting: god mode hears only while the talk key is held. */
@@ -153,7 +154,7 @@ export function createProjectHost(ports: HostPorts) {
   let screenHelper: ScreenHelper | null = null;
   const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.((event, input) => screenControl.onHelperEvent(event, input)) ?? null;
   const screenControl = new ScreenControl({ helper: openScreen, log: ports.log, surface: ports.screenSurface ?? NO_SURFACE,
-    voiceApproval: () => ports.voiceApproval?.() ?? false, userBackSince: () => ports.userBackSince?.() ?? 0, isHoldToTalk: () => ports.isHoldToTalk?.() ?? false,
+    approvals: () => ports.approvals?.() ?? "click", userBackSince: () => ports.userBackSince?.() ?? 0, isHoldToTalk: () => ports.isHoldToTalk?.() ?? false,
     post: (path, body) => driverPort().request("POST", path, { body }) });
   const screenPoller = driver ? new DriverPoller({ ...pollerPorts((op, args) => screenControl.handle(op, args)),
     overtakes,

@@ -827,7 +827,7 @@ async def test_a_spoken_change_gives_the_users_words_not_the_models_reading(
         committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
         assert committed == {"action": "reply", "say": "I'll change it."}
         await _ended(tasks, tid)
-        assert decisions == [Decision("change", "but say 3:15")]
+        assert decisions == [Decision("change", "but say 3:15", by="voice")]
 
 
 @pytest.mark.asyncio

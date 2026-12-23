@@ -125,7 +125,7 @@ _DOUBTS = {"done": "", "no_change": ", but I saw nothing change",
 
 
 def sent_steps(actions: Sequence[ActionRecord]) -> list[ActionRecord]:
-    """The approved ones that were carried out, or may have been."""
+    """Those that need an approval and were carried out, or may have been."""
     return [action for action in actions
             if action.effect in NEEDS_APPROVAL and action.result in _DOUBTS]
 
@@ -142,12 +142,23 @@ def _without_retried_typing(
 
 
 def _approved_sentence(steps: Sequence[ActionRecord]) -> str:
+    unasked = [step for step in steps if step.approved_by == "setting"]
+    approved = [step for step in steps if step.approved_by != "setting"]
+    return " ".join(part for part in (
+        _named("With your approval", approved, "{} more approved step{} came after that."),
+        _named("Without asking you,", unasked,
+               "{} more step{} came after that, also without asking you.")) if part)
+
+
+def _named(how: str, steps: Sequence[ActionRecord], and_more: str) -> str:
+    if not steps:
+        return ""
     named = [f"I {'also ' if at else ''}{_what(step)}{_DOUBTS[step.result]}."
              for at, step in enumerate(steps[:_MAX_NAMED_STEPS])]
     more = len(steps) - _MAX_NAMED_STEPS
     if more > 0:
-        named.append(f"{more} more approved step{'s' if more > 1 else ''} came after that.")
-    return " ".join(["With your approval " + named[0], *named[1:]])
+        named.append(and_more.format(more, "s" if more > 1 else ""))
+    return " ".join([f"{how} {named[0]}", *named[1:]])
 
 
 def _sends(step: ActionRecord, *, has_draft: bool) -> Sent:

@@ -2,11 +2,10 @@ import { useEffect, useState } from "react";
 import type { GodModeChoices, GodModeSettings } from "../../../../../desktop/src/god-mode-protocol";
 import { BtnGhost, BtnPrimary } from "../../components/shared/buttons";
 import { CardShell } from "../../components/shared/CardShell";
-import { Switch } from "../../components/shared/Switch";
 import { vscode } from "../../vscodeApi";
 import { SectionHeader } from "../SectionHeader";
 import { FIELD } from "../ui";
-import { VoiceApprovalDialog } from "./VoiceApprovalDialog";
+import { ApprovalChoice } from "./ApprovalChoice";
 
 const post = (message: Record<string, unknown>) => vscode.postMessage(message as never);
 
@@ -15,7 +14,6 @@ const post = (message: Record<string, unknown>) => vscode.postMessage(message as
 export function GodModeSection() {
   const [settings, setSettings] = useState<GodModeSettings>();
   const [copying, setCopying] = useState(false);
-  const [isAsking, setAsking] = useState(false);
   useEffect(() => {
     const receive = (event: MessageEvent) => {
       if (event.data?.type === "desktop/godModeChoices") {
@@ -40,8 +38,6 @@ export function GodModeSection() {
   }, []);
   const setup = () => post({ type: "desktop/godModeOpenSetup" });
   const source = settings?.copyFrom;
-  // The switch shows what the app says is stored, never what was just clicked.
-  const setVoiceApproval = (voiceApproval: boolean) => post({ type: "desktop/godModeSettingsChange", voiceApproval });
 
   return <div>
     <SectionHeader title="God mode" description="Talk to every open project at once. God mode reads and drives your chats; it never edits files or runs commands itself." />
@@ -82,7 +78,7 @@ export function GodModeSection() {
     {settings && <div className="mt-3">
       <CardShell icon="waveform" title="Microphone">
         <div className="grid gap-2 px-3 pb-3 text-meta text-text-2">
-          {/* Shows what the app says is stored, as the switch below does. */}
+          {/* Shows what the app says is stored, as the choice below does. */}
           <select className={FIELD} aria-label="Microphone" value={settings.microphone}
             onChange={event => post({ type: "desktop/godModeSettingsChange", microphone: event.target.value })}>
             <option value="open">Always listening</option>
@@ -94,12 +90,8 @@ export function GodModeSection() {
       </CardShell>
     </div>}
     {settings && <div className="mt-3">
-      <CardShell icon="mic" title="Approve by voice" trailing={<Switch checked={settings.voiceApproval} label="Approve by voice"
-        onChange={next => { if (next) setAsking(true); else setVoiceApproval(false); }} />}>
-        <p className="px-3 pb-3 text-meta text-text-2">Say “send it”, “approve it” or “go for it” instead of clicking. Three seconds to cancel.</p>
-        {settings.voiceApprovalError && <p role="alert" className="px-3 pb-3 text-meta" style={{ color: "var(--danger)" }}>{settings.voiceApprovalError}</p>}
-      </CardShell>
+      <ApprovalChoice approvals={settings.approvals} error={settings.approvalsError}
+        onChange={approvals => post({ type: "desktop/godModeSettingsChange", approvals })} />
     </div>}
-    {isAsking && <VoiceApprovalDialog onClose={() => setAsking(false)} onAccept={() => { setAsking(false); setVoiceApproval(true); }} />}
   </div>;
 }

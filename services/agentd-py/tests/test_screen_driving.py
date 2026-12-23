@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import pytest
@@ -58,8 +58,12 @@ def _chat(draft: str = "", *more: dict[str, object], focused: str | None = "e1",
 
 class _Model:
     def __init__(self, *replies: Step | Exception, oneof: bool = False,
-                 anyof: bool = False) -> None:
+                 anyof: bool = False,
+                 check: Callable[[], Awaitable[object]] | None = None) -> None:
+        """`check` answers whether the user asked for a step."""
         self._replies = list(replies)
+        self._check = check
+        self.checks: list[dict[str, Any]] = []
         self.supports_vision = False
         self.supports_oneof_grammar = oneof
         self.supports_anyof_grammar = anyof
@@ -68,6 +72,10 @@ class _Model:
         self.private: list[bool] = []
 
     async def generate_json(self, **request: Any) -> dict[str, object]:
+        if request["schema_name"] == "asked_for":
+            self.checks.append(request)
+            assert self._check is not None and is_private_call()
+            return await self._check()  # type: ignore[return-value]  # a model can say anything
         self.payloads.append(request["user_payload"])
         self.schemas.append(request["schema"])
         self.private.append(is_private_call())
@@ -85,8 +93,11 @@ class _Mac(HostRequests):
     next scripted answer, then `ok`."""
 
     def __init__(self, *looks: Look | Exception, acts: list[Look | Exception] | None = None,
-                 on: Look | Exception | None = None) -> None:
+                 on: Look | Exception | None = None,
+                 modes: Sequence[object] | None = None) -> None:
+        """`modes`: how the user wants to be asked, each time it is read; the last one repeats."""
         super().__init__()
+        self.modes: list[object] = list(modes or ["click"])
         self._looks = list(looks)
         self._acts = list(acts or [])
         self._on = on or {}
@@ -101,6 +112,9 @@ class _Mac(HostRequests):
             answer = self._looks.pop(0) if len(self._looks) > 1 else self._looks[0]
             if not isinstance(answer, Exception):
                 answer = {**answer, "observation": self._count}
+        elif op == "screen.approvals":
+            mode = self.modes.pop(0) if len(self.modes) > 1 else self.modes[0]
+            answer = mode if isinstance(mode, Exception) else {"mode": mode}
         elif op == "screen.act":
             answer = self._acts.pop(0) if self._acts else {"ok": True}
         elif args == {"state": "on"}:
@@ -125,6 +139,7 @@ class _User:
         self._decisions = list(decisions)
         self.cards: list[ApprovalCard] = []
         self.is_card_open = False
+        self.let_through_cards: list[ApprovalCard] = []
         self.pauses = 0
         self.asked = asyncio.Event()
 
@@ -141,6 +156,10 @@ class _User:
             return decision
         finally:
             self.is_card_open = False
+
+    def let_through(self, card: ApprovalCard) -> Decision:
+        self.let_through_cards.append(card)
+        return Decision("approve", by="setting")
 
     async def while_paused(self) -> None:
         self.pauses += 1
@@ -169,13 +188,14 @@ def _done(summary: str = "All set.") -> Step:
 async def _run(model: _Model, mac: HostRequests, user: _User | None = None, *,
                mode: ScreenMode = "drive", steps: list[str] | None = None,
                records: list[ActionRecord] | None = None,
-               max_steps: int | None = None) -> ScreenOutcome:
+               max_steps: int | None = None, utterance: str = "tell Anna lunch is at noon",
+               marked: bool = False) -> ScreenOutcome:
     operator = ScreenOperator(
         mac, model, "test-model", gate=user or _User(), max_steps=max_steps,
         on_action=(records if records is not None else []).append)
     async with asyncio.timeout(10):  # a card too many would wait forever
-        return await operator.run("Tell Anna about lunch.", "tell Anna lunch is at noon", mode,
-                                  (steps if steps is not None else []).append)
+        return await operator.run("Tell Anna about lunch.", utterance, mode,
+                                  (steps if steps is not None else []).append, marked=marked)
 
 
 def _history(model: _Model, call: int = -1) -> list[dict[str, object]]:
@@ -211,7 +231,8 @@ async def test_a_send_waits_for_the_card_and_then_acts() -> None:
     assert mac.drives == ["on", "off"] and mac.calls[-1][1] == {"state": "off"}
     assert records == [
         ActionRecord(2, "type", "write", "Slack", "Message", "done", "AXTextArea"),
-        ActionRecord(3, "press", "outward", "Slack", "Send", "done", "AXButton")]
+        ActionRecord(3, "press", "outward", "Slack", "Send", "done", "AXButton",
+                     approved_by="click")]
     assert model.private == [True] * 4
 
 

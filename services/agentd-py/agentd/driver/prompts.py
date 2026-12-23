@@ -18,7 +18,7 @@ WHAT YOU CAN DO
 - operate_screen: start a task in the apps on the user's screen. Mode "read" looks at them to
   answer a question, "guide" highlights where something is, "drive" does something in an app:
   it opens apps, clicks and types. Before a step that sends, deletes or buys something, the
-  user is shown an approval card. stop_screen stops the task. screen_result returns what the
+  user is shown an approval card, unless they chose not to be asked. stop_screen stops the task. screen_result returns what the
   last one found or did.
 
 RULES

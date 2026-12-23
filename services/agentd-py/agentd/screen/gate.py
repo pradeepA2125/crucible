@@ -1,13 +1,14 @@
 """The user's side of one driving run: the approval card and its answer, taking over and handing
 back, and what the app's strip says.
 
-`ScreenGate.decide` is the only way to approve a step. An answer counts once, and only for the
-card that is open at that moment. Buying something is approved with a click, never by voice."""
+A step is approved by `ScreenGate.decide`, or by `let_through` when the user chose not to be asked
+and asked for the step themselves. An answer counts once, and only for the card that is open at
+that moment. Buying something is approved with a click, never by voice or by that choice."""
 from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from agentd.driver.requests import HostRequestError, HostRequests
@@ -121,7 +122,7 @@ class ScreenGate(ApprovalGate):
     # ------------------------------------------------------------ the user
 
     def decide(self, card_id: str, decision: Decision, by: AnsweredBy = "click") -> None:
-        """The user's answer to the open card. Nothing else approves a step."""
+        """The user's answer to the open card."""
         if decision.kind == "change" and (
                 not decision.text.strip() or len(decision.text) > MAX_CHANGE_CHARS):
             raise UnusableChange(f"a change needs a text of at most {MAX_CHANGE_CHARS} characters")
@@ -134,7 +135,7 @@ class ScreenGate(ApprovalGate):
             logger.info("[screen] approved by voice: %s", waiting.card.kind)
         self._open = None
         self._has_approved = self._has_approved or decision.kind == "approve"
-        waiting.answer.set_result(decision)
+        waiting.answer.set_result(replace(decision, by=by))
 
     def pause(self, reason: PauseReason) -> None:
         """The user took over. An open card stays as it is; the pause counts after it."""
@@ -188,6 +189,15 @@ class ScreenGate(ApprovalGate):
         await self._requests.call("screen.drive", {"state": "on"})
         self._show_driving()
         return decision
+
+    def let_through(self, card: ApprovalCard) -> Decision:
+        if self._is_closed:
+            raise RunStopped(STOPPED_WHILE_ACTING)
+        if card.kind == "buy":
+            raise ClickNeeded(card.id)
+        logger.info("[screen] approved by the setting: %s", card.kind)
+        self._has_approved = True
+        return Decision("approve", by="setting")
 
     async def while_paused(self) -> None:
         if not self._is_paused.is_set():

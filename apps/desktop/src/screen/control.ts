@@ -7,6 +7,7 @@
 import type { VoiceMeaning } from "@crucible/editor-client";
 import { z } from "zod";
 import type { Answer, BackendReply } from "../driver/bridge.js";
+import type { Approvals } from "../god-mode-protocol.js";
 import type { ScreenHelper, ScreenHelperEvent, ScreenRequestType, UserInputKind } from "./helper.js";
 import { BAD_ARGUMENTS, driveArgs, noArgs, screenOps, type ScreenHandler } from "./ops.js";
 import { cardView, screenRect, statusArgs, type CardView, type Countdown, type PauseReason, type ScreenRect, type Status, type StripView } from "./views.js";
@@ -45,9 +46,9 @@ export interface ScreenControlPorts {
   post(path: ScreenBackendPath, body: Record<string, unknown>): Promise<BackendReply>;
   helper(): ScreenHelper | null;
   surface: ScreenSurface;
-  /** The user's setting, off while they are away from the Mac. Asked at every use, so switching it
-   *  off counts at once. */
-  voiceApproval(): boolean;
+  /** The user's setting, "click" while they are away from the Mac. Asked at every use, so a change
+   *  counts at once. */
+  approvals(): Approvals;
   /** When the user last came back to the Mac. A card open then counts as shown anew, so words begun
    *  before that are not an answer to it. */
   userBackSince?(): number;
@@ -153,6 +154,7 @@ export class ScreenControl {
       case "screen.status": return Promise.resolve(this.showStatus(args));
       case "screen.card": return Promise.resolve(this.showCard(args));
       case "screen.card_clear": return Promise.resolve(this.closeCard(args));
+      case "screen.approvals": return Promise.resolve(this.tellApprovals(args));
       default: return this.carryOut(op, args);
     }
   }
@@ -259,7 +261,7 @@ export class ScreenControl {
       return say;
     }
     if (meaning === "change") return "";
-    const { kind } = card.view, canApprove = this.ports.voiceApproval() && this.isListening;
+    const { kind } = card.view, canApprove = this.canVoiceApprove() && this.isListening;
     if (meaning === "too_early") return canApprove && kind !== "buy" ? TOO_EARLY : TOO_EARLY_FOR_THE_CARD;
     if (!this.cardShown()) return USE_THE_CARD;
     if (meaning === "reject") {
@@ -311,7 +313,7 @@ export class ScreenControl {
   /** The user changed the setting, or came back to the Mac. Switched off, it ends a countdown at once; the hint follows. */
   voiceChoicesChanged(): void {
     if (!this.active) return;
-    if (!this.ports.voiceApproval()) this.endCountdown("the setting was switched off");
+    if (!this.canVoiceApprove()) this.endCountdown("the setting was switched off");
     this.render();
   }
 
@@ -344,7 +346,7 @@ export class ScreenControl {
   private tick(): void {
     const { counting, card } = this;
     if (!counting || !card) return;
-    if (!this.ports.voiceApproval()) { this.breakOff("the setting was switched off"); return; }
+    if (!this.canVoiceApprove()) { this.breakOff("the setting was switched off"); return; }
     const { left } = counting.countdown;
     if (left === 1) { void this.answer(card.view.id, "approve", { by: "voice" }); return; }
     counting.countdown = { ...counting.countdown, left: left === 3 ? 2 : 1 };
@@ -449,6 +451,16 @@ export class ScreenControl {
     if (this.isUserPaused) return "user_input";
     return this.isSecureInput ? "secure_input" : null;
   }
+
+  /** How the user wants to be asked. The backend asks for each step, and again right before one that
+   *  nobody was shown. */
+  private tellApprovals(args: Record<string, unknown>): Answer {
+    if (this.stopped) return STOPPED;
+    return noArgs.safeParse(args).success ? { ok: true, result: { mode: this.ports.approvals() } } : REFUSED;
+  }
+
+  /** Also in "Don't ask": the card is there because Crucible wasn't sure, and a yes settles that. */
+  private canVoiceApprove(): boolean { return this.ports.approvals() !== "click"; }
 
   private async drive(args: Record<string, unknown>): Promise<Answer> {
     const parsed = driveArgs.safeParse(args);
@@ -633,7 +645,7 @@ export class ScreenControl {
     try {
       const view = this.card && !this.card.isDecided ? this.card.view : null, countdown = this.counting?.countdown ?? null;
       this.ports.surface.status(this.strip(), countdown);
-      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.isListening && this.ports.voiceApproval(), this.ports.isHoldToTalk(), this.isListening,
+      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.isListening && this.canVoiceApprove(), this.ports.isHoldToTalk(), this.isListening,
         view !== null && !!this.card?.hasMissed);
       return true;
     } catch {

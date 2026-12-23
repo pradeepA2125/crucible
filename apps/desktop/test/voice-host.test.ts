@@ -698,7 +698,7 @@ describe("answering god mode's approval card by voice", () => {
           countdowns.push(countdown); hints.push(isVoice);
           if (posted.length) since = Date.now(); // it went with the answer, so it can only come back
         } },
-      log: () => {}, ...presence.ports(() => true), isHoldToTalk: () => false });
+      log: () => {}, ...presence.ports(() => "voice"), isHoldToTalk: () => false });
     await control.handle("screen.drive", { state: "on" });
     await control.handle("screen.card", { card: view });
     return { control, countdowns, posted, state, hints, presence };

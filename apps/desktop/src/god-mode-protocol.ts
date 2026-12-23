@@ -90,7 +90,7 @@ export const godModeWindowCommands: Record<string, z.ZodRawShape> = {
   "desktop/godModeEnter": {}, "desktop/godModeSettingsRead": {}, "desktop/godModeOpenSetup": {},
   "desktop/godModeOpenScreenAccess": {},
   "desktop/godModeCopySetup": { projectId },
-  "desktop/godModeSettingsChange": { voiceApproval: z.boolean().optional(), microphone: z.enum(["open", "hold"]).optional() },
+  "desktop/godModeSettingsChange": { approvals: z.enum(["click", "voice", "never"]).optional(), microphone: z.enum(["open", "hold"]).optional() },
   "desktop/godModeFrame": { main: rect, composerTop: z.number().int().min(0).max(100_000).nullable(), floating: z.boolean().optional() },
 };
 
@@ -116,10 +116,13 @@ export function godModeBounds(mode: "stage" | "bar", frame: GodModeFrame, window
 /** The macOS Accessibility permission screen control needs; `unavailable` when it can't be read,
  *  as in a build without the screen helper. */
 export type ScreenAccess = "granted" | "missing" | "unavailable";
-/** `voiceApproval`: spoken words may approve a card. `microphone`: always listening, or only while
+/** How a step that sends, deletes or shares gets the user's approval: a click on its card, also a
+ *  spoken yes, or none when the user asked for that very step. Paying always needs a click. */
+export type Approvals = "click" | "voice" | "never";
+/** `microphone`: always listening, or only while
  *  the talk key is held. The errors: why the last change of each will not last; else empty.
  *  Also sent by itself as `desktop/godModeChoices`, the answer to a change. */
-export interface GodModeChoices { voiceApproval: boolean; microphone: "open" | "hold"; voiceApprovalError: string; microphoneError: string }
+export interface GodModeChoices { approvals: Approvals; microphone: "open" | "hold"; approvalsError: string; microphoneError: string }
 /** Settings › God mode. `copyFrom` is the open project whose provider god mode may use. */
 export interface GodModeSettings extends GodModeChoices {
   enabled: boolean; runtime: boolean; provider: { backend: string; model: string } | null;

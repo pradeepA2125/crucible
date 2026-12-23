@@ -2,7 +2,8 @@
 ask the user where that is needed, act, and look at what came of it.
 
 Nothing `outward` or `destructive` happens without a decision from the gate, and only for the
-very thing the card showed."""
+very thing the card showed. In "Don't ask" the gate also lets through what the user asked for in
+their own words."""
 from __future__ import annotations
 
 import asyncio
@@ -15,6 +16,7 @@ from typing import Literal, Protocol, TypeVar
 from pydantic import BaseModel
 
 from agentd.driver.requests import HostRequestError, HostRequests
+from agentd.screen.asked_for import WasAskedFor
 from agentd.screen.belonging import Belonging, text_around_all
 from agentd.screen.cards import (
     ApprovalCard,
@@ -50,6 +52,7 @@ from agentd.screen.reading import (
     texts_inside,
 )
 from agentd.screen.run import (
+    CARRIED_OUT,
     ActionRecord,
     RunFailed,
     RunStopped,
@@ -91,6 +94,10 @@ _EARLIER_TRY = {
     "no_change": ("An earlier try went out, but nothing visible changed, so this may already "
                   "have happened. Check the app.")}
 
+_NOT_SURE_IT_WAS_ASKED = "I'm not sure you asked for this."
+_PAYING = "Paying always needs your click."
+_CHECKING = "Checking that you asked for this"
+
 _LOOK_FIRST = "Observe the app first: an action needs a listing to refer to."
 _NOT_A_FIELD = ("Only a text field can be typed into: AXTextField, AXTextArea, AXComboBox or "
                 "AXSearchField.")
@@ -108,8 +115,8 @@ _NOT_DONE = "Not carried out. The app says:"
 _ALL_TYPED = "The whole text is in the field, so don't type it again."
 _NONE_TYPED = "Nothing was typed: the field is as it was."
 _MAYBE_TYPED = "Part of the text may have been typed. Check the field."
-_NOT_FOUND = ("Not carried out: after the user approved, that control was no longer there or "
-              "could not be told from another one. Decide again what to do.")
+_NOT_FOUND = ("Not carried out: once it was approved, that control was no longer there or could "
+              "not be told from another one. Decide again what to do.")
 _ASKED_TO_CHANGE = ("Not carried out: the user saw this step and wants something changed first. "
                     "Their words are the last entry of user_changes.")
 
@@ -123,18 +130,27 @@ _STALE = frozenset({"window_changed", "gone"})
 class Decision:
     kind: Literal["approve", "reject", "change"]
     text: str = ""
+    by: Literal["click", "voice", "setting"] = "click"
 
 
 class ApprovalGate(Protocol):
-    """The user's side of a run. Either method may raise RunFailed or RunStopped, with the
+    """The user's side of a run. Any method may raise RunFailed or RunStopped, with the
     sentence the user hears, to end it. A HostRequestError ends it too."""
 
     async def ask(self, card: ApprovalCard) -> Decision:
         """Show the card and wait for the user's decision. Everything about the card is the
         gate's: resting the helper before it, closing it, and driving on after the decision."""
 
+    def let_through(self, card: ApprovalCard) -> Decision:
+        """Approve this step without showing its card: the user chose not to be asked, and asked
+        for it themselves."""
+
     async def while_paused(self) -> None:
         """Return once the user has given the control back."""
+
+
+class _Approvals(BaseModel):
+    mode: Literal["click", "voice", "never"]
 
 
 class _Acted(BaseModel):
@@ -155,6 +171,8 @@ class _Attempt:
     role: str = ""  # the control's
     result: str = "not_done"
     drafted_before: int | None = None  # the run's drafted_at before this one typed
+    approved_by: Literal["", "click", "voice", "setting"] = ""
+    card: ApprovalCard | None = None  # as it was approved
 
     @property
     def kind(self) -> str:
@@ -328,13 +346,17 @@ def _is_still_there(attempt: _Attempt, before: Observation, after: Observation) 
 def _count_expired(run: ScreenRun, attempt: _Attempt) -> None:
     """An approval that no longer counted because of what is around the control. The second one
     for the same control ends the run: a window that keeps changing would go on asking."""
-    control = (attempt.kind, attempt.role, attempt.target)
+    control = _control(attempt)
     run.expired[control] += 1
     if run.expired[control] < _MAX_EXPIRED:
         return
     more = "Nothing more" if sent_steps(run.actions) else "Nothing"
     raise RunFailed(f"The window keeps changing, so I stopped before {_acting_on(attempt)}. "
                     f"{more} was sent.")
+
+
+def _control(attempt: _Attempt) -> tuple[str, str, str]:
+    return attempt.kind, attempt.role, attempt.target
 
 
 def _acting_on(attempt: _Attempt) -> str:
@@ -390,10 +412,11 @@ def _doing(attempt: _Attempt) -> str:
 
 
 class Driver:
-    def __init__(self, requests: HostRequests, gate: ApprovalGate,
+    def __init__(self, requests: HostRequests, gate: ApprovalGate, was_asked_for: WasAskedFor,
                  on_action: Callable[[ActionRecord], None] | None = None) -> None:
         self._requests = requests
         self._gate = gate
+        self._was_asked_for = was_asked_for
         self._on_action = on_action
 
     async def switch_on(self) -> None:
@@ -434,7 +457,10 @@ class Driver:
 
     def _note(self, run: ScreenRun, attempt: _Attempt) -> None:
         record = ActionRecord(run.steps, attempt.kind, attempt.effect, attempt.app,
-                              attempt.target, attempt.result, attempt.role, _field_id(attempt))
+                              attempt.target, attempt.result, attempt.role, _field_id(attempt),
+                              attempt.approved_by)
+        if attempt.card is not None and attempt.result in CARRIED_OUT:
+            run.approved_cards.append(attempt.card)
         run.actions.append(record)
         if self._on_action is None:
             return
@@ -485,12 +511,16 @@ class Driver:
         return await self._act(run, attempt)
 
     async def _ask_first(self, run: ScreenRun, attempt: _Attempt) -> _Result | None:
-        """None once the user approved exactly what is there now."""
+        """None once exactly what is there now is approved."""
         look = attempt.look
         assert look is not None  # only opening an app goes without, and that never asks
-        card, had_doubt = self._card(run, attempt, look), False
+        card, had_doubt, was_shown = self._card(run, attempt, look), False, False
         while True:
-            decision = await _or_end(self._gate.ask(card))
+            # Once the user has seen it, the answer is theirs.
+            decision = (await _or_end(self._gate.ask(card)) if was_shown
+                        else await self._decision_on(run, attempt, card))
+            is_unasked = decision.by == "setting"
+            was_shown = was_shown or not is_unasked
             if decision.kind == "change":
                 attempt.result = "change_requested"
                 run.user_changes.append(decision.text.strip())
@@ -504,7 +534,9 @@ class Driver:
             run.look = fresh
             if step is None or fresh.observation is None:
                 self._note_expired(attempt, moved.failed or ("observation",))
-                if _is_still_there(attempt, look, fresh):
+                if is_unasked:
+                    run.unasked_expired[_control(attempt)] = _MAX_EXPIRED
+                elif _is_still_there(attempt, look, fresh):
                     _count_expired(run, attempt)
                 return _Result(_NOT_FOUND, fresh)
             elsewhere = _other_conversation(run, attempt.step, look, step, fresh)
@@ -514,13 +546,46 @@ class Driver:
                 attempt.effect = judged
             approved, card = card, self._card(run, attempt, look)
             if not elsewhere and approved.covers(card):
+                if is_unasked and await self._approvals() != "never":
+                    continue  # they want to be asked after all
+                attempt.approved_by, attempt.card = decision.by, card
                 return None
             self._note_expired(attempt, elsewhere or approved.changes_to(card))
+            if is_unasked:  # another place, or a doubt about it, is for the user to judge
+                run.unasked_expired[_control(attempt)] += _MAX_EXPIRED if elsewhere else 1
+                continue
             # A doubt only counts when the window changed again after it.
             if card.content == approved.content and (elsewhere != (DOUBT,) or had_doubt):
                 _count_expired(run, attempt)
             had_doubt = elsewhere == (DOUBT,)
             card = _with_note(card, _why_again(approved, card, elsewhere))
+
+    async def _decision_on(
+        self, run: ScreenRun, attempt: _Attempt, card: ApprovalCard,
+    ) -> Decision:
+        """The user's decision, or in "Don't ask" that they asked for this very step. All that
+        can go wrong there ends in the card."""
+        if await self._approvals() != "never":
+            return await _or_end(self._gate.ask(card))
+        if card.kind == "buy":
+            return await _or_end(self._gate.ask(_with_note(card, _PAYING)))
+        if (card.is_complete and run.unasked_expired[_control(attempt)] < _MAX_EXPIRED
+                and not any(card.is_repeat_of(earlier) for earlier in run.approved_cards)):
+            run.announce(_CHECKING)
+            was_asked_for = await self._was_asked_for(run, card)
+            if await self._approvals() != "never":
+                return await _or_end(self._gate.ask(card))
+            if was_asked_for:
+                return self._gate.let_through(card)
+        return await _or_end(self._gate.ask(_with_note(card, _NOT_SURE_IT_WAS_ASKED)))
+
+    async def _approvals(self) -> Literal["click", "voice", "never"]:
+        """How the user wants to be asked, at this moment."""
+        try:
+            return (await ask(self._requests, _Approvals, "screen.approvals", {})).mode
+        except HostRequestError as exc:
+            raise_if_stopped(exc)
+            return "click"
 
     @staticmethod
     def _note_expired(attempt: _Attempt, failed: tuple[str, ...]) -> None:

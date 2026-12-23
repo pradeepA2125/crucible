@@ -196,7 +196,7 @@ async def test_a_voice_may_reject_buying() -> None:
         asking = asyncio.create_task(gate.ask(_card(kind="buy")))
         await _until(lambda: gate.state == "waiting")
         gate.decide("c1", Decision("reject"), "voice")
-        assert await asking == Decision("reject")
+        assert await asking == Decision("reject", by="voice")
 
 
 @pytest.mark.asyncio
@@ -210,7 +210,7 @@ async def test_a_voice_approval_counts_once(caplog: pytest.LogCaptureFixture) ->
             gate.decide("c1", APPROVE, "voice")
             with pytest.raises(UnknownCard):
                 gate.decide("c1", APPROVE, "voice")
-            assert await asking == APPROVE
+            assert await asking == Decision("approve", by="voice")
     assert [r.getMessage() for r in caplog.records].count("[screen] approved by voice: send") == 1
     assert DRAFT not in caplog.text
 
@@ -377,7 +377,7 @@ def test_the_log_has_a_line_per_action(tmp_path: Path) -> None:
         tmp_path, _record(role="AXButton"), _record("cmd+shift+delete", action="key"))
     assert first.pop("at")
     assert first == {"step": 3, "action": "press", "effect": "outward", "app": "Slack",
-                     "target": "Send", "role": "AXButton", "result": "done"}
+                     "target": "Send", "role": "AXButton", "result": "done", "approved_by": ""}
     assert second["target"] == "cmd+shift+delete"
 
 
@@ -503,15 +503,15 @@ async def test_type_card_approve_sent(
             await _until(lambda: app.strip[-1] == ("idle", ""))
     assert (view["state"], view["card"]) == ("done", None)
     assert view["summary"] == "With your approval I pressed “Send” in Slack. Anna knows."
-    assert app.ops_but_looks == ["drive on", "act", "drive resting", "card", "card_clear",
-                                 "drive on", "act", "drive off"]
+    assert app.ops_but_looks == ["drive on", "act", "approvals", "drive resting", "card",
+                                 "card_clear", "drive on", "act", "drive off"]
     # The strip goes last, so nothing of this run stays on the screen.
     assert app.handled[-1][0] == "screen.status"
     assert app.strip[0] == ("driving", "")
     log = (session.log_folder / f"{task_id}.jsonl").read_text()
     lines = [json.loads(line) for line in log.splitlines()]
-    assert [(line["action"], line["result"]) for line in lines] == [
-        ("type", "done"), ("press", "done")]
+    assert [(line["action"], line["result"], line["approved_by"]) for line in lines] == [
+        ("type", "done", ""), ("press", "done", "click")]
     # Nothing that could be a message or a name stays on /live, also not the goal.
     assert (view["step"], view["goal"]) == ("", None)
     for private in (DRAFT, "Salary"):
@@ -552,7 +552,7 @@ async def test_an_approval_that_arrives_while_stopping_is_refused(tmp_path: Path
         assert len(session.app.of("screen.act")) == 1
 
 
-_TO_CARD = ["drive on", "act", "drive resting"]
+_TO_CARD = ["drive on", "act", "approvals", "drive resting"]
 
 
 @pytest.mark.asyncio

@@ -398,7 +398,7 @@ describe("a countdown, with the real control", () => {
   const wired = async () => {
     const hold = { isOn: false };
     const h = fixture(), post = vi.fn(async (_path: string, _body: Record<string, unknown>) => ({ status: 200, body: {} }));
-    const control = new ScreenControl({ post, helper: () => null, surface: h.windows, log: vi.fn(), voiceApproval: () => true, isHoldToTalk: () => hold.isOn });
+    const control = new ScreenControl({ post, helper: () => null, surface: h.windows, log: vi.fn(), approvals: () => "voice", isHoldToTalk: () => hold.isOn });
     h.wiring.control = control; control.listeningStarted();
     await control.handle("screen.status", { state: "driving", title: "Crucible is driving", detail: "" });
     await control.handle("screen.card", { card: card() });
@@ -548,7 +548,7 @@ describe("since when the card has been shown", () => {
   });
   it.each(["strip", "card"] as const)("the %s can't change the settings", async kind => {
     const h = fixture(); await h.showCard();
-    expect((await h.send(kind, { type: "desktop/godModeSettingsChange", voiceApproval: true })).error).toBe("This document only controls the screen task.");
+    expect((await h.send(kind, { type: "desktop/godModeSettingsChange", approvals: "never" })).error).toBe("This document only controls the screen task.");
   });
   it("Change… opened at the last moment ends a countdown", async () => {
     const h = fixture(), view = card(); await h.showCard(view);

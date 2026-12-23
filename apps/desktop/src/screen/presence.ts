@@ -1,5 +1,7 @@
+import type { Approvals } from "../god-mode-protocol.js";
+
 /** Whether the user is at their Mac. While its screen is locked or another user is in front, nobody
- *  could see a card or cancel, so voice approves nothing. */
+ *  could see a card or cancel, so nothing but a click approves. */
 type Away = "lock-screen" | "user-did-resign-active";
 
 export class UserPresence {
@@ -14,7 +16,7 @@ export class UserPresence {
   }
 
   /** The setting as it counts now: every reader of it goes through this. */
-  ports(voiceApproval: () => boolean): { voiceApproval(): boolean; userBackSince(): number } {
-    return { voiceApproval: () => this.away.size === 0 && voiceApproval(), userBackSince: () => this.backSince };
+  ports(approvals: () => Approvals): { approvals(): Approvals; userBackSince(): number } {
+    return { approvals: () => this.away.size === 0 ? approvals() : "click", userBackSince: () => this.backSince };
   }
 }

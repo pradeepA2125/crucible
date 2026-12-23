@@ -8,7 +8,7 @@ let post: ReturnType<typeof vi.fn>;
 beforeEach(async () => { post = (await import("../../vscodeApi")).vscode.postMessage as ReturnType<typeof vi.fn>; post.mockClear(); });
 const PROJECT = "a".repeat(64);
 const settings = (patch: Record<string, unknown> = {}) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: {
-  type: "desktop/godModeSettings", enabled: true, runtime: true, provider: null, copyFrom: null, error: "", screenAccess: "unavailable", voiceApproval: false, microphone: "open", voiceApprovalError: "", ...patch } })); });
+  type: "desktop/godModeSettings", enabled: true, runtime: true, provider: null, copyFrom: null, error: "", screenAccess: "unavailable", approvals: "click", microphone: "open", approvalsError: "", ...patch } })); });
 
 describe("Settings › God mode", () => {
   it("is a desktop section only, and only when god mode is on", () => {
@@ -89,63 +89,80 @@ describe("Settings › God mode", () => {
   });
 });
 
-describe("Settings › God mode › Approve by voice", () => {
+describe("Settings › God mode › how Crucible asks", () => {
   const choices = (patch: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", {
-    data: { type: "desktop/godModeChoices", voiceApproval: false, microphone: "open", voiceApprovalError: "", microphoneError: "", ...patch } })); });
+    data: { type: "desktop/godModeChoices", approvals: "click", microphone: "open", approvalsError: "", microphoneError: "", ...patch } })); });
   const changes = () => post.mock.calls.map(([message]) => message).filter(message => message.type === "desktop/godModeSettingsChange");
-  const toggle = () => screen.getByRole("switch", { name: "Approve by voice" });
+  const group = () => screen.getByRole("group", { name: "Before Crucible sends, deletes or shares something" });
+  const row = (name: string) => within(group()).getByRole("radio", { name: new RegExp(`^${name}`) });
+  const CLICK = "Ask me, I click(?! or)", VOICE = "Ask me, I click or say it", NEVER = "Don’t ask";
+  const checked = () => within(group()).getAllByRole("radio").filter(radio => (radio as HTMLInputElement).checked);
   const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
   it("is shown as the app has it, once it has said so", () => {
-    render(<GodModeSection />); expect(screen.queryByRole("switch")).toBeNull();
-    settings(); expect(toggle()).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByText("Say “send it”, “approve it” or “go for it” instead of clicking. Three seconds to cancel.")).toBeInTheDocument();
-    settings({ voiceApproval: true }); expect(toggle()).toHaveAttribute("aria-checked", "true");
+    render(<GodModeSection />); expect(screen.queryByRole("radio")).toBeNull();
+    settings(); expect(within(group()).getAllByRole("radio")).toHaveLength(3); expect(checked()).toEqual([row(CLICK)]);
+    settings({ approvals: "voice" }); expect(checked()).toEqual([row(VOICE)]);
+    settings({ approvals: "never" }); expect(checked()).toEqual([row(NEVER)]);
+    expect(group()).toHaveTextContent("Paying always needs your click.");
   });
 
-  it("turning it on asks first, every time, and changes nothing until the user accepts", () => {
-    render(<GodModeSection />); settings();
-    for (const count of [1, 2]) {
-      settings(); fireEvent.click(toggle());
-      const dialog = screen.getByRole("dialog", { name: "Approve by voice?" });
-      expect(dialog).toHaveTextContent("Crucible can’t tell who is speaking. Anyone near your Mac, or a voice in a call or video, could say “go for it” while a card is showing. Messages would go out as you, and things could be deleted.");
-      expect(dialog).toHaveTextContent("You get three seconds to cancel each time. Paying for something still needs a click.");
-      expect(screen.getByRole("button", { name: "Keep it off" })).toHaveFocus();
+  it.each([
+    [VOICE, "voice", "Approve by voice?", "I understand, turn it on",
+      ["Crucible can’t tell who is speaking, and it can mishear.", "Any way of saying yes counts", "You get three seconds to cancel each time. Paying for something still needs a click."]],
+    [NEVER, "never", "Stop asking before it acts?", "I understand, don’t ask",
+      ["Crucible sends, deletes and shares without asking when you told it to. It can get this wrong, and you can’t undo it.", "It still asks before paying, and when it isn’t sure that you asked for it. Except for paying, a spoken yes counts there too, and Crucible can’t tell who is speaking."]],
+  ])("%s warns first, every time, and changes nothing until the user accepts", (name, approvals, title, accept, texts) => {
+    render(<GodModeSection />);
+    // Also from the other one: neither acceptance stands for both.
+    for (const [count, before] of [[1, "click"], [2, approvals === "voice" ? "never" : "voice"], [3, "click"]] as const) {
+      settings({ approvals: before }); fireEvent.click(row(name));
+      const dialog = screen.getByRole("dialog", { name: title });
+      for (const text of texts) expect(dialog).toHaveTextContent(text);
+      expect(screen.getByRole("button", { name: "Leave it as it is" })).toHaveFocus();
       expect(changes()).toHaveLength(count - 1);
-      click("I understand, turn it on");
-      expect(changes()).toHaveLength(count); expect(changes().at(-1)).toEqual({ type: "desktop/godModeSettingsChange", voiceApproval: true });
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(toggle()).toHaveAttribute("aria-checked", "false"); // until the app says it is on
+      click(accept);
+      expect(changes()).toHaveLength(count); expect(changes().at(-1)).toEqual({ type: "desktop/godModeSettingsChange", approvals });
+      expect(screen.queryByRole("dialog")).toBeNull(); expect(row(name)).not.toBeChecked(); // until the app says so
     }
   });
 
-  it("Keep it off, Esc and a click beside it leave it off", () => {
+  it("teaches no phrase to say", () => {
     render(<GodModeSection />); settings();
-    fireEvent.click(toggle()); click("Keep it off"); expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(toggle()); fireEvent.keyDown(document.activeElement!, { key: "Escape" }); expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(toggle()); fireEvent.click(screen.getByRole("dialog").parentElement!); expect(screen.queryByRole("dialog")).toBeNull();
-    expect(changes()).toEqual([]);
+    for (const name of [VOICE, NEVER]) {
+      fireEvent.click(row(name)); expect(document.body.textContent).not.toMatch(/“|send it|approve it|go for it/i); click("Leave it as it is");
+    }
   });
 
-  it("turning it off asks nothing", () => {
-    render(<GodModeSection />); settings({ voiceApproval: true });
-    fireEvent.click(toggle());
-    expect(screen.queryByRole("dialog")).toBeNull(); expect(changes()).toEqual([{ type: "desktop/godModeSettingsChange", voiceApproval: false }]);
+  it("leaving it, Esc and a click beside the dialog change nothing", () => {
+    render(<GodModeSection />); settings();
+    for (const name of [VOICE, NEVER]) {
+      fireEvent.click(row(name)); click("Leave it as it is"); expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(row(name)); fireEvent.keyDown(document.activeElement!, { key: "Escape" }); expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(row(name)); fireEvent.click(screen.getByRole("dialog").parentElement!); expect(screen.queryByRole("dialog")).toBeNull();
+    }
+    expect(changes()).toEqual([]); expect(checked()).toEqual([row(CLICK)]);
+  });
+
+  it("going back to a click asks nothing", () => {
+    render(<GodModeSection />); settings({ approvals: "never" });
+    fireEvent.click(row(CLICK));
+    expect(screen.queryByRole("dialog")).toBeNull(); expect(changes()).toEqual([{ type: "desktop/godModeSettingsChange", approvals: "click" }]);
   });
 
   it("follows the quick answer to a change, which carries nothing else", () => {
     render(<GodModeSection />); settings({ screenAccess: "granted" });
-    choices({ voiceApproval: true });
-    expect(toggle()).toHaveAttribute("aria-checked", "true"); expect(screen.getByText("Screen control: on")).toBeInTheDocument();
+    choices({ approvals: "never" });
+    expect(row(NEVER)).toBeChecked(); expect(screen.getByText("Screen control: on")).toBeInTheDocument();
   });
 
   it("says in its own card that a change could not be saved, until one is", () => {
-    render(<GodModeSection />); settings({ voiceApproval: true });
-    const text = "Off until Crucible restarts. The change could not be saved.";
-    choices({ voiceApprovalError: text });
-    const card = toggle().closest(".mt-3") as HTMLElement;
+    render(<GodModeSection />); settings({ approvals: "voice" });
+    const text = "Counts until Crucible restarts. The change could not be saved.";
+    choices({ approvalsError: text });
+    const card = group().closest(".mt-3") as HTMLElement;
     expect(within(card).getByRole("alert")).toHaveTextContent(text); expect(screen.getAllByRole("alert")).toHaveLength(1);
-    settings({ voiceApprovalError: text }); expect(within(card).getByRole("alert")).toHaveTextContent(text);
+    settings({ approvalsError: text }); expect(within(card).getByRole("alert")).toHaveTextContent(text);
     choices({}); expect(screen.queryByRole("alert")).toBeNull();
   });
 

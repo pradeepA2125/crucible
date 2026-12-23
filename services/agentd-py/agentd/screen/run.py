@@ -6,12 +6,13 @@ import logging
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.reasoning.react_common import assistant_turn
+from agentd.screen.cards import ApprovalCard
 from agentd.screen.effects import Effect
 from agentd.screen.prompts import Observation, ScreenMode, one_line
 from agentd.trust.config import is_injection_defense_enabled
@@ -80,6 +81,8 @@ class ActionRecord:
     role: str = ""  # the control's; without it the name isn't repeated anywhere (names.py)
     # Of the field typed into. Holds screen text, so it is never logged or said.
     field_id: str = field(default="", compare=False, repr=False)
+    # Empty when it needed no approval or had none. "setting": the user chose not to be asked.
+    approved_by: Literal["", "click", "voice", "setting"] = ""
 
 
 @dataclass
@@ -89,6 +92,7 @@ class ScreenRun:
     mode: ScreenMode
     on_step: Callable[[str], None]
     system_prompt: str
+    is_goal_marked: bool = False  # whoever wrote the goal had read other text before
     history: list[dict[str, object]] = field(default_factory=list)
     look: Observation | None = None  # the latest
     steps: int = 0
@@ -109,6 +113,10 @@ class ScreenRun:
     was_claim_corrected: bool = False
     # Approvals that no longer counted, by step type, role and name of the control.
     expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
+    # Steps carried out after an approval, by their cards.
+    approved_cards: list[ApprovalCard] = field(default_factory=list)
+    # As `expired`, in "Don't ask": how often a yes of the check no longer counted.
+    unasked_expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     # The history entries that hold a listing, with what is left of them without it.
     _listings: list[tuple[dict[str, object], str]] = field(default_factory=list)
 

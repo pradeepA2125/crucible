@@ -67,7 +67,12 @@ _TYPES_SPACE = ("Note", "A space typed here can replace the selected text")
 _RELOADS = ("Note", "This can reload the page and lose the text")
 _OPEN_ADDRESS = "Open this address?"
 _NO_TEXT = "An item without text"
+_NO_NAME = "No name"
 _MAY_BE_MORE = "The window couldn't be read completely, so there may be more than this."
+
+# What only this module writes: an app's own field is called `Field “…”`.
+_DOUBTFUL_FACTS = frozenset({"Note", "Not shown", _UNKNOWN_CURSOR[0]})
+_DOUBTFUL_TEXTS = frozenset({_UNREADABLE, _NOT_SURE, _NO_TEXT, _NO_NAME})
 
 Fact = tuple[str, str]
 _JOINERS = re.compile("([\u200c\u200d])")
@@ -115,6 +120,38 @@ class ApprovalCard:
         asked = [self.kind, self.title, self.approve, self.reject, self.app, facts,
                  self.content, self.unlisted]
         return hashlib.sha256(json.dumps(asked).encode()).hexdigest()
+
+    @property
+    def is_complete(self) -> bool:
+        """Whether it shows all that the step affects, as far as can be told: nothing is cut,
+        unread, only counted or in doubt. What stands next to the control may be cut on the
+        card, since `to_check` has it in full."""
+        texts = [*self.content, *(value for label, value in self.facts if label != _NEXT_TO)]
+        return not (
+            self.note or self.belonging.was_cut or self.belonging.is_unclear
+            or self.belonging.has_hidden_doubt
+            or len(self.belonging.shown_without(())) > MAX_TEXT_CHARS
+            or any(label in _DOUBTFUL_FACTS for label, _ in self.facts)
+            or any(text in _DOUBTFUL_TEXTS or text.endswith((_SHORTENED, _MAYBE_INCOMPLETE))
+                   or _COUNTER_LINE.fullmatch(text) for text in texts))
+
+    def to_check(self) -> dict[str, object]:
+        """What the check in "Don't ask" is told about the step."""
+        facts = [[label, _visible(self.belonging.shown_without(())) if label == _NEXT_TO else value]
+                 for label, value in self.facts if label not in ("App", "Window")]
+        return {"kind": "step" if self.kind == "other" else self.kind, "question": self.title,
+                "app": self.app, "window": dict(self.facts).get("Window", ""), "facts": facts,
+                "content": list(self.content)}
+
+    def is_repeat_of(self, earlier: ApprovalCard) -> bool:
+        """Whether that step may have done this one already: the same again, or something that
+        can send where something was sent."""
+        window, was = (without_unread_count(dict(card.facts).get("Window", ""))
+                       for card in (self, earlier))
+        can_send_again = (earlier.kind in ("send", "share")
+                          and self.kind in ("send", "share", "other")
+                          and self.app == earlier.app and window == was)
+        return can_send_again or self.fingerprint() == earlier.fingerprint()
 
     def to_payload(self) -> dict[str, object]:
         return {"id": self.id, "kind": self.kind, "title": self.title, "approve": self.approve,
@@ -180,7 +217,7 @@ def _press_subject(
     names = control_names(target.element)
     if target.name and target.name not in names:
         names.append(target.name)
-    facts: list[Fact] = [("Button", _shown(", ".join(names)) if names else "No name")]
+    facts: list[Fact] = [("Button", _shown(", ".join(names)) if names else _NO_NAME)]
     own_names = control_names(element)
     if target.element.id != element.id and own_names:
         facts.append(("Pressed on", _shown(", ".join(own_names))))

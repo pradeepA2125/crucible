@@ -205,16 +205,17 @@ it("god mode's screen control: the helper's events reach the backend, and every 
 it("the card can be approved by voice only while the app's setting is on",async()=>{
  const dir=mkdtempSync(join(tmpdir(),"gm-voice-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
  const card={id:"c1",kind:"send",title:"Send this message?",approve:"Send",reject:"Don't send",app:"Slack",facts:[],content:["Hi"],rect:null,note:""};
- let isOn=false;const surface={status:vi.fn(),card:vi.fn()};
+ let approvals:"click"|"voice"|"never"="click";const surface={status:vi.fn(),card:vi.fn()};
  const voiced=()=>surface.card.mock.lastCall![2];
- const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface,voiceApproval:()=>isOn,userBackSince:()=>8e15});
+ const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface,approvals:()=>approvals,userBackSince:()=>8e15});
  try{
   h.screenControl.listeningStarted();
   await h.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);
-  isOn=true;h.screenControl.voiceChoicesChanged();expect(voiced()).toBe(true);expect(h.screenControl.cardShown()?.since).toBe(8e15);
+  approvals="voice";h.screenControl.voiceChoicesChanged();expect(voiced()).toBe(true);
+  approvals="never";expect(await h.screenControl.handle("screen.approvals",{})).toEqual({ok:true,result:{mode:"never"}});expect(h.screenControl.cardShown()?.since).toBe(8e15);
  }finally{await h.dispose();}
  const other=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface});
- try{other.screenControl.listeningStarted();await other.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);}finally{await other.dispose();}
+ try{expect(await other.screenControl.handle("screen.approvals",{})).toEqual({ok:true,result:{mode:"click"}});other.screenControl.listeningStarted();await other.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);}finally{await other.dispose();}
 });
 
 it("a stop from the backend interrupts a text being typed",async()=>{

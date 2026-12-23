@@ -11,6 +11,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Literal
 
 from agentd.chat.driven import framed_reading
@@ -21,6 +22,7 @@ from agentd.providers.contracts import ModelJsonTransport
 from agentd.providers.plan_access import describe_access_stop, find_access_stop
 from agentd.providers.side_calls import record_usage
 from agentd.reasoning.react_common import accepts_kwarg
+from agentd.screen.asked_for import was_asked_for
 from agentd.screen.driving import ApprovalGate, Driver
 from agentd.screen.names import name_or_kind
 from agentd.screen.prompts import (
@@ -115,7 +117,9 @@ class ScreenOperator:
         self._transport = transport
         self._model = model
         self._max_steps = max_steps
-        self._driver = Driver(requests, gate, on_action) if gate is not None else None
+        self._driver = Driver(
+            requests, gate, partial(was_asked_for, transport, model), on_action,
+        ) if gate is not None else None
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
                   on_step: Callable[[str], None], *, marked: bool = False) -> ScreenOutcome:
@@ -127,7 +131,8 @@ class ScreenOperator:
         run = ScreenRun(
             framed_reading(goal) if marked else goal, utterance, mode, on_step,
             system_prompt=screen_system_prompt(
-                mode, framed=marked or is_injection_defense_enabled(), marked=marked))
+                mode, framed=marked or is_injection_defense_enabled(), marked=marked),
+            is_goal_marked=marked)
         with private_call():  # its requests and replies hold what is on the screen
             if mode == "drive":
                 return await self._drive(run)

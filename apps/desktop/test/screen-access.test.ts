@@ -49,8 +49,8 @@ function settingsBranch(options: { driver?: { screenAccess(): Promise<string>; p
   const code = transformSync(`${constant}\nasync function run(payload){${branch}}`, { loader: "ts", target: "es2022" }).code;
   const calls: unknown[] = [];
   const driver = options.driver && { runtimeReady: () => true, providerSetup: async () => undefined, ...options.driver };
-  const choices = { voiceApproval: false, microphone: "open", voiceApprovalError: "" };
-  const godModePreferences = { read: () => ({ ...choices }), change: async (patch: Partial<typeof choices>) => { if (options.isDiskFull) { choices.voiceApprovalError = "The change could not be saved."; throw new Error("The disk is full."); } Object.assign(choices, JSON.parse(JSON.stringify(patch))); } };
+  const choices = { approvals: "click", microphone: "open", approvalsError: "" };
+  const godModePreferences = { read: () => ({ ...choices }), change: async (patch: Partial<typeof choices>) => { if (options.isDiskFull) { choices.approvalsError = "The change could not be saved."; throw new Error("The disk is full."); } Object.assign(choices, JSON.parse(JSON.stringify(patch))); } };
   const heard: string[] = [];
   const deps = {
     godModePreferences,
@@ -95,21 +95,21 @@ describe("Settings › God mode screen access in the main process", () => {
   });
 });
 
-describe("Settings › God mode approve by voice in the main process", () => {
+describe("Settings › God mode how Crucible asks in the main process", () => {
   const CHANGE = "desktop/godModeSettingsChange";
-  const driving = () => { const seen: boolean[] = [];
-    const driver = { screenAccess: async () => "granted", screenControl: { voiceChoicesChanged: () => { seen.push(h.choices.voiceApproval); } } };
+  const driving = () => { const seen: string[] = [];
+    const driver = { screenAccess: async () => "granted", screenControl: { voiceChoicesChanged: () => { seen.push(h.choices.approvals); } } };
     const h = settingsBranch({ driver }); return { ...h, seen }; };
 
   it("reports the choices with the rest", async () => {
     const h = driving(); await h.run("desktop/godModeSettingsRead");
-    expect(h.calls).toEqual([expect.objectContaining({ voiceApproval: false, microphone: "open" })]); expect(h.seen).toEqual([]);
+    expect(h.calls).toEqual([expect.objectContaining({ approvals: "click", microphone: "open" })]); expect(h.seen).toEqual([]);
   });
 
   it("stores a change, tells the open card after that, and answers with what it is now", async () => {
-    const h = driving(); await h.run(CHANGE, { voiceApproval: true }); await h.run(CHANGE, { voiceApproval: false });
-    expect(h.seen).toEqual([true, false]);
-    expect(h.calls).toEqual([true, false].map(voiceApproval => ({ type: "desktop/godModeChoices", voiceApproval, microphone: "open", voiceApprovalError: "" })));
+    const h = driving(); await h.run(CHANGE, { approvals: "never" }); await h.run(CHANGE, { approvals: "click" });
+    expect(h.seen).toEqual(["never", "click"]);
+    expect(h.calls).toEqual(["never", "click"].map(approvals => ({ type: "desktop/godModeChoices", approvals, microphone: "open", approvalsError: "" })));
   });
 
   it("a change of the microphone reaches the running session", async () => {
@@ -120,21 +120,21 @@ describe("Settings › God mode approve by voice in the main process", () => {
   it("says when it could not be saved, and tells the open card in that case too", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const changed = vi.fn(), h = settingsBranch({ isDiskFull: true, driver: { screenAccess: async () => "granted", screenControl: { voiceChoicesChanged: changed } } });
-    await h.run(CHANGE, { voiceApproval: true });
-    expect(changed).toHaveBeenCalledOnce(); expect(h.calls).toEqual([{ type: "desktop/godModeChoices", voiceApproval: false, microphone: "open", voiceApprovalError: "The change could not be saved." }]);
+    await h.run(CHANGE, { approvals: "never" });
+    expect(changed).toHaveBeenCalledOnce(); expect(h.calls).toEqual([{ type: "desktop/godModeChoices", approvals: "click", microphone: "open", approvalsError: "The change could not be saved." }]);
   });
 
   it("a change is answered without waiting for the Accessibility or the provider read", async () => {
     const never = () => new Promise<never>(() => {});
     const h = settingsBranch({ driver: { screenAccess: never, providerSetup: never, screenControl: { voiceChoicesChanged() {} } } });
-    await h.run(CHANGE, { voiceApproval: true });
-    expect(h.calls).toEqual([expect.objectContaining({ voiceApproval: true })]);
+    await h.run(CHANGE, { approvals: "never" });
+    expect(h.calls).toEqual([expect.objectContaining({ approvals: "never" })]);
   });
 
   it("only the settings page may change it", async () => {
     for (const document of ["desktop-app.html", "god-mode.html", "screen.html"]) {
-      const h = settingsBranch({ document }); await expect(h.run(CHANGE, { voiceApproval: true })).rejects.toThrow("Change God mode in Settings.");
-      expect(h.choices.voiceApproval).toBe(false);
+      const h = settingsBranch({ document }); await expect(h.run(CHANGE, { approvals: "never" })).rejects.toThrow("Change God mode in Settings.");
+      expect(h.choices.approvals).toBe("click");
     }
   });
 });
