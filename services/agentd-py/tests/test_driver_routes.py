@@ -115,7 +115,7 @@ class _Looking(ScreenOperator):
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
                   on_step: Callable[[str], None], *, marked: bool = False,
-                  approved_cards: object = None) -> ScreenOutcome:
+                  so_far: object = None) -> ScreenOutcome:
         self.started.set()
         try:
             await asyncio.Event().wait()

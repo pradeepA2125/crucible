@@ -22,7 +22,7 @@ from agentd.screen.prompts import (
     screen_step_schema,
     screen_system_prompt,
 )
-from agentd.screen.run import ActionRecord, RunStopped
+from agentd.screen.run import ActionRecord, RunStopped, StepsSoFar
 from agentd.screen.summary import claims_effect, finished_summary, is_unbacked_claim
 
 Step = dict[str, object]
@@ -189,13 +189,14 @@ async def _run(model: _Model, mac: HostRequests, user: _User | None = None, *,
                mode: ScreenMode = "drive", steps: list[str] | None = None,
                records: list[ActionRecord] | None = None,
                max_steps: int | None = None, utterance: str = "tell Anna lunch is at noon",
-               marked: bool = False) -> ScreenOutcome:
+               marked: bool = False, so_far: StepsSoFar | None = None) -> ScreenOutcome:
     operator = ScreenOperator(
         mac, model, "test-model", gate=user or _User(), max_steps=max_steps,
         on_action=(records if records is not None else []).append)
     async with asyncio.timeout(10):  # a card too many would wait forever
         return await operator.run("Tell Anna about lunch.", utterance, mode,
-                                  (steps if steps is not None else []).append, marked=marked)
+                                  (steps if steps is not None else []).append, marked=marked,
+                                  so_far=so_far)
 
 
 def _history(model: _Model, call: int = -1) -> list[dict[str, object]]:

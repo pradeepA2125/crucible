@@ -75,7 +75,7 @@ const TOO_EARLY = "The card has only just come up. Should I do what it says?";
 /** The same where a yes can't approve. */
 const TOO_EARLY_FOR_THE_CARD = "The card has only just come up. Say it again, or use the card.";
 export const USE_THE_CARD = "Please use the buttons on the card.";
-const PAYING = "Paying needs a click.";
+const PAYING = "This might cost money, so it needs your click.";
 const NOT_UNDERSTOOD = "I didn't get that. Say it again, or use the card.";
 const MAX_PHRASE_CHARS = 60;
 /** The user's words as the countdown shows them. */

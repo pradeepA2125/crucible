@@ -233,12 +233,21 @@ async def test_an_unusable_change_leaves_the_card_open(text: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_question_sends_nothing_and_takes_no_answer() -> None:
+async def test_a_cancelled_question_sends_nothing_and_takes_no_answer(
+        monkeypatch: pytest.MonkeyPatch) -> None:
     app = _App(HostRequests())
     gate = ScreenGate(app.lane)
+    show, shown = gate._show, asyncio.Event()
+
+    async def show_and_tell(card: ApprovalCard) -> None:
+        await show(card)
+        shown.set()
+    monkeypatch.setattr(gate, "_show", show_and_tell)
     async with _polling(app):
         asking = asyncio.create_task(gate.ask(_card()))
-        await _until(lambda: "card" in app.ops and app.strip != [])
+        # Not only until the app had the card: from here on the gate waits for the answer.
+        await shown.wait()
+        await _until(lambda: app.strip != [])
         handled = len(app.handled)
         asking.cancel()
         with pytest.raises(UnknownCard):  # before the task even heard of it
@@ -637,6 +646,22 @@ async def test_a_rejected_card_is_not_an_approved_step(monkeypatch: pytest.Monke
         asking = asyncio.create_task(gate.ask(_card()))
         await _until(lambda: gate.state == "waiting")
         gate.decide("c1", Decision("change", "Shorter"))
+        await asking
+        monkeypatch.setattr("agentd.screen.gate.CARD_TIMEOUT_SEC", 0.01)
+        with pytest.raises(RunFailed, match=f"^{NO_ANSWER}$"):
+            await gate.ask(_card("c2"))
+
+
+@pytest.mark.asyncio
+async def test_an_approval_that_was_not_carried_out_sent_nothing(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window had changed by the fresh look, and nobody answered the second card."""
+    app = _App(HostRequests())
+    gate = ScreenGate(app.lane)
+    async with _polling(app):
+        asking = asyncio.create_task(gate.ask(_card()))
+        await _until(lambda: gate.state == "waiting")
+        gate.decide("c1", APPROVE)
         await asking
         monkeypatch.setattr("agentd.screen.gate.CARD_TIMEOUT_SEC", 0.01)
         with pytest.raises(RunFailed, match=f"^{NO_ANSWER}$"):

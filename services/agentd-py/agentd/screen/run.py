@@ -13,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.reasoning.react_common import assistant_turn
 from agentd.screen.cards import ApprovalCard
-from agentd.screen.effects import Effect
+from agentd.screen.effects import CardKind, Effect
 from agentd.screen.prompts import Observation, ScreenMode, one_line
 from agentd.trust.config import is_injection_defense_enabled
 from agentd.trust.tool_output import frame_tool_output
@@ -86,6 +86,16 @@ class ActionRecord:
 
 
 @dataclass
+class StepsSoFar:
+    """What the user decided about the steps for the same words. All tasks for them share it
+    (ScreenTasks), so that starting again can't get around a card."""
+    # Steps carried out after an approval: none of them is done again unasked.
+    approved: list[ApprovalCard] = field(default_factory=list)
+    # The kind of step the user wants changed, until they approved it as it then was.
+    changed: CardKind | None = None
+
+
+@dataclass
 class ScreenRun:
     goal: str
     utterance: str
@@ -113,9 +123,7 @@ class ScreenRun:
     was_claim_corrected: bool = False
     # Approvals that no longer counted, by step type, role and name of the control.
     expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
-    # Steps carried out after an approval, by their cards. Shared by all runs for the same words
-    # (ScreenTasks), so that none of them does one of these again unasked.
-    approved_cards: list[ApprovalCard] = field(default_factory=list)
+    so_far: StepsSoFar = field(default_factory=StepsSoFar)
     # As `expired`, in "Don't ask": how often a yes of the check no longer counted.
     unasked_expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     # The history entries that hold a listing, with what is left of them without it.

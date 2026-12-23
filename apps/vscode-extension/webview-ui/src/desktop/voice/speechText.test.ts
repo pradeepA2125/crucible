@@ -20,7 +20,7 @@ describe("wordsForCard", () => {
   // Every sentence Crucible says around a card.
   const SAID = ["Should I do what the card says?", "The card has only just come up. Should I do what it says?",
     "The card has only just come up. Say it again, or use the card.", "I didn't get that. Say it again, or use the card.",
-    "I need your approval. Press “OK”? It's on the card.", "I can't change this step. The card is still open.", "Please use the buttons on the card.", "Paying needs a click.",
+    "I need your approval. Press “OK”? It's on the card.", "I can't change this step. The card is still open.", "Please use the buttons on the card.", "This might cost money, so it needs your click.",
     "That card has closed.", "Finish typing your change first.", "The message is waiting for you.", "I'll change it."];
   it.each(["Yes.", "No.", "Yes, go ahead.", "No, don't.", "Okay.", "Stop.", "Wait.", "Send it.", "Go on.", "Go ahead.", "Do it.", "Don't send it.", "Leave it."])("keeps %j right after any of them", words => {
     for (const said of SAID) expect(wordsForCard(words, said)).toBe(words);

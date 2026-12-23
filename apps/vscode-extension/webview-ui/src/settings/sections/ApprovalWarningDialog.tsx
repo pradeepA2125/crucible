@@ -9,13 +9,13 @@ const WARNINGS: Record<Exclude<Approvals, "click">, { title: string; risk: strin
   voice: {
     title: "Approve by voice?",
     risk: "Crucible can’t tell who is speaking, and it can mishear. Any way of saying yes counts, so anyone near your Mac, or a voice in a call or video, could approve a card that is showing. Messages would go out as you, and things could be deleted.",
-    protection: "You get three seconds to cancel each time. Paying for something still needs a click.",
+    protection: "You get three seconds to cancel each time. Paying needs a click, but Crucible may not recognise every payment.",
     accept: "I understand, turn it on",
   },
   never: {
     title: "Stop asking before it acts?",
-    risk: "Crucible sends, deletes and shares without asking when you told it to. It can get this wrong, and you can’t undo it.",
-    protection: "It still asks before paying, and when it isn’t sure that you asked for it. To find out, it sends your name and the step to your AI provider. Except for paying, a spoken yes counts on those cards too, and Crucible can’t tell who is speaking.",
+    risk: "Crucible sends, deletes, replaces and shares without asking when you told it to. It can get this wrong, and you can’t undo it.",
+    protection: "It still asks before paying, though it may not recognise every payment. It also asks when it isn’t sure that you asked for the step. To find out, it sends your name and the step to your AI provider. Except for paying, a spoken yes counts on those cards too, and Crucible can’t tell who is speaking.",
     accept: "I understand, don’t ask",
   },
 };

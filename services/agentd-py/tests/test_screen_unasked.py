@@ -14,11 +14,12 @@ from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.providers.plan_access import PlanUsageLimitReached
 from agentd.screen.asked_for import ASKED_FOR_SYSTEM
 from agentd.screen.cards import ApprovalCard, build_card
+from agentd.screen.conversation import DOUBT
 from agentd.screen.driving import Decision
 from agentd.screen.gate import ClickNeeded, ScreenGate
 from agentd.screen.prompts import Observation, screen_system_prompt
 from agentd.screen.reading import field_key, focused_element
-from agentd.screen.run import ActionRecord, RunStopped
+from agentd.screen.run import ActionRecord, RunStopped, StepsSoFar
 from agentd.screen.summary import ended_summary, finished_summary
 from tests.test_screen_conversation import DM, _part, chat
 from tests.test_screen_conversation import _with as _with_parts
@@ -44,6 +45,10 @@ from tests.test_screen_gate import _App, _polling, _until
 from tests.test_screen_gate import _card as _gate_card
 
 NOT_SURE = "I'm not sure you asked for this."
+UNKNOWN_STEP = "I can't tell what this step would do."
+MAY_INCLUDE_MORE = "I can't be sure what else this includes."
+MAY_BE_SENT = "I may already have sent something here."
+AFTER_A_CHANGE = "You asked for a change, so please check this once more."
 Check = Callable[[], Awaitable[object]]
 
 
@@ -122,7 +127,7 @@ async def test_any_other_step_gets_a_card_without_a_check(label: str) -> None:
     mac = _Mac(_chat(DRAFT, send=_button(label)), modes=["never"])
     model, user = _Model(OBSERVE, _press(), check=YES), _User(REJECT)
     await _run(model, mac, user)
-    assert [(card.kind, card.note) for card in user.cards] == [("other", NOT_SURE)]
+    assert [(card.kind, card.note) for card in user.cards] == [("other", UNKNOWN_STEP)]
     assert model.checks == [] and mac.acts == []
 
 
@@ -133,7 +138,7 @@ async def test_paying_is_never_checked_and_always_asked() -> None:
     await _run(model, mac, user)
     assert model.checks == [] and mac.acts == []
     assert [(card.kind, card.note) for card in user.cards] == [
-        ("buy", "Paying always needs your click.")]
+        ("buy", PAYING)]
 
 
 @pytest.mark.asyncio
@@ -219,7 +224,7 @@ async def test_the_choice_is_read_for_each_step() -> None:
 
 # ------------------------------------------------------------------ paying
 
-PAYING = "Paying always needs your click."
+PAYING = "This might cost money, so it needs your click."
 BUYING = [
     "Buy now", "Pay $49.99 now", "Place your order", "Place your order and pay",
     "Buy now with 1-Click", "Confirm and pay", "Complete purchase", "Complete your purchase now",
@@ -628,8 +633,9 @@ def _built(look: Look, step: Step) -> ApprovalCard:
 @pytest.mark.parametrize("marked", [False, True])
 async def test_the_check_gets_the_users_words_and_the_card(marked: bool) -> None:
     look = _chat(DRAFT, _element("e3", "AXTextField", "To", "anna@example.com", y=200))
-    mac, user = _Mac(look, modes=["never"]), _User(Decision("change", "say one"), REJECT)
-    model = _Model(OBSERVE, _press(), _press(), check=_says("no"))
+    mac = _Mac(look, look, look, {**look, "window": {"title": "Anna - Acme"}}, modes=["never"])
+    user = _User(Decision("change", "say one"), APPROVE, REJECT)
+    model = _Model(OBSERVE, _press(), _press(), OBSERVE, _press(), check=_says("no"))
     await _run(model, mac, user, marked=marked)
     first, second = (request["user_payload"] for request in model.checks)
     assert first["asked"] == "tell Anna lunch is at noon" and first["user_name"] == "Kim Example"
@@ -672,7 +678,9 @@ async def test_a_card_that_cannot_show_everything_is_asked_without_a_check(
     model = _Model(OBSERVE, _press(), check=YES)
     await _run(model, mac, user)
     assert model.checks == [] and mac.acts == []
-    assert [card.note.startswith(NOT_SURE) for card in user.cards] == [True]
+    assert [card.note for card in user.cards] == [
+        "The window couldn't be read completely, so there may be more than this."
+        if look["truncated"] else MAY_INCLUDE_MORE]
 
 
 @pytest.mark.asyncio
@@ -688,7 +696,7 @@ async def test_changed_content_is_checked_once_more_and_then_asked() -> None:
     await _run(model, mac, user)
     assert len(model.checks) == 2 and mac.acts == []
     assert [(card.content, card.note) for card in user.cards] == [
-        (("Lunch at three",), NOT_SURE)]
+        (("Lunch at three",), "This changed while I was checking.")]
 
 
 @pytest.mark.asyncio
@@ -711,6 +719,33 @@ async def test_a_control_that_was_gone_after_the_check_is_asked_about_next_time(
 
 
 @pytest.mark.asyncio
+async def test_a_place_that_cannot_be_told_apart_is_not_called_another_one(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agentd.screen.driving._other_conversation", lambda *_: (DOUBT,))
+    mac, user = _Mac(_chat(DRAFT), modes=["never"]), _User(REJECT)
+    await _run(_Model(OBSERVE, _press(), check=YES), mac, user)
+    assert [card.note for card in user.cards] == [
+        "I can't tell whether this is still the same place."]
+
+
+@pytest.mark.asyncio
+async def test_a_second_deletion_of_the_same_is_not_called_a_message() -> None:
+    look = _to_anna(send=_button("Delete"))
+    mac, user = _Mac(look, look, _chat(), look, modes=["never"]), _User(REJECT)
+    await _run(_Model(OBSERVE, _press(), OBSERVE, _press(), check=YES), mac, user)
+    assert [card.note for card in user.cards] == ["I may already have done this."]
+
+
+@pytest.mark.asyncio
+async def test_the_strip_no_longer_says_checking_after_the_answer() -> None:
+    steps: list[str] = []
+    mac, user = _Mac(_chat(DRAFT), _chat(DRAFT), _chat(), modes=["never"]), _User(APPROVE)
+    await _run(_Model(OBSERVE, _press(), _done(), check=_says("no")), mac, user, steps=steps)
+    at = steps.index("Checking that you asked for this")
+    assert steps[at + 1:at + 3] == ["Looking at the window again", "Pressing Send"]
+
+
+@pytest.mark.asyncio
 async def test_an_approved_card_that_changed_is_asked_again_and_never_checked() -> None:
     mac = _Mac(_chat(DRAFT), _chat("Lunch at one"), modes=["never"])
     model, user = _Model(OBSERVE, _press(), check=_says("no", "yes")), _User(APPROVE, REJECT)
@@ -727,7 +762,7 @@ async def test_a_second_send_in_the_same_place_is_asked_about(second: Step) -> N
     model = _Model(OBSERVE, _press(), second, check=YES)
     outcome = await _run(model, mac, user)
     assert len(model.checks) == 1 and len(mac.acts) == 1
-    assert [card.note for card in user.cards] == [NOT_SURE]
+    assert [card.note for card in user.cards] == [MAY_BE_SENT]
     assert outcome.summary == ("I didn't send it. The draft is still there. Before that, "
                                "without asking you, I pressed “Send” in Slack.")
 
@@ -925,13 +960,71 @@ async def test_a_yes_of_the_check_never_sends_to_somebody_who_was_not_named(titl
         "I can't tell that you named everyone who gets this."]
 
 
+NOT_NAMED = "I can't tell that you named everyone who gets this."
+
+
 @pytest.mark.asyncio
-async def test_a_name_in_what_the_user_changed_counts_but_not_one_in_the_goal() -> None:
-    look = _chat(DRAFT, title="Tom")
-    mac, user = _Mac(look, modes=["never"]), _User(Decision("change", "send it to Tom"))
-    model = _Model(OBSERVE, _press(), _press(), _done(), check=YES)
-    await _run(model, mac, user, utterance="tell him lunch is at noon")
-    assert len(user.cards) == 1 and len(mac.acts) == 1
+@pytest.mark.parametrize("change", ["make it more polite", "send it to Tom", "not Tom, Priya"])
+@pytest.mark.parametrize("title", ["Anna", "Tom"])
+async def test_a_changed_message_is_shown_before_it_is_sent(change: str, title: str) -> None:
+    before, after = _chat(DRAFT, title=title), _chat("Hello, lunch at noon?", title=title)
+    mac = _Mac(before, after, after, modes=["never"])
+    user = _User(Decision("change", change), REJECT)
+    model = _Model(OBSERVE, _press(), OBSERVE, _press(), check=_says("no", "yes"))
+    await _run(model, mac, user)
+    assert mac.acts == [] and user.let_through_cards == []
+    assert [(card.content, card.note) for card in user.cards][1:] == [
+        (("Hello, lunch at noon?",), AFTER_A_CHANGE)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("way", ["press", "return"])
+async def test_only_an_approved_card_of_that_step_ends_it(way: str) -> None:
+    anna, empty = _to_anna(), _to_anna("")
+    delete = _to_anna(send=_button("Delete"))
+    other = _to_anna("And bring cake", title="Anna and Kim")
+    send = _press() if way == "press" else _key("return")
+    # Asked for a change; a deletion is approved; then the message, and later another one.
+    mac = _Mac(anna, delete, delete, anna, anna, anna, other, other, other, empty, modes=["never"])
+    user = _User(Decision("change", "shorter"), APPROVE, APPROVE)
+    model = _Model(OBSERVE, send, OBSERVE, _press(), OBSERVE, send, OBSERVE, _press(), _done(),
+                   check=_says("no", "yes"))
+    await _run(model, mac, user, utterance="tell Anna, and Anna and Kim, and delete it")
+    assert [(card.kind, card.note) for card in user.cards] == [
+        ("send", NOT_SURE), ("delete", AFTER_A_CHANGE), ("send", AFTER_A_CHANGE)]
+    assert [card.content for card in user.let_through_cards] == [("And bring cake",)]
+
+
+@pytest.mark.asyncio
+async def test_a_message_is_shown_after_a_change_to_the_text_that_is_put_in() -> None:
+    theirs, ours = _chat("Their own notes"), _chat("Lunch at one")
+    mac = _Mac(theirs, theirs, theirs, ours, ours, modes=["never"])
+    user = _User(Decision("change", "say one"), APPROVE, REJECT)
+    replacing = _type("Lunch at one", replace=True)
+    await _run(_Model(OBSERVE, replacing, replacing, _press(), check=_says("no", "yes")), mac, user)
+    assert [(card.kind, card.note) for card in user.cards][1:] == [
+        ("replace", AFTER_A_CHANGE), ("send", AFTER_A_CHANGE)]
+
+
+@pytest.mark.asyncio
+async def test_a_change_counts_for_every_task_with_the_same_words() -> None:
+    so_far = StepsSoFar()
+    for user in (_User(Decision("change", "shorter")), _User(REJECT)):
+        mac = _Mac(_chat(DRAFT), modes=["never"])
+        await _run(_Model(OBSERVE, _press(), _done(), check=_says("no" if so_far.changed is None
+                          else "yes")), mac, user, so_far=so_far)
+        assert len(user.cards) == 1 and mac.acts == []
+    assert user.cards[0].note == AFTER_A_CHANGE
+
+
+@pytest.mark.asyncio
+async def test_a_name_in_a_change_or_in_the_goal_names_nobody() -> None:
+    anna, tom = _chat(DRAFT), _chat("Lunch at one", title="Tom")
+    mac = _Mac(anna, anna, anna, tom, modes=["never"])
+    user = _User(Decision("change", "not Tom, Anna"), APPROVE, REJECT)
+    model = _Model(OBSERVE, _press(), _press(), OBSERVE, _press(), check=_says("no", "yes"))
+    await _run(model, mac, user)
+    assert [card.note for card in user.cards][1:] == [AFTER_A_CHANGE, NOT_NAMED]
 
 
 def test_an_unlisted_part_makes_a_card_incomplete() -> None:

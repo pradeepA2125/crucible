@@ -1,0 +1,212 @@
+[
+  {
+    "id": "card-1",
+    "kind": "send",
+    "title": "Send this message?",
+    "approve": "Send",
+    "reject": "Don't send",
+    "app": "Slack",
+    "facts": [
+      [
+        "App",
+        "Slack"
+      ],
+      [
+        "Window",
+        "Anna"
+      ],
+      [
+        "Button",
+        "Send"
+      ]
+    ],
+    "content": [
+      "Lunch at noon tomorrow"
+    ],
+    "rect": {
+      "x": 10,
+      "y": 100,
+      "width": 300,
+      "height": 40
+    },
+    "note": "",
+    "needs_click": false
+  },
+  {
+    "id": "card-2",
+    "kind": "delete",
+    "title": "Delete this?",
+    "approve": "Delete",
+    "reject": "Keep",
+    "app": "Slack",
+    "facts": [
+      [
+        "App",
+        "Slack"
+      ],
+      [
+        "Window",
+        "Anna"
+      ],
+      [
+        "Button",
+        "Delete"
+      ],
+      [
+        "Field “Message”",
+        "Lunch at noon tomorrow"
+      ]
+    ],
+    "content": [],
+    "rect": {
+      "x": 10,
+      "y": 100,
+      "width": 300,
+      "height": 40
+    },
+    "note": "",
+    "needs_click": false
+  },
+  {
+    "id": "card-3",
+    "kind": "replace",
+    "title": "Replace this text?",
+    "approve": "Replace",
+    "reject": "Keep",
+    "app": "Slack",
+    "facts": [
+      [
+        "App",
+        "Slack"
+      ],
+      [
+        "Window",
+        "Anna"
+      ],
+      [
+        "Field",
+        "Message"
+      ],
+      [
+        "New text",
+        "Lunch at noon tomorrow"
+      ]
+    ],
+    "content": [
+      "Their own notes"
+    ],
+    "rect": {
+      "x": 10,
+      "y": 0,
+      "width": 300,
+      "height": 40
+    },
+    "note": "",
+    "needs_click": false
+  },
+  {
+    "id": "card-4",
+    "kind": "buy",
+    "title": "Pay for this?",
+    "approve": "Pay",
+    "reject": "Don't pay",
+    "app": "Slack",
+    "facts": [
+      [
+        "App",
+        "Slack"
+      ],
+      [
+        "Window",
+        "Anna"
+      ],
+      [
+        "Button",
+        "Buy now"
+      ],
+      [
+        "Field “Message”",
+        "Lunch at noon tomorrow"
+      ]
+    ],
+    "content": [],
+    "rect": {
+      "x": 10,
+      "y": 100,
+      "width": 300,
+      "height": 40
+    },
+    "note": "The window couldn't be read completely, so there may be more than this.",
+    "needs_click": true
+  },
+  {
+    "id": "card-5",
+    "kind": "share",
+    "title": "Share this?",
+    "approve": "Share",
+    "reject": "Don't share",
+    "app": "Slack",
+    "facts": [
+      [
+        "App",
+        "Slack"
+      ],
+      [
+        "Window",
+        "Anna"
+      ],
+      [
+        "Button",
+        "Share"
+      ],
+      [
+        "Field “Message”",
+        "Lunch at noon tomorrow"
+      ]
+    ],
+    "content": [],
+    "rect": {
+      "x": 10,
+      "y": 100,
+      "width": 300,
+      "height": 40
+    },
+    "note": "",
+    "needs_click": false
+  },
+  {
+    "id": "card-6",
+    "kind": "other",
+    "title": "Press “Continue”?",
+    "approve": "Press it",
+    "reject": "Don't",
+    "app": "Slack",
+    "facts": [
+      [
+        "App",
+        "Slack"
+      ],
+      [
+        "Window",
+        "Anna"
+      ],
+      [
+        "Button",
+        "Continue"
+      ],
+      [
+        "Field “Message”",
+        "Lunch at noon tomorrow"
+      ]
+    ],
+    "content": [],
+    "rect": {
+      "x": 10,
+      "y": 100,
+      "width": 300,
+      "height": 40
+    },
+    "note": "",
+    "needs_click": false
+  }
+]

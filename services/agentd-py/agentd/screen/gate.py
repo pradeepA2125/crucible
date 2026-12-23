@@ -114,7 +114,7 @@ class ScreenGate(ApprovalGate):
         self._step = ""
         self._open: _OpenCard | None = None
         self._is_closed = False
-        self._has_approved = False  # some step of this run
+        self._has_sent = False  # some approved step of this run was carried out, or may have been
         self._is_paused = asyncio.Event()
         self._is_free = asyncio.Event()
         self._is_free.set()
@@ -134,7 +134,6 @@ class ScreenGate(ApprovalGate):
                 raise ClickNeeded(card_id)
             logger.info("[screen] approved by voice: %s", waiting.card.kind)
         self._open = None
-        self._has_approved = self._has_approved or decision.kind == "approve"
         waiting.answer.set_result(replace(decision, by=by))
 
     def pause(self, reason: PauseReason) -> None:
@@ -168,6 +167,10 @@ class ScreenGate(ApprovalGate):
         self._step = step
         self._show_driving()
 
+    def note_sent(self) -> None:
+        """An approved step was carried out, or may have been."""
+        self._has_sent = True
+
     def close(self) -> None:
         """The run is being stopped: from now on no answer counts."""
         self._is_closed = True
@@ -197,7 +200,6 @@ class ScreenGate(ApprovalGate):
         if not card.can_go_unasked:
             raise ClickNeeded(card.id)
         logger.info("[screen] approved by the setting: %s", card.kind)
-        self._has_approved = True
         return Decision("approve", by="setting")
 
     async def while_paused(self) -> None:
@@ -230,7 +232,7 @@ class ScreenGate(ApprovalGate):
             self._open = None
         if decision is None:
             # Failed, not stopped: a stop by the user is silent, and this must be heard.
-            raise RunFailed(NO_ANSWER_THIS_TIME if self._has_approved else NO_ANSWER)
+            raise RunFailed(NO_ANSWER_THIS_TIME if self._has_sent else NO_ANSWER)
         return decision
 
     async def _show(self, card: ApprovalCard) -> None:

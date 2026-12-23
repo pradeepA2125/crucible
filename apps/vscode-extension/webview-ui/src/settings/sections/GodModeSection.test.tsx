@@ -93,7 +93,7 @@ describe("Settings › God mode › how Crucible asks", () => {
   const choices = (patch: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", {
     data: { type: "desktop/godModeChoices", approvals: "click", microphone: "open", approvalsError: "", microphoneError: "", ...patch } })); });
   const changes = () => post.mock.calls.map(([message]) => message).filter(message => message.type === "desktop/godModeSettingsChange");
-  const group = () => screen.getByRole("group", { name: "Before Crucible sends, deletes or shares something" });
+  const group = () => screen.getByRole("group", { name: "Before Crucible sends, deletes, replaces or shares something" });
   const row = (name: string) => within(group()).getByRole("radio", { name: new RegExp(`^${name}`) });
   const CLICK = "Ask me, I click(?! or)", VOICE = "Ask me, I click or say it", NEVER = "Don’t ask";
   const checked = () => within(group()).getAllByRole("radio").filter(radio => (radio as HTMLInputElement).checked);
@@ -104,14 +104,14 @@ describe("Settings › God mode › how Crucible asks", () => {
     settings(); expect(within(group()).getAllByRole("radio")).toHaveLength(3); expect(checked()).toEqual([row(CLICK)]);
     settings({ approvals: "voice" }); expect(checked()).toEqual([row(VOICE)]);
     settings({ approvals: "never" }); expect(checked()).toEqual([row(NEVER)]);
-    expect(group()).toHaveTextContent("Paying always needs your click.");
+    expect(group()).toHaveTextContent("Paying needs your click, but Crucible may not recognise every payment.");
   });
 
   it.each([
     [VOICE, "voice", "Approve by voice?", "I understand, turn it on",
-      ["Crucible can’t tell who is speaking, and it can mishear.", "Any way of saying yes counts", "You get three seconds to cancel each time. Paying for something still needs a click."]],
+      ["Crucible can’t tell who is speaking, and it can mishear.", "Any way of saying yes counts", "You get three seconds to cancel each time. Paying needs a click, but Crucible may not recognise every payment."]],
     [NEVER, "never", "Stop asking before it acts?", "I understand, don’t ask",
-      ["Crucible sends, deletes and shares without asking when you told it to. It can get this wrong, and you can’t undo it.", "It still asks before paying, and when it isn’t sure that you asked for it. To find out, it sends your name and the step to your AI provider. Except for paying, a spoken yes counts on those cards too, and Crucible can’t tell who is speaking."]],
+      ["Crucible sends, deletes, replaces and shares without asking when you told it to. It can get this wrong, and you can’t undo it.", "It still asks before paying, though it may not recognise every payment. It also asks when it isn’t sure that you asked for the step. To find out, it sends your name and the step to your AI provider. Except for paying, a spoken yes counts on those cards too, and Crucible can’t tell who is speaking."]],
   ])("%s warns first, every time, and changes nothing until the user accepts", (name, approvals, title, accept, texts) => {
     render(<GodModeSection />);
     // Also from the other one: neither acceptance stands for both.

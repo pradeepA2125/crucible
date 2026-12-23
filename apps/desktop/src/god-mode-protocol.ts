@@ -117,7 +117,7 @@ export function godModeBounds(mode: "stage" | "bar", frame: GodModeFrame, window
  *  as in a build without the screen helper. */
 export type ScreenAccess = "granted" | "missing" | "unavailable";
 /** How a step that sends, deletes or shares gets the user's approval: a click on its card, also a
- *  spoken yes, or none when the user asked for that very step. Paying always needs a click. */
+ *  spoken yes, or none when the user asked for that very step. What Crucible takes for paying needs a click. */
 export type Approvals = "click" | "voice" | "never";
 /** `microphone`: always listening, or only while
  *  the talk key is held. The errors: why the last change of each will not last; else empty.

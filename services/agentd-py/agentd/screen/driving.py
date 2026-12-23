@@ -25,7 +25,7 @@ from agentd.screen.cards import (
     what_they_belong_to,
 )
 from agentd.screen.conversation import DOUBT, conversation_changes
-from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord
+from agentd.screen.effects import CardKind, Effect, classify, may_end_a_draft, parse_chord
 from agentd.screen.names import name_or_kind, repeatable_name
 from agentd.screen.paying import raised_if_it_may_pay
 from agentd.screen.prompts import (
@@ -98,9 +98,16 @@ _EARLIER_TRY = {
 
 _NOT_SURE_IT_WAS_ASKED = "I'm not sure you asked for this."
 _NOT_NAMED = "I can't tell that you named everyone who gets this."
+_UNKNOWN_STEP = "I can't tell what this step would do."
+_MAY_INCLUDE_MORE = "I can't be sure what else this includes."
+_MAY_BE_SENT = "I may already have sent something here."
+_MAY_BE_DONE = "I may already have done this."
+_AFTER_A_CHANGE = "You asked for a change, so please check this once more."
+_CHANGED_WHILE_CHECKING = "This changed while I was checking."
 _MOVED_WHILE_CHECKING = "This changed to another conversation or window while I was checking."
-_PAYING = "Paying always needs your click."
+_PAYING = "This might cost money, so it needs your click."
 _CHECKING = "Checking that you asked for this"
+_LOOKING_AGAIN = "Looking at the window again"
 
 _LOOK_FIRST = "Observe the app first: an action needs a listing to refer to."
 _NOT_A_FIELD = ("Only a text field can be typed into: AXTextField, AXTextArea, AXComboBox or "
@@ -465,7 +472,7 @@ class Driver:
                               attempt.target, attempt.result, attempt.role, _field_id(attempt),
                               attempt.approved_by)
         if attempt.card is not None and attempt.result in CARRIED_OUT:
-            run.approved_cards.append(attempt.card)
+            run.so_far.approved.append(attempt.card)
         run.actions.append(record)
         if self._on_action is None:
             return
@@ -528,10 +535,13 @@ class Driver:
             if decision.kind == "change":
                 attempt.result = "change_requested"
                 run.user_changes.append(decision.text.strip())
+                run.so_far.changed = card.kind
                 return _Result(_ASKED_TO_CHANGE, has_looked=False)
             if decision.kind != "approve":
                 attempt.result = "rejected"
                 raise RunStopped(NOT_SENT if card.kind == "send" else LEFT_ALONE)
+            if not is_unasked:
+                run.announce(_LOOKING_AGAIN)
             fresh = await look_at(self._requests, look.app.bundle_id or look.app.name)
             moved = _moved_to(run, attempt.step, look, fresh)
             step = moved.step
@@ -552,12 +562,16 @@ class Driver:
             if not elsewhere and approved.covers(card):
                 if is_unasked and await self._approvals() != "never":
                     continue  # they want to be asked after all
+                if not is_unasked and _shows_the_change(card, run.so_far.changed):
+                    run.so_far.changed = None
                 attempt.approved_by, attempt.card = decision.by, card
                 return None
             self._note_expired(attempt, elsewhere or approved.changes_to(card))
             if is_unasked:  # another place, or a doubt about it, is for the user to judge
                 run.unasked_expired[_control(attempt)] += _MAX_EXPIRED if elsewhere else 1
-                doubt = _MOVED_WHILE_CHECKING if elsewhere else ""
+                doubt = "" if not elsewhere else (
+                    f"{_NOT_SURE_IT_IS_THE_SAME}." if elsewhere == (DOUBT,)
+                    else _MOVED_WHILE_CHECKING)
                 continue
             # A doubt only counts when the window changed again after it.
             if card.content == approved.content and (elsewhere != (DOUBT,) or had_doubt):
@@ -572,31 +586,40 @@ class Driver:
         can go wrong there ends in the card, which says why; `doubt` is a reason known before."""
         if await self._approvals() != "never":
             return await _or_end(self._gate.ask(card))
-        doubt = doubt or self._reason_to_ask(run, attempt, card)
-        if not doubt:
+        reason = doubt or self._reason_to_ask(run, attempt, card)
+        if reason is None:
             run.announce(_CHECKING)
             was_asked_for = await self._was_asked_for(run, card)
             if await self._approvals() != "never":
                 return await _or_end(self._gate.ask(card))
             if was_asked_for:
                 return self._gate.let_through(card)
-            doubt = _NOT_SURE_IT_WAS_ASKED
-        return await _or_end(self._gate.ask(_with_note(card, doubt)))
+            reason = _NOT_SURE_IT_WAS_ASKED
+        return await _or_end(self._gate.ask(_with_note(card, reason)))
 
     @staticmethod
-    def _reason_to_ask(run: ScreenRun, attempt: _Attempt, card: ApprovalCard) -> str:
-        """What code alone can tell, before a model is asked. Empty when nothing speaks against."""
+    def _reason_to_ask(run: ScreenRun, attempt: _Attempt, card: ApprovalCard) -> str | None:
+        """What code alone can tell, before a model is asked: what the card says about why it is
+        shown, empty when its own note does. None when nothing speaks against."""
         if card.needs_click:
             return _PAYING
-        if (not card.can_go_unasked or not card.is_complete
-                or run.unasked_expired[_control(attempt)] >= _MAX_EXPIRED
-                or any(card.is_repeat_of(earlier) for earlier in run.approved_cards)):
-            return _NOT_SURE_IT_WAS_ASKED
+        if run.so_far.changed is not None:
+            return _AFTER_A_CHANGE
+        if not card.can_go_unasked:
+            return _UNKNOWN_STEP
+        if card.note:
+            return ""
+        if run.unasked_expired[_control(attempt)] >= _MAX_EXPIRED:
+            return _CHANGED_WHILE_CHECKING
+        if any(card.is_repeat_of(earlier) for earlier in run.so_far.approved):
+            return _MAY_BE_SENT if card.kind in ("send", "share") else _MAY_BE_DONE
+        if not card.is_complete:
+            return _MAY_INCLUDE_MORE
         if card.kind in ("send", "share") and not (attempt.look and are_recipients_named(
-                attempt.look, (run.utterance, *run.user_changes), user_name(),
+                attempt.look, (run.utterance,), user_name(),
                 is_message=card.kind == "send")):
             return _NOT_NAMED
-        return ""
+        return None
 
     async def _approvals(self) -> Literal["click", "voice", "never"]:
         """How the user wants to be asked, at this moment."""
@@ -770,6 +793,12 @@ def _check_text(step: dict[str, object], element: Element) -> None:
         raise UnusableReply(_NOT_A_FIELD, step)
     if _LINE_BREAK.search(str(step["text"])) and element.role != "AXTextArea":
         raise UnusableReply(_NO_LINE_BREAK, step)
+
+
+def _shows_the_change(card: ApprovalCard, changed: CardKind | None) -> bool:
+    """Whether this card showed the user what became of the change they asked for. After one to a
+    text that is put in, that is the card which sends it."""
+    return card.kind in ("send", "share") if changed == "replace" else card.kind == changed
 
 
 def _why_again(

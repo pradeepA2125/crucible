@@ -21,13 +21,12 @@ from agentd.chat.storage import ChatThreadStore
 from agentd.driver.requests import HostRequests
 from agentd.providers.usage import METER, USAGE_OWNER
 from agentd.screen.action_log import ActionLog
-from agentd.screen.cards import ApprovalCard
 from agentd.screen.driving import ApprovalGate, Decision
 from agentd.screen.gate import AnsweredBy, PauseReason, ScreenGate, UnknownCard
 from agentd.screen.operator import STOPPED, ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
-from agentd.screen.run import STOPPED_WHILE_ACTING, ActionRecord
-from agentd.screen.summary import ended_summary
+from agentd.screen.run import STOPPED_WHILE_ACTING, ActionRecord, StepsSoFar
+from agentd.screen.summary import ended_summary, sent_steps
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +81,7 @@ def _usage_owner(thread_id: str) -> str:
 
 
 async def _look(operator: ScreenOperator, task: _ScreenTask, utterance: str,
-                approved_cards: list[ApprovalCard]) -> ScreenOutcome:
+                so_far: StepsSoFar) -> ScreenOutcome:
     # Local to this asyncio task: the driver's turn keeps its own owner, and with it its own
     # counts and prompt-cache stream.
     USAGE_OWNER.set(_usage_owner(task.thread_id))
@@ -90,7 +89,7 @@ async def _look(operator: ScreenOperator, task: _ScreenTask, utterance: str,
         task.gate.note_step("")  # the strip is there while the model thinks about its first step
     return await operator.run(
         task.goal, utterance, task.mode, task.note_step, marked=task.marked,
-        approved_cards=approved_cards)
+        so_far=so_far)
 
 
 def _outcome(task: _ScreenTask, ended: asyncio.Task[ScreenOutcome]) -> ScreenOutcome:
@@ -118,9 +117,9 @@ class ScreenTasks:
         self._closed = False
         self._latest: dict[str, _ScreenTask] = {}  # by thread, kept after the task ends
         self._results: dict[str, str] = {}
-        # The latest thread and words, with the steps approved for them. In memory only: the
-        # cards hold text from the screen.
-        self._approved: tuple[tuple[str, str], list[ApprovalCard]] = (("", ""), [])
+        # The latest thread and words, with what was decided about the steps for them. In memory
+        # only: the cards hold text from the screen.
+        self._so_far: tuple[tuple[str, str], StepsSoFar] = (("", ""), StepsSoFar())
 
     def start(self, thread_id: str, goal: str, utterance: str, mode: ScreenMode, *,
               marked: bool = False) -> str:
@@ -133,9 +132,9 @@ class ScreenTasks:
         gate = ScreenGate(self._requests) if mode == "drive" else None
         task = _ScreenTask(f"scr-{uuid.uuid4().hex[:8]}", thread_id, goal, mode, gate, marked)
         operator = self._operator(gate, partial(self._note_action, task))
-        if self._approved[0] != (thread_id, utterance):
-            self._approved = ((thread_id, utterance), [])
-        running = asyncio.create_task(_look(operator, task, utterance, self._approved[1]))
+        if self._so_far[0] != (thread_id, utterance):
+            self._so_far = ((thread_id, utterance), StepsSoFar())
+        running = asyncio.create_task(_look(operator, task, utterance, self._so_far[1]))
         self._running = (task, running)
         self._latest[thread_id] = task
         # A callback, not code in the coroutine: a task cancelled before its first step
@@ -211,6 +210,8 @@ class ScreenTasks:
 
     def _note_action(self, task: _ScreenTask, record: ActionRecord) -> None:
         task.actions.append(record)
+        if task.gate is not None and sent_steps([record]):
+            task.gate.note_sent()
         self._log.append(task.thread_id, task.id, record)
 
     def _finish(self, task: _ScreenTask, ended: asyncio.Task[ScreenOutcome]) -> None:

@@ -3,7 +3,7 @@ import type { Approvals } from "../../../../../desktop/src/god-mode-protocol";
 import { CardShell } from "../../components/shared/CardShell";
 import { ApprovalWarningDialog } from "./ApprovalWarningDialog";
 
-const QUESTION = "Before Crucible sends, deletes or shares something";
+const QUESTION = "Before Crucible sends, deletes, replaces or shares something";
 const ROWS: { value: Approvals; label: string; hint: string }[] = [
   { value: "click", label: "Ask me, I click", hint: "Nothing happens until you click the card." },
   { value: "voice", label: "Ask me, I click or say it", hint: "Any way of saying yes counts. You get three seconds to cancel." },
@@ -40,7 +40,7 @@ export function ApprovalChoice({ approvals, error, onChange }: { approvals: Appr
               </span>
             </label>
           ))}
-          <p>Paying always needs your click. So does everything while your Mac is locked.</p>
+          <p>Paying needs your click, but Crucible may not recognise every payment. While your Mac is locked, everything needs your click.</p>
         </fieldset>
         {error && <p role="alert" style={{ color: "var(--danger)" }}>{error}</p>}
       </div>
