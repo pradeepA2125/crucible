@@ -137,7 +137,7 @@ def screen_step_schema(
             "type": "object",
             "description": spec.description,
             "additionalProperties": False,
-            "required": ["type", "thought", *spec.required],
+            "required": ["type", *spec.required],
             "properties": {"type": {"const": name}, "thought": {"type": "string"},
                            **_fields(spec.fields)},
         } for name, spec in steps.items()]
@@ -145,7 +145,7 @@ def screen_step_schema(
     names = [name for spec in steps.values() for name in spec.fields]
     return {
         "type": "object",
-        "required": ["type", "thought"],
+        "required": ["type"],
         "properties": {
             "type": {"type": "string", "enum": list(steps),
                      "description": "\n".join(

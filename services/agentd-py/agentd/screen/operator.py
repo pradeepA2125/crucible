@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -75,6 +76,10 @@ class ScreenOutcome:
     state: Literal["done", "failed", "stopped"]
     summary: str
     steps: int
+
+
+# A transport's own words about the shape of a reply, never the reply itself.
+_SCHEMA_PROBLEM = re.compile(r"does not match the requested schema: ([^\n]{1,240})")
 
 
 def _is_unusable_output(exc: Exception) -> bool:
@@ -218,18 +223,20 @@ class ScreenOperator:
             if stop is not None:
                 raise RunFailed(describe_access_stop(stop)) from exc
             unusable = _is_unusable_output(exc)
+            problem = _SCHEMA_PROBLEM.search(str(exc)) if unusable else None
             logger.warning("[screen] %s: model=%s mode=%s step=%d/%d error=%s",
                            "unusable reply" if unusable else "provider error",
                            self._model, run.mode, run.steps, self._steps_allowed(run),
-                           error_kinds(exc))
+                           problem.group(1) if problem else error_kinds(exc))
             if unusable:
-                raise UnusableReply(UNREADABLE_REPLY) from exc
+                raise UnusableReply(f"{UNREADABLE_REPLY} The problem: {problem.group(1)}"
+                                    if problem else UNREADABLE_REPLY) from exc
             raise RunFailed(_PROVIDER_FAILED) from exc
         if not isinstance(reply, dict):  # the protocol promises one; a model reply decides it
             raise UnusableReply(UNREADABLE_REPLY)
-        problem = step_problem(reply, run.mode)
-        if problem is not None:
-            raise UnusableReply(problem, reply)
+        correction = step_problem(reply, run.mode)
+        if correction is not None:
+            raise UnusableReply(correction, reply)
         return reply
 
     async def _carry_out(self, run: ScreenRun, reply: dict[str, object]) -> None:
