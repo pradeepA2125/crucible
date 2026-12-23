@@ -5,6 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import type {
   ConversationIntent, ConversationReceipt, ConversationRequest, VoiceCommitResult, VoiceDecideRequest, VoiceDecision,
 } from "@crucible/editor-client";
+import type { HeardAnswer } from "../screen/control.js";
+import { spokenAnswer } from "../screen/spoken.js";
 import { pocketPackFor, VoiceAssets, type VoiceModel } from "./assets.js";
 import type { VoiceRequest } from "./protocol.js";
 import { firstSentences, speakable } from "./speakable.js";
@@ -32,12 +34,32 @@ export interface VoiceThread {
   vocabulary(signal: AbortSignal): Promise<string[]>;
 }
 
+/** God mode's approval card, for god mode's own voice session. */
+export interface VoiceCard {
+  /** Since when the user can see it and answer it; null when they can't. */
+  shown(): { id: string; since: number } | null;
+  /** What these words would do to that card, without doing it. */
+  reading(cardId: string, text: string): HeardAnswer;
+  /** Carries it out, after checking everything again. */
+  hear(cardId: string, text: string): HeardAnswer;
+  speechBegan(): void;
+}
+
 // Project words are best effort: a session never waits longer than this for them.
 const VOCABULARY_TIMEOUT_MS = 1500;
 
 type IdleHooks = { chunk(text: string): void; finish(): void; recover(): void };
 type Identity = { sessionId: string; utteranceId: string };
-type Utterance = { snapshot?: Promise<VoiceSnapshot>; submitted: boolean; decisions: Map<string, VoiceDecision> };
+/** Words taken as an answer to the card with this id. Decided here: no model hears them. */
+type CardAnswer = { decisionId: string; cardId: string; text: string; overPlayback: boolean; say: string };
+type Utterance = { snapshot?: Promise<VoiceSnapshot>; submitted: boolean; decisions: Map<string, VoiceDecision>;
+  /** The card that was on the screen long enough before these words began; only that one they may answer. */
+  cardId: string | undefined;
+  /** They began while Crucible was speaking, so they may be its own. */
+  overPlayback: boolean;
+  answer: CardAnswer | undefined;
+  /** A card was showing at some point of it: nothing of what was said goes to the diagnostics. */
+  isAboutCard: boolean };
 type Reply = { id: string; utteranceId: string; cancel: AbortController; text: string;
   spoken: number; output: Promise<void>; heard: string; processId: string;
   /** Stops what this reply is saying without ending it (a running task outlives its speech). */
@@ -73,6 +95,9 @@ type Session = {
   /** Silero VAD; undefined when its model is missing or it failed to start (loudness instead). */
   detector: Detector | undefined;
   utterances: Map<string, Utterance>;
+  /** The newest utterance: an approval before it no longer counts, since the user went on. */
+  latest: string | undefined;
+  card: VoiceCard | undefined;
   receipts: number;
   reply: Reply | undefined;
   /** The voice-started task still running: its answer streams in and is narrated at the end,
@@ -102,6 +127,8 @@ type Options = {
   architecture: string;
   thread(id: string): Promise<VoiceThread>;
   publish(event: Record<string, unknown>): void;
+  /** Asked when a session starts. Only god mode's own is given the card. */
+  card?(): VoiceCard | undefined;
   diagnostics?: { write(source: DiagnosticSource, event: string, data: Record<string, DiagnosticValue>): void };
 };
 
@@ -110,6 +137,20 @@ const oldCpu = "Local voice needs a processor with AVX2 (most made since 2013)."
 const helperFailed = "Local voice could not start its speech helper.";
 const changedTurn = "The coding turn changed before this message could be sent. Review the transcript and try again.";
 const limitSpeech = 3500;
+// A card that appeared a moment ago was not read yet: words begun then were not about it.
+const CARD_READ_MS = 600;
+const SAY_AGAIN = "Please say that again.";
+const CARD_GONE = "That card is no longer open.";
+const USE_THE_CARD = "Please use the buttons on the card.";
+const SAY_OF: Record<Exclude<HeardAnswer, null>, string> = {
+  approving: "", rejected: "", // the card itself shows what happened
+  bare_yes: "Say “send it”, or use the card.",
+  pay: "Paying needs a click on the card.",
+};
+/** An approval or a rejection of some card, whichever kind it was. */
+const isForACard = (text: string) => (["send", "delete", "share"] as const)
+  .some(kind => ["approve", "reject"].includes(spokenAnswer(text, { kind })?.kind ?? ""));
+const SPOKEN_FIELDS = new Set(["text", "say", "request", "before", "after", "reason"]);
 
 export class VoiceHost {
   private readonly assets: VoiceAssets;
@@ -207,12 +248,12 @@ export class VoiceHost {
     switch (request.type) {
       case "interrupt": this.interrupt(session); return {};
       case "voiceModel": session.voiceModel = request.model ?? undefined; return {};
-      case "snapshot": this.snapshot(session, request.utteranceId); return {};
+      case "snapshot": return this.snapshot(session, request.utteranceId, request.overPlayback);
       case "decode": return this.decode(session, request, request.pcm, request.final);
       case "submit": return this.submit(session, request.utteranceId, request.text, request.intent);
       case "decide": return this.decide(session, request.utteranceId, request.text, request.silenceMs, request.finalCall);
       case "commit": return this.commit(session, request.utteranceId, request.decisionId);
-      case "trace": this.trace("app", request.event, request.data); return {};
+      case "trace": this.traceSpoken(session, "app", request.event, request.data); return {};
       case "vad": return this.detect(session, request.pcm);
     }
   }
@@ -276,6 +317,7 @@ export class VoiceHost {
       const availability = await this.status();
       if (!availability.available) throw new Error(availability.reason ?? notIncluded);
       if (tts !== "none" && !availability.tts.includes(tts)) throw new Error("That voice is not installed.");
+      const card = this.options.card?.();
       const [thread, modelPath, pocketPath] = await Promise.all([
         this.options.thread(threadId), this.assets.verifiedPath(model, abort.signal),
         tts === "pocket" ? this.assets.verifiedPocketPath(abort.signal) : undefined,
@@ -307,7 +349,7 @@ export class VoiceHost {
       const detector = await this.startDetector(abort.signal);
       const sessionId = randomUUID();
       this.session = { id: sessionId, thread, signal: abort, model, tts, voiceModel, recognizer, synthesizer, detector,
-        utterances: new Map(), receipts: 0, reply: undefined, task: undefined, speaking: 0, narrating: 0 };
+        utterances: new Map(), latest: undefined, card, receipts: 0, reply: undefined, task: undefined, speaking: 0, narrating: 0 };
       return { sessionId, vad: detector !== undefined };
     } catch (error) {
       await Promise.all([recognizer?.close(), synthesizer?.close()]);
@@ -363,15 +405,23 @@ export class VoiceHost {
     return session;
   }
 
-  private snapshot(session: Session, id: string): void {
-    if (session.utterances.has(id)) return;
+  /** `cardShown` makes the renderer pass on a lone word: "approve" is a whole answer to a card. */
+  private snapshot(session: Session, id: string, overPlayback: boolean): { cardShown?: true } {
+    // Before anything is awaited: a countdown must not run on while the user speaks.
+    const shown = session.card?.shown() ?? null;
+    session.card?.speechBegan();
+    const answer: { cardShown?: true } = shown ? { cardShown: true } : {};
+    if (session.utterances.has(id)) return answer;
     if (session.utterances.size >= 32) {
       const oldest = session.utterances.keys().next().value;
       if (oldest) session.utterances.delete(oldest);
     }
     const snapshot = session.thread.snapshot(AbortSignal.any([session.signal.signal, AbortSignal.timeout(4000)]));
     void snapshot.catch(() => {});
-    session.utterances.set(id, { snapshot, submitted: false, decisions: new Map() });
+    session.utterances.set(id, { snapshot, submitted: false, decisions: new Map(), overPlayback, answer: undefined,
+      cardId: shown && Date.now() - shown.since >= CARD_READ_MS ? shown.id : undefined, isAboutCard: shown !== null });
+    session.latest = id;
+    return answer;
   }
 
   private async decode(session: Session, id: Identity, pcm: ArrayBuffer, _final: boolean) {
@@ -430,6 +480,12 @@ export class VoiceHost {
   private async decide(session: Session, id: string, text: string, silenceMs: number, finalCall: boolean) {
     const entry = session.utterances.get(id);
     if (!entry?.snapshot || entry.submitted) throw new Error("This spoken message is no longer open.");
+    entry.answer = this.answerTo(session, entry, text); // replaces an earlier one: they went on speaking
+    if (entry.answer) {
+      const { decisionId, say } = entry.answer;
+      this.traceSpoken(session, "host", "decide", { utteranceId: id, silenceMs, finalCall, decisionId, action: "reply", card: true });
+      return { decisionId, turn: "complete", action: "reply", say, request: "" };
+    }
     const snapshot = await entry.snapshot;
     this.requireSession(session.id);
     if (!snapshot.processId) throw new Error("The runtime could not identify this conversation. Wait for it to reconnect.");
@@ -443,12 +499,12 @@ export class VoiceHost {
     } catch (error) {
       const refused = refusalOf(error);
       const message = refused ? refusalMessage(error) : undefined;
-      this.trace("host", "decide", { ...asked, ms: Math.round(performance.now() - started),
+      this.traceSpoken(session, "host", "decide", { ...asked, ms: Math.round(performance.now() - started),
         refused: refused ?? null, reason: message ?? (error instanceof Error ? error.message : null) });
       if (refused) return message ? { refused, message } : { refused };
       throw error;
     }
-    this.trace("host", "decide", { ...asked, ms: Math.round(performance.now() - started), decisionId: decision.decisionId,
+    this.traceSpoken(session, "host", "decide", { ...asked, ms: Math.round(performance.now() - started), decisionId: decision.decisionId,
       turn: decision.turn, action: decision.action, say: decision.say, request: decision.request });
     this.requireSession(session.id);
     entry.decisions.set(decision.decisionId, decision);
@@ -456,8 +512,47 @@ export class VoiceHost {
     return { decisionId, turn, action, say, request };
   }
 
+  /** These words as an answer to the open card, or nothing when they are for the backend. */
+  private answerTo(session: Session, entry: Utterance, text: string): CardAnswer | undefined {
+    const { card } = session, { cardId, overPlayback } = entry;
+    if (!card || !cardId) return undefined;
+    const answer = (say: string): CardAnswer => ({ decisionId: `card-${randomUUID()}`, cardId, text, overPlayback, say });
+    // It closed while they spoke. "Send it" must not reach a model as a new request.
+    if (card.shown()?.id !== cardId) return isForACard(text) ? answer(CARD_GONE) : undefined;
+    const reading = card.reading(cardId, text);
+    // Over its own voice only an approval is dealt with here, and that by asking again.
+    if (!reading || (overPlayback && reading !== "approving")) return undefined;
+    return answer(overPlayback ? SAY_AGAIN : SAY_OF[reading]);
+  }
+
+  private commitAnswer(session: Session, id: string, answer: CardAnswer): { action: "reply" } {
+    const say = this.carryOut(session, id, answer);
+    this.trace("host", "commit", { utteranceId: id, decisionId: answer.decisionId, action: "reply", card: true });
+    const reply = this.newReply(session, id, "", "");
+    if (say) {
+      this.append(session, reply, say, true);
+      this.speak(session, reply, say);
+    }
+    return { action: "reply" };
+  }
+
+  /** What to say about it, now that it is certain; empty when the card shows it. */
+  private carryOut(session: Session, id: string, { cardId, text, overPlayback, say }: CardAnswer): string {
+    const { card } = session;
+    if (!card || say === CARD_GONE || card.shown()?.id !== cardId) return CARD_GONE;
+    if (overPlayback) return SAY_AGAIN;
+    // The user speaks again already, and it may be "stop" or a change: that comes first.
+    if (session.latest !== id && card.reading(cardId, text) === "approving") return "";
+    const heard = card.hear(cardId, text);
+    return heard ? SAY_OF[heard] : USE_THE_CARD;
+  }
+
   private async commit(session: Session, id: string, decisionId: string) {
     const entry = session.utterances.get(id);
+    if (entry?.answer?.decisionId === decisionId && !entry.submitted) {
+      entry.submitted = true;
+      return this.commitAnswer(session, id, entry.answer);
+    }
     const decision = entry?.decisions.get(decisionId);
     if (!entry?.snapshot || !decision || entry.submitted) throw new Error("This voice message is no longer open.");
     entry.submitted = true;
@@ -469,7 +564,7 @@ export class VoiceHost {
       result = await session.thread.commit(decisionId, processId, AbortSignal.any([session.signal.signal, AbortSignal.timeout(10_000)]));
     } catch (error) {
       const refused = refusalOf(error);
-      this.trace("host", "commit", { utteranceId: id, decisionId, refused: refused ?? null,
+      this.traceSpoken(session, "host", "commit", { utteranceId: id, decisionId, refused: refused ?? null,
         reason: error instanceof Error ? error.message : null });
       if (refused === "turn_active" || refused === "turn_not_active") {
         // Nothing happened: the renderer may decide again for the turn as it is now.
@@ -490,10 +585,12 @@ export class VoiceHost {
     const reply = this.newReply(session, id, result.action === "start_task" ? result.message : "", processId);
     switch (result.action) {
       case "reply":
-      case "clarify":
-        this.append(session, reply, decision.say, true);
-        this.speak(session, reply, decision.say);
+      case "clarify": {
+        const say = result.say ?? decision.say; // only the commit knows whether a card was still open
+        this.append(session, reply, say, true);
+        this.speak(session, reply, say);
         break;
+      }
       case "steer": {
         const turn = decision.turnId ?? result.receipt.turn_id;
         this.deliverReceipt(session, result.receipt, decisionId, turn, id);
@@ -627,16 +724,25 @@ export class VoiceHost {
         if (this.currentReply(session, reply)) this.options.publish({ type: "audio", sessionId: session.id,
           utteranceId: reply.utteranceId, replyId: reply.id, pcm, sampleRate });
       }, AbortSignal.any([reply.cancel.signal, speech]));
-      this.trace("host", "speak", { utteranceId: reply.utteranceId, chars: text.length, text,
+      this.traceSpoken(session, "host", "speak", { utteranceId: reply.utteranceId, chars: text.length, text,
         ms: Math.round(performance.now() - started) });
     }).catch(error => {
-      this.trace("host", "speak", { utteranceId: reply.utteranceId, chars: text.length, text,
+      this.traceSpoken(session, "host", "speak", { utteranceId: reply.utteranceId, chars: text.length, text,
         failed: error instanceof Error ? error.message : true });
       // Speech stopped on purpose is not a failure.
       if (this.currentReply(session, reply) && !speech.aborted) {
         this.error(session, "The reply is available in text. The local voice could not read it.");
       }
     }).finally(() => { session.speaking--; });
+  }
+
+  /** A trace that can hold what was said: left out when it was said about a card. */
+  private traceSpoken(session: Session, source: DiagnosticSource, event: string, data: Record<string, DiagnosticValue>): void {
+    const entry = typeof data.utteranceId === "string" ? session.utterances.get(data.utteranceId) : undefined;
+    const isShowing = !!session.card?.shown();
+    if (entry && isShowing) entry.isAboutCard = true;
+    this.trace(source, event, entry?.isAboutCard || isShowing
+      ? Object.fromEntries(Object.entries(data).filter(([field]) => !SPOKEN_FIELDS.has(field))) : data);
   }
 
   private trace(source: DiagnosticSource, event: string, data: Record<string, DiagnosticValue>): void {

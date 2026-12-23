@@ -18,16 +18,19 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from agentd.chat.conversation import TransportSource
 from agentd.chat.models import ChatMessage, is_screen_message, is_voice_message
+from agentd.private_call import error_kinds, is_private_call, private_call
 from agentd.providers.plan_access import PlanUnsupportedCapability, ProviderAccessStopped
 from agentd.providers.reasoning_effort import EFFORT_OVERRIDE
 from agentd.providers.side_calls import low_effort, record_usage, small_plan_model
 from agentd.providers.usage import USAGE_OWNER
 from agentd.reasoning.react_common import accepts_kwarg
+from agentd.screen.effects import CardKind
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +42,9 @@ VOICE_IDLE_STEER_TEXT = "That work has already finished. Should I start a new ta
 
 _TURNS = ("complete", "cut_off", "thinking")
 _ACTIONS = ("listen", "reply", "clarify", "start_task", "steer")
+# Offered only while a card with a message is open. There is no action that approves a card, so
+# whatever the model returns, it can't.
+_CHANGE_CARD = "change_card"
 _SAY_MAX_CHARS = 400
 # Haiku answers in ~1.4 s; gpt-6-luna on the ChatGPT plan took 5.1-7.7 s live (2026-11-11),
 # where an 8 s limit failed turns that would have been answered. The desktop host gives up
@@ -59,16 +65,24 @@ _GENERIC_WORDS = _REFERENTIAL_WORDS | frozenset({
     "change", "changes", "thing", "things", "stuff", "idea", "plan", "those", "these", "them",
     "is", "was", "be", "as", "so", "all", "there", "here", "its", "it's",
 })
-# God mode's approval card is answered on the card only, never by voice.
+# A yes or no to god mode's approval card that got here was not taken as an answer by the desktop
+# app (see apps/desktop/src/screen/spoken.ts), and it never reaches the model.
 VOICE_USE_THE_CARD_TEXT = "Please use the buttons on the card."
+VOICE_CHANGE_CARD_TEXT = "I'll change it."
 _CARD_YES_OR_NO = frozenset({
     "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "ahead", "proceed", "send",
-    "approve", "approved", "no", "nope", "nah", "don't", "dont",
+    "approve", "approved", "no", "nope", "nah", "don't", "dont", "reject",
 })
-_CARD_PHRASES = ("do it", "do that", "do this", "do not")
+_CARD_VERBS: dict[CardKind, frozenset[str]] = {
+    "delete": frozenset({"delete", "remove"}),
+    "share": frozenset({"share"}),
+    "buy": frozenset({"buy", "pay"}),
+}
+_CARD_PHRASES = ("do it", "do that", "do this", "do not", "go for it")
 # May stand beside a yes or no without asking for anything else.
 _CARD_FILLERS = frozenset({
-    "go", "do", "not", "it", "that", "this", "one", "please", "just", "then", "now", "thanks",
+    "go", "do", "not", "it", "that", "this", "them", "one", "for", "please", "just", "then",
+    "now", "thanks", "thank", "you", "hey", "crucible",
 })
 _HISTORY_ENTRIES = 12
 _HISTORY_ENTRY_CHARS = 1200
@@ -87,6 +101,13 @@ VOICE_DECISION_SCHEMA: dict[str, object] = {
     },
     "required": ["turn", "action", "say", "request", "basis"],
     "additionalProperties": False,
+}
+VOICE_CARD_DECISION_SCHEMA: dict[str, object] = {
+    **VOICE_DECISION_SCHEMA,
+    "properties": {
+        **cast(dict[str, object], VOICE_DECISION_SCHEMA["properties"]),
+        "action": {"type": "string", "enum": [*_ACTIONS, _CHANGE_CARD]},
+    },
 }
 
 # Kept last: extra rules (decide_rules) go before it, so the output instruction is the final
@@ -135,6 +156,13 @@ _DECIDE_SYSTEM = (
     "messages.\n"
     + _DECIDE_CLOSING
 )
+_CHANGE_CARD_RULE = (
+    "A card on the user's screen shows a message that is about to be sent, and waits for them. "
+    "You can't see it. One more action is possible now:\n"
+    "- change_card: they say what should be different about that message (\"but say 3:15\", "
+    "\"make it friendlier\", \"leave out the last line\"). Not for anything else they ask, and "
+    "not for a question about it.\n"
+)
 # Sent only on the final question: Haiku ignored the same rule in the system prompt live.
 _FINAL_CALL_INSTRUCTION = (
     "They have been quiet for a while; this is the final call. If the turn is complete, act "
@@ -147,6 +175,8 @@ _DECIDE_CORRECTION = (
     "turn is one of complete, cut_off, thinking; action is one of listen, reply, clarify, "
     "start_task, steer; say, request and basis are strings."
 )
+_CARD_DECIDE_CORRECTION = _DECIDE_CORRECTION.replace(
+    "start_task, steer;", f"start_task, steer, {_CHANGE_CARD};")
 
 _NARRATE_SYSTEM = (
     "You are the voice of Crucible. The coding agent just finished and wrote the answer "
@@ -164,6 +194,14 @@ class VoiceAgentUnavailable(Exception):
     """No provider, a timeout, or a reply the voice agent could not use."""
 
 
+@dataclass(frozen=True)
+class OpenCard:
+    """God mode's approval card that waits for the user."""
+
+    id: str
+    kind: CardKind
+
+
 @dataclass
 class VoiceContext:
     utterance: str
@@ -173,7 +211,12 @@ class VoiceContext:
     progress: dict[str, object] | None  # None when no coding turn is running
     project: str = ""  # the open project's folder name
     model_override: str = ""  # the user's voice model choice for this provider, "" = automatic
-    is_card_open: bool = False  # god mode's approval card waits for the user
+    card: OpenCard | None = None
+
+    @property
+    def can_change_card(self) -> bool:
+        """Only a message can be put differently."""
+        return self.card is not None and self.card.kind == "send"
 
 
 @dataclass
@@ -220,7 +263,8 @@ def voice_history(messages: Sequence[ChatMessage]) -> list[dict[str, str]]:
 
 def _normalize(raw: dict[str, object], ctx: VoiceContext) -> VoiceDecision:
     turn, action = raw.get("turn"), raw.get("action")
-    if turn not in _TURNS or action not in _ACTIONS:
+    is_known = action in _ACTIONS or (action == _CHANGE_CARD and ctx.can_change_card)
+    if turn not in _TURNS or not is_known:
         raise VoiceAgentUnavailable(f"unusable voice decision: turn={turn!r} action={action!r}")
     say = _collapse(str(raw.get("say") or ""), _SAY_MAX_CHARS)
     request = str(raw.get("request") or "").strip()
@@ -230,6 +274,9 @@ def _normalize(raw: dict[str, object], ctx: VoiceContext) -> VoiceDecision:
         action = "listen"
     if ctx.final_call and action == "listen":
         action, say = "clarify", say or VOICE_CHECKIN_TEXT
+    if action == _CHANGE_CARD:
+        # The user's own words are the change, so the model's reading of them goes no further.
+        return VoiceDecision(turn=str(turn), action=action, say=VOICE_CHANGE_CARD_TEXT, request="")
     if ctx.progress is not None and action == "start_task":
         action = "steer"
     elif ctx.progress is None and action == "steer":
@@ -260,13 +307,17 @@ def _unresolved_reference(utterance: str, request: str) -> bool:
     return reading == said or all(word in _GENERIC_WORDS for word in reading)
 
 
-def _is_only_yes_or_no(utterance: str) -> bool:
+def _is_only_yes_or_no(utterance: str, card: OpenCard) -> bool:
     """A yes or no and nothing more. "Stop" and "cancel" are more: they end the task."""
-    said = _words(utterance.replace("\u2019", "'"))
-    if any(word not in _CARD_YES_OR_NO | _CARD_FILLERS for word in said):
+    said = [word.strip("'") for word in _words(utterance.replace("\u2019", "'"))]
+    answers = _CARD_YES_OR_NO | _CARD_VERBS.get(card.kind, frozenset())
+    # "Go ahead and send it" is one answer; "yes and" is the start of something longer.
+    if said[:3] == ["go", "ahead", "and"] and len(said) > 3:
+        del said[2]
+    if any(word not in answers | _CARD_FILLERS for word in said):
         return False
     text = f" {' '.join(said)} "
-    return any(word in _CARD_YES_OR_NO for word in said) or any(
+    return any(word in answers for word in said) or any(
         f" {phrase} " in text for phrase in _CARD_PHRASES)
 
 
@@ -313,6 +364,8 @@ class VoiceAgent:
         self._decide_system = (
             _DECIDE_SYSTEM.removesuffix(_DECIDE_CLOSING) + decide_rules + "\n" + _DECIDE_CLOSING
             if decide_rules else _DECIDE_SYSTEM)
+        self._card_decide_system = (
+            self._decide_system.removesuffix(_DECIDE_CLOSING) + _CHANGE_CARD_RULE + _DECIDE_CLOSING)
         # (transport id, model) pairs the provider refused; the agent's model is used.
         self._rejected: set[tuple[int, str]] = set()
 
@@ -369,6 +422,10 @@ class VoiceAgent:
             # The provider's own words (sign-in ended, usage limit) are what the user needs.
             raise VoiceAgentUnavailable(str(exc)) from exc
         except Exception as exc:
+            if is_private_call():
+                # The message of a parse error quotes the reply, and with it the user's words.
+                logger.warning("[voice] %s failed: %s", method, error_kinds(exc))
+                raise VoiceAgentUnavailable("the voice model call failed") from None
             logger.warning("[voice] %s failed", method, exc_info=True)
             raise VoiceAgentUnavailable(f"the voice model call failed: {exc}") from exc
         finally:
@@ -384,22 +441,29 @@ class VoiceAgent:
             EFFORT_OVERRIDE.reset(effort)
 
     async def decide(self, thread_id: str, ctx: VoiceContext) -> VoiceDecision:
-        if ctx.is_card_open and _is_only_yes_or_no(ctx.utterance):
+        if ctx.card is not None and _is_only_yes_or_no(ctx.utterance, ctx.card):
             logger.info("[voice] a yes or no while an approval card is open")
             return VoiceDecision("complete", "reply", VOICE_USE_THE_CARD_TEXT, "")
         timeout = _timeout("CRUCIBLE_VOICE_DECIDE_TIMEOUT_SEC", VOICE_DECIDE_TIMEOUT_SEC)
         started = time.monotonic()
         try:
-            decision, model = await asyncio.wait_for(self._decide(thread_id, ctx), timeout)
+            # What is said about a card may repeat what it shows.
+            with private_call() if ctx.card is not None else nullcontext():
+                decision, model = await asyncio.wait_for(self._decide(thread_id, ctx), timeout)
         except TimeoutError as exc:
             logger.warning("[voice] decide timed out after %.1fs", timeout)
             raise VoiceAgentUnavailable(
                 f"the voice model did not answer in {timeout:g}s") from exc
+        ms = (time.monotonic() - started) * 1000
+        if ctx.card is not None:
+            logger.info(
+                "[voice] decide model=%s turn=%s action=%s ms=%d silence_ms=%d final=%s, about a "
+                "card", model, decision.turn, decision.action, ms, ctx.silence_ms, ctx.final_call)
+            return decision
         logger.info(
             "[voice] decide model=%s turn=%s action=%s ms=%d silence_ms=%d final=%s heard=%r "
-            "say=%r request=%r", model, decision.turn, decision.action,
-            (time.monotonic() - started) * 1000, ctx.silence_ms, ctx.final_call,
-            _clip(ctx.utterance), _clip(decision.say), _clip(decision.request))
+            "say=%r request=%r", model, decision.turn, decision.action, ms, ctx.silence_ms,
+            ctx.final_call, _clip(ctx.utterance), _clip(decision.say), _clip(decision.request))
         return decision
 
     async def _decide(self, thread_id: str, ctx: VoiceContext) -> tuple[VoiceDecision, str]:
@@ -409,10 +473,14 @@ class VoiceAgent:
             "project": ctx.project}
         if ctx.final_call:
             payload["instruction"] = _FINAL_CALL_INSTRUCTION
+        schema, system, correction = (
+            (VOICE_CARD_DECISION_SCHEMA, self._card_decide_system, _CARD_DECIDE_CORRECTION)
+            if ctx.can_change_card
+            else (VOICE_DECISION_SCHEMA, self._decide_system, _DECIDE_CORRECTION))
         for attempt in range(2):
             raw, model = await self._call(
                 thread_id, "generate_json", ctx.model_override, schema_name="voice_decision",
-                schema=VOICE_DECISION_SCHEMA, system_instructions=self._decide_system,
+                schema=schema, system_instructions=system,
                 user_payload=payload)
             try:
                 if not isinstance(raw, dict):
@@ -422,7 +490,7 @@ class VoiceAgent:
                 if attempt:
                     raise
                 logger.info("[voice] unusable decision; asking once more")
-                payload = {**payload, "correction": _DECIDE_CORRECTION}
+                payload = {**payload, "correction": correction}
         raise AssertionError("unreachable")
 
     async def narrate(self, thread_id: str, heard: str, answer: str,

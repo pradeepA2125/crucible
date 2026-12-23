@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -741,13 +742,14 @@ class _Asking(ScreenOperator):
 class _VoiceTransport:
     """The voice model reads a bare "yes" as a request to go on, as one did in the review."""
 
-    def __init__(self, request: str) -> None:
+    def __init__(self, request: str, action: str = "start_task") -> None:
         self.request = request
+        self.action = action
         self.calls = 0
 
     async def generate_json(self, **_kwargs: object) -> dict[str, object]:
         self.calls += 1
-        return {"turn": "complete", "action": "start_task", "say": "On it.",
+        return {"turn": "complete", "action": self.action, "say": "On it.",
                 "request": self.request, "basis": ""}
 
 
@@ -798,6 +800,77 @@ async def test_a_spoken_yes_neither_answers_the_card_nor_starts_a_turn(tmp_path:
         assert [d.kind for d in operators[0].decisions] == ["approve"]
         after = await ctrl.voice_decide(tid, "yes", 700, False)
         assert (after["say"], voice.calls) == ("Which change should I make?", 2)
+
+
+@asynccontextmanager
+async def _open_card(tmp_path: Path, voice: _VoiceTransport,
+                     ) -> AsyncIterator[tuple[ChatController, ScreenTasks, str, list[Decision]]]:
+    """A driving task that waits at card-1, and the voice that hears the user."""
+    store, tid = _thread(tmp_path)
+    decisions: list[Decision] = []
+
+    def build(gate: ApprovalGate | None, _on_action: object) -> _Asking:
+        assert gate is not None
+        operator = _Asking(gate)
+        operator.decisions = decisions
+        return operator
+
+    async with _Host({op: lambda _args: {} for op in (
+            "screen.drive", "screen.card", "screen.card_clear", "screen.status")}) as host:
+        ctrl = ChatController(
+            workspace_path=str(tmp_path),
+            reasoning_engine=_Engine([_ANSWER], voice),  # type: ignore[arg-type]
+            thread_store=store, orchestrator=None, broadcaster=EventBroadcaster(),
+            shell_policy=ShellPolicy.ASK, driver_requests=HostRequests(),
+            screen_requests=host.requests)
+        tasks = ctrl.screen_tasks = ScreenTasks(
+            build, store, host.requests, ActionLog("/nowhere"))
+        tasks.start(tid, "Tell Anna", _WORDS, "drive")
+
+        async def is_shown() -> bool:
+            view = tasks.view(tid)
+            return view is not None and view["card"] is not None
+
+        await _until(is_shown)
+        yield ctrl, tasks, tid, decisions
+
+
+@pytest.mark.asyncio
+async def test_a_spoken_change_gives_the_users_words_not_the_models_reading(
+        tmp_path: Path) -> None:
+    voice = _VoiceTransport("Tell Anna it is cancelled", action="change_card")
+    async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
+        decided = await ctrl.voice_decide(tid, "but say 3:15", 700, False)
+        # Nothing happens before the commit, and the client hears of a plain reply.
+        assert (decided["action"], decided["say"], decisions) == ("reply", "I'll change it.", [])
+        assert "cancelled" not in str(decided)
+        committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
+        assert committed == {"action": "reply", "say": "I'll change it."}
+        await _ended(tasks, tid)
+        assert decisions == [Decision("change", "but say 3:15")]
+
+
+@pytest.mark.asyncio
+async def test_a_change_for_a_card_that_closed_meanwhile_changes_nothing(tmp_path: Path) -> None:
+    voice = _VoiceTransport("Say 3:15", action="change_card")
+    async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
+        decided = await ctrl.voice_decide(tid, "but say 3:15", 700, False)
+        tasks.decide("card-1", Decision("reject"))
+        await _ended(tasks, tid)
+        committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
+        assert committed == {"action": "reply", "say": "That card is no longer open."}
+        assert [decision.kind for decision in decisions] == ["reject"]
+
+
+@pytest.mark.asyncio
+async def test_a_spoken_change_that_is_too_long_leaves_the_card_open(tmp_path: Path) -> None:
+    voice = _VoiceTransport("Say more", action="change_card")
+    async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
+        decided = await ctrl.voice_decide(tid, "say " + "more " * 500, 700, False)
+        committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
+        assert committed["say"] == "That was too long. Please use Change on the card."
+        view = tasks.view(tid)
+        assert view is not None and view["card"] is not None and decisions == []
 
 
 # --- what the Stage shows ----------------------------------------------------------------

@@ -830,7 +830,8 @@ export const VoiceDecisionSchema = z.object({
 export type VoiceDecision = z.infer<typeof VoiceDecisionSchema>;
 
 export const VoiceCommitResultSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.enum(["listen", "reply", "clarify"]) }),
+  // `say` replaces the decision's: only the commit knows whether a card was still open.
+  z.object({ action: z.enum(["listen", "reply", "clarify"]), say: z.string().max(400).optional() }),
   z.object({ action: z.literal("steer"), receipt: ConversationReceiptSchema }),
   z.object({ action: z.literal("start_task"), message: z.string().min(1).max(4000), voiceRequest: z.string().max(4000) }),
 ]);

@@ -26,7 +26,7 @@ const tidy = (text: string) => text.replace(/\s+/g, " ").trim();
 /** What the countdown quotes. */
 const phraseOf = (text: string) => [...tidy(text)].slice(0, MAX_PHRASE_CHARS).join("");
 
-export function spokenAnswer(text: string, card: CardView): SpokenAnswer {
+export function spokenAnswer(text: string, card: Pick<CardView, "kind">): SpokenAnswer {
   const plain = text.normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'");
   if (/[?؟]/.test(plain)) return null; // the full-width one is a plain one by now
   // Letters and digits of every script stay, so words in another language are never taken for nothing.

@@ -85,6 +85,8 @@ interface SpokenTurn {
   awaitingWords?: boolean;
   /** This turn paused a reply: words stop it for good, no words resume it. */
   pausedReply?: boolean;
+  /** God mode's approval card was showing when it began: one word can be the whole answer. */
+  cardShown?: boolean;
 }
 
 const playbackTailMs = 300;
@@ -343,8 +345,8 @@ export class VoiceSession {
     return voiceRequest(this.bridge, { type: "interrupt", sessionId });
   }
 
-  private snapshot(sessionId: string, utteranceId: string) {
-    const snapshot = voiceRequest(this.bridge, { type: "snapshot", sessionId, utteranceId });
+  private snapshot(sessionId: string, utteranceId: string, overPlayback: boolean) {
+    const snapshot = voiceRequest(this.bridge, { type: "snapshot", sessionId, utteranceId, overPlayback });
     void snapshot.catch(() => {}); // Finalization reports errors from this request.
     return snapshot;
   }
@@ -478,10 +480,13 @@ export class VoiceSession {
       this.audio.pausePlayback();
       this.trace("paused_for_user", { utteranceId: id });
     }
-    this.spoken = {
-      id, captureGeneration: this.captureGeneration, snapshot: this.snapshot(sessionId, id),
+    const snapshot = this.snapshot(sessionId, id, playback !== undefined);
+    const turn: SpokenTurn = {
+      id, captureGeneration: this.captureGeneration, snapshot,
       playback, playbackTarget, onsetAt, revision: 0, committed: [], maxWords: 0, pausedReply,
     };
+    this.spoken = turn;
+    void snapshot.then(result => { turn.cardShown = result.cardShown === true; }, () => {});
     this.framesSinceWords = 0;
     this.events.state({ capturing: true, partial: "" });
   }
@@ -574,7 +579,7 @@ export class VoiceSession {
         this.clearCapture();
         return;
       }
-      const answering = performance.now() < this.answerExpectedUntil;
+      const answering = turn.cardShown === true || performance.now() < this.answerExpectedUntil;
       const text = joined([...turn.committed, spokenMessage(heard, turn.playback)]);
       if (!text || (!answering && isBackchannel(text)) || (turn.playback !== undefined && !spokenWordCount(text))) {
         if (!turn.pausedReply && !heard.trim() && turn.playback !== undefined) this.keepForReview(turn, turn.partialText || "");
@@ -963,7 +968,7 @@ export class VoiceSession {
     const id = crypto.randomUUID();
     this.latestInput = id;
     void this.interrupt(sessionId, "typed_message").catch(() => {});
-    const snapshot = this.snapshot(sessionId, id);
+    const snapshot = this.snapshot(sessionId, id, false);
     return this.enqueue(async () => {
       if (this.closed) return;
       await snapshot;

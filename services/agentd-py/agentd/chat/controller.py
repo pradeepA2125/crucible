@@ -94,7 +94,7 @@ from agentd.chat.rewind import RewindStore
 from agentd.chat.todo_ledger import TodoLedger
 from agentd.chat.todo_source import TodoToolSource
 from agentd.chat.turn_control import ChatTurnControl
-from agentd.chat.voice_agent import VoiceAgent, VoiceContext, voice_history
+from agentd.chat.voice_agent import OpenCard, VoiceAgent, VoiceContext, voice_history
 from agentd.domain.models import (
     ApprovalOutcome,
     CommandDecision,
@@ -124,7 +124,8 @@ from agentd.providers.usage import METER, USAGE_OWNER, Usage
 from agentd.runtime.artifacts import chat_turn_artifacts_root
 from agentd.sandbox.runtime import SandboxRuntime
 from agentd.screen.action_log import ActionLog
-from agentd.screen.driving import ApprovalGate
+from agentd.screen.driving import ApprovalGate, Decision
+from agentd.screen.gate import UnknownCard, UnusableChange
 from agentd.screen.operator import ScreenOperator
 from agentd.screen.run import ActionRecord
 from agentd.screen.tasks import ScreenTasks
@@ -479,6 +480,8 @@ def _with_mentioned_files(message: str, mentioned_files: list[dict[str, str]] | 
 
 _VOICE_DECISION_TTL_SEC = 120.0
 _VOICE_DECISION_LIMIT = 64
+VOICE_CARD_GONE_TEXT = "That card is no longer open."
+VOICE_CHANGE_TOO_LONG_TEXT = "That was too long. Please use Change on the card."
 
 
 @dataclass
@@ -491,6 +494,7 @@ class _VoiceDecisionEntry:
     request: str
     created_at: float
     basis: str = ""
+    card_id: str = ""  # change_card: the card the user spoke about
 
 
 def voice_request_block(request: str, basis: str) -> str:
@@ -818,20 +822,24 @@ class ChatController:
         if thread is None:
             raise ConversationError(404, "Thread not found")
         turn_id = self._conversation.active_turn_id(thread_id)
+        card = self._open_screen_card(thread_id)
         ctx = VoiceContext(
             utterance=utterance, silence_ms=silence_ms, final_call=final_call,
             history=voice_history(thread.messages),
             progress=self._conversation.active_snapshot(thread_id),
             project=Path(self._workspace_path).name, model_override=voice_model,
-            is_card_open=self._is_screen_card_open(thread_id))
+            card=card)
         decision = await self._voice.decide(thread_id, ctx)
         decision_id = uuid4().hex
         self._voice_pending[decision_id] = _VoiceDecisionEntry(
             thread_id=thread_id, utterance=utterance, turn_id=turn_id,
             action=decision.action, say=decision.say, request=decision.request,
-            created_at=self._clock(), basis=decision.basis)
+            created_at=self._clock(), basis=decision.basis,
+            card_id=card.id if card is not None and decision.action == "change_card" else "")
         self._prune_voice_decisions()
-        return {"decision_id": decision_id, "turn": decision.turn, "action": decision.action,
+        # To the client a change is a spoken answer like any other; what it does stays here.
+        action = "reply" if decision.action == "change_card" else decision.action
+        return {"decision_id": decision_id, "turn": decision.turn, "action": action,
                 "say": decision.say, "request": decision.request, "turn_id": turn_id}
 
     def voice_commit(self, thread_id: str, decision_id: str) -> dict[str, object]:
@@ -846,6 +854,10 @@ class ChatController:
                     entry.action, thread_id in self._active_turns)
         if entry.action == "listen":
             return {"action": "listen"}
+        if entry.action == "change_card":
+            say = self._change_screen_card(entry)
+            self._save_voice_exchange(thread_id, decision_id, entry.utterance, say)
+            return {"action": "reply", "say": say}
         if entry.action == "steer":
             receipt = self._conversation.enqueue_correction(
                 thread_id, decision_id,
@@ -868,6 +880,20 @@ class ChatController:
                     "voice_request": entry.request}
         self._save_voice_exchange(thread_id, decision_id, entry.utterance, entry.say)
         return {"action": entry.action}
+
+    def _change_screen_card(self, entry: _VoiceDecisionEntry) -> str:
+        """Hands the user's own words to the open card, never the model's reading of them.
+        Returns what to say about it."""
+        if self.screen_tasks is None:
+            return VOICE_CARD_GONE_TEXT
+        try:
+            self.screen_tasks.decide(
+                entry.card_id, Decision("change", entry.utterance), by="voice")
+        except UnknownCard:
+            return VOICE_CARD_GONE_TEXT
+        except UnusableChange:
+            return VOICE_CHANGE_TOO_LONG_TEXT
+        return entry.say
 
     def _save_voice_exchange(self, thread_id: str, decision_id: str, heard: str, said: str) -> None:
         """What was heard and what was said, visible in the chat and kept across restarts.
@@ -3296,9 +3322,10 @@ class ChatController:
             and SCREEN_STARTED in str(entry.get("content"))
             for entry in thread.controller_conversation_history or [])
 
-    def _is_screen_card_open(self, thread_id: str) -> bool:
+    def _open_screen_card(self, thread_id: str) -> OpenCard | None:
         view = self.screen_task(thread_id)
-        return view is not None and view["card"] is not None
+        card = view["card"] if view is not None else None
+        return OpenCard(card["id"], card["kind"]) if isinstance(card, dict) else None
 
     def _screen_operator(self, requests: HostRequests, gate: ApprovalGate | None,
                          on_action: Callable[[ActionRecord], None]) -> ScreenOperator:

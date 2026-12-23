@@ -1,4 +1,7 @@
 /** Connects god mode's bridge to the app's projects (god mode plan 4), without Electron. */
+import type { ScreenControl } from "../screen/control.js";
+import type { VoiceCard } from "../voice/host.js";
+import type { VoiceScope } from "../voice/owner.js";
 import type { Answer, DriverProject } from "./bridge.js";
 
 type Port = Omit<DriverProject, "id" | "name" | "open">;
@@ -31,6 +34,15 @@ export function driverProjects(input: WiringInput): DriverProject[] {
       refreshed: () => { input.hostOf(entry.id)?.driverPort().refreshed(); },
     };
   });
+}
+
+/** The approval card for a voice session that is starting. A conversation's own session gets
+ *  none, so nothing said there can answer it. */
+export function voiceCardFor(scope: VoiceScope | undefined,
+  control: Pick<ScreenControl, "cardShown" | "reading" | "hear" | "speechBegan"> | undefined): VoiceCard | undefined {
+  if (scope !== "godMode" || !control) return undefined;
+  return { shown: () => control.cardShown(), reading: (id, text) => control.reading(id, text),
+    hear: (id, text) => control.hear(id, text), speechBegan: () => control.speechBegan() };
 }
 
 interface GodMode {

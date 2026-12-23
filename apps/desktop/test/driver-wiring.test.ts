@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { driverHandlerFor, driverProjects, enableGodMode } from "../src/driver/wiring.js";
+import { driverHandlerFor, driverProjects, enableGodMode, voiceCardFor } from "../src/driver/wiring.js";
 
 afterEach(() => enableGodMode(undefined));
 const port = (running = true) => ({
@@ -10,6 +10,21 @@ const port = (running = true) => ({
 });
 
 describe("god mode wiring", () => {
+  it("only god mode's own voice session is given the approval card", () => {
+    const control = { cardShown: vi.fn(() => ({ id: "card-1", since: 5 })), reading: vi.fn(() => "approving" as const),
+      hear: vi.fn(() => "approving" as const), speechBegan: vi.fn() };
+    expect(voiceCardFor("view", control)).toBeUndefined();
+    expect(voiceCardFor(undefined, control)).toBeUndefined();
+    expect(voiceCardFor("godMode", undefined)).toBeUndefined();
+    const card = voiceCardFor("godMode", control)!;
+    expect(card.shown()).toEqual({ id: "card-1", since: 5 });
+    expect(card.reading("card-1", "send it")).toBe("approving");
+    expect(control.hear).not.toHaveBeenCalled();
+    card.hear("card-1", "send it"); card.speechBegan();
+    expect(control.hear).toHaveBeenCalledExactlyOnceWith("card-1", "send it");
+    expect(control.speechBegan).toHaveBeenCalledOnce();
+  });
+
   it("lists every recent project except god mode's own, delegating to its host", async () => {
     const live = port();
     const projects = driverProjects({

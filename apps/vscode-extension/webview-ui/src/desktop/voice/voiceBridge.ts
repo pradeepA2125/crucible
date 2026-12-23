@@ -32,7 +32,8 @@ export type VoiceCommand =
   | { type: "start"; threadId: string; stt: VoiceRecognizer; tts: VoiceSynthesizer; voiceModel?: string | null }
   | ({ type: "stop" | "interrupt" } & SessionCommand)
   | ({ type: "voiceModel"; model: string | null } & SessionCommand)
-  | ({ type: "snapshot" } & UtteranceCommand)
+  /** `overPlayback`: the words began while a reply was being played, so they may be its own. */
+  | ({ type: "snapshot"; overPlayback: boolean } & UtteranceCommand)
   | ({ type: "decode"; pcm: ArrayBuffer; final: boolean } & UtteranceCommand)
   | ({ type: "submit"; text: string; intent: VoiceIntent } & UtteranceCommand)
   | ({ type: "decide"; text: string; silenceMs: number; finalCall: boolean } & UtteranceCommand)

@@ -50,7 +50,7 @@ import { DraftFlusher, projectReplyAllowed, quitFlushCommand } from "./draft-flu
 import { createProjectHost } from "./host.js";
 import { DriverBridge } from "./driver/bridge.js";
 import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
-import { driverHandlerFor, driverProjects, enableGodMode } from "./driver/wiring.js";
+import { driverHandlerFor, driverProjects, enableGodMode, voiceCardFor } from "./driver/wiring.js";
 import { ScreenWindows, panelNative, panelOptions } from "./screen-windows.js";
 import { ScreenHelper, screenHelperPath, type ScreenHelperEvent } from "./screen/helper.js";
 import { LineWorker } from "./voice/workers.js";
@@ -797,6 +797,7 @@ else {
       },
       platform: process.platform,
       architecture: process.arch,
+      card: () => voiceCardFor(voiceOwner.owner()?.scope, driverId ? pool.get(driverId)?.screenControl : undefined),
       thread: async id => {
         // God mode's session belongs to the driver's own conversation, whatever the window shows.
         if (voiceOwner.owner()?.scope === "godMode") {

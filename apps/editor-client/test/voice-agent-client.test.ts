@@ -29,6 +29,8 @@ describe("voice agent client", () => {
   it("maps each commit result", async () => {
     const seen: Seen[] = [];
     expect(await client({ action: "reply" }, 200, seen).voiceCommit("t", "d1", "p")).toEqual({ action: "reply" });
+    expect(await client({ action: "reply", say: "I'll change it." }).voiceCommit("t", "d1", "p"))
+      .toEqual({ action: "reply", say: "I'll change it." });
     expect(seen[0].body).toEqual({ decision_id: "d1", expected_process_id: "p" });
     expect(await client({ action: "start_task", message: "add a readme", voice_request: "Add a README" })
       .voiceCommit("t", "d1", "p")).toEqual({ action: "start_task", message: "add a readme", voiceRequest: "Add a README" });
