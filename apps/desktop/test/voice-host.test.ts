@@ -2,7 +2,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ScreenControl, type CardView, type Countdown, type HeardAnswer } from "../src/screen/control.js";
+import type { VoiceMeaning } from "@crucible/editor-client";
+import { ScreenControl, type CardMeaning, type CardView, type Countdown } from "../src/screen/control.js";
 import { voiceCardFor } from "../src/driver/wiring.js";
 import { UserPresence } from "../src/screen/presence.js";
 import { voiceRequest } from "../src/voice/protocol.js";
@@ -210,7 +211,7 @@ describe("voice capabilities on every platform", () => {
     mocks.speak.mockResolvedValue(undefined);
     const { host, sessionId, events } = await fixture(idle, { tts: "none" });
     expect(mocks.synthesizer).not.toHaveBeenCalled();
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "hi there", silenceMs: 700, finalCall: false });
     await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" });
     await vi.waitFor(() => expect(events.some(event => event.type === "reply")).toBe(true));
@@ -245,7 +246,7 @@ describe("desktop voice admission", () => {
   it("keeps an active utterance tied to its original turn and submits it once", async () => {
     mocks.speak.mockResolvedValue(undefined);
     const { host, sessionId, submit, sendIdle, setSnapshot, events } = await fixture(active("turn-a"));
-    await host.request({ type: "snapshot", sessionId, utteranceId: "utterance-a", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "utterance-a" });
     setSnapshot(active("turn-b"));
     const message = { type: "submit", sessionId, utteranceId: "utterance-a",
       text: "How is it going?", intent: "question" } as const;
@@ -260,7 +261,7 @@ describe("desktop voice admission", () => {
 
   it("refuses an idle utterance when a coding turn began before admission", async () => {
     const { host, sessionId, submit, sendIdle, setSnapshot } = await fixture({ active: false, turnId: null, processId: "process-1" });
-    await host.request({ type: "snapshot", sessionId, utteranceId: "utterance-a", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "utterance-a" });
     setSnapshot(active("turn-b"));
     await expect(host.request({ type: "submit", sessionId, utteranceId: "utterance-a",
       text: "Do the next step.", intent: "auto" })).rejects.toThrow("coding turn changed");
@@ -272,7 +273,7 @@ describe("desktop voice admission", () => {
     let produceAudio: ((pcm: ArrayBuffer, sampleRate: number) => void) | undefined;
     mocks.speak.mockImplementation(async (_text, audio) => { produceAudio = audio; });
     const { host, sessionId, events } = await fixture(active("turn-a"));
-    await host.request({ type: "snapshot", sessionId, utteranceId: "utterance-a", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "utterance-a" });
     await host.request({ type: "submit", sessionId, utteranceId: "utterance-a", text: "Status?", intent: "auto" });
     expect(produceAudio).toBeDefined();
     produceAudio!(new ArrayBuffer(2), 24000);
@@ -285,7 +286,7 @@ describe("desktop voice admission", () => {
   it("preserves the captured turn while the transcript waits for review", async () => {
     mocks.speak.mockResolvedValue(undefined);
     const { host, sessionId, submit, sendIdle, setSnapshot } = await fixture(active("turn-a"));
-    await host.request({ type: "snapshot", sessionId, utteranceId: "review", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "review" });
     expect(mocks.speak).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
     expect(sendIdle).not.toHaveBeenCalled();
@@ -302,7 +303,7 @@ const refusal = (status: number, code: string) => Object.assign(new Error(code),
 describe("desktop voice front-man", () => {
   it("decide forwards to the thread and returns the decision", async () => {
     const { host, sessionId, decide } = await fixture(idle);
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     const decision = await host.request({ type: "decide", sessionId, utteranceId: "u1",
       text: "how is it going", silenceMs: 700, finalCall: false });
     expect(decision).toEqual({ decisionId: "d1", turn: "complete", action: "reply", say: "It's going well.", request: "" });
@@ -313,7 +314,7 @@ describe("desktop voice front-man", () => {
   it("decide reports an unavailable voice agent as a refusal", async () => {
     const { host, sessionId, decide } = await fixture(idle);
     decide.mockRejectedValueOnce(refusal(503, "voice_agent_unavailable"));
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     expect(await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "hello", silenceMs: 700,
       finalCall: false })).toEqual({ refused: "voice_agent_unavailable" });
   });
@@ -322,7 +323,7 @@ describe("desktop voice front-man", () => {
     const { host, sessionId, decide } = await fixture(idle);
     decide.mockRejectedValueOnce(Object.assign(new Error("x"), {
       status: 503, detail: { code: "voice_agent_unavailable", message: "Connect again in Crucible settings." } }));
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     expect(await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "hello", silenceMs: 700,
       finalCall: false })).toEqual({ refused: "voice_agent_unavailable", message: "Connect again in Crucible settings." });
   });
@@ -331,7 +332,7 @@ describe("desktop voice front-man", () => {
     mocks.speak.mockResolvedValue(undefined);
     const { host, sessionId, traces } = await fixture(idle);
     await host.request({ type: "trace", sessionId, event: "resume", data: { quietMs: 620, rms: 0.006 } });
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "how is it going", silenceMs: 700,
       finalCall: false });
     await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" });
@@ -350,7 +351,7 @@ describe("desktop voice front-man", () => {
     const { host, sessionId, decide, traces } = await fixture(idle);
     decide.mockRejectedValueOnce(Object.assign(new Error("x"), {
       status: 503, detail: { code: "voice_agent_unavailable", message: "timed out" } }));
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "hello", silenceMs: 700, finalCall: true });
     expect(traces.find(trace => trace.event === "decide")).toMatchObject({ data: {
       refused: "voice_agent_unavailable", reason: "timed out", finalCall: true } });
@@ -359,7 +360,7 @@ describe("desktop voice front-man", () => {
   it("the voice model chosen at start, then changed, rides each decide", async () => {
     const { host, decide } = await fixture(idle, { voiceModel: "gpt-6-luna" });
     const sessionId = (host as unknown as { session: { id: string } }).session.id;
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "hi", silenceMs: 700, finalCall: false });
     expect(decide.mock.calls[0]?.[0]).toMatchObject({ voiceModel: "gpt-6-luna" });
     await host.request({ type: "voiceModel", sessionId, model: null });
@@ -406,7 +407,7 @@ describe("desktop voice front-man", () => {
     const { host, sessionId, decide, commit, sendIdle } = await fixture(idle);
     decide.mockResolvedValueOnce({ decisionId: "d1", turn: "complete", action: "reply",
       say: "Use `is_memory_enabled`.", request: "", turnId: null });
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "which flag", silenceMs: 700, finalCall: false });
     expect(await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" })).toEqual({ action: "reply" });
     await flush();
@@ -422,7 +423,7 @@ describe("desktop voice front-man", () => {
     decide.mockResolvedValueOnce({ decisionId: "d1", turn: "complete", action: "start_task", say: "On it.",
       request: "Add a README", turnId: null });
     commit.mockResolvedValueOnce({ action: "start_task", message: "add a, um, readme", voiceRequest: "Add a README" });
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "add a, um, readme", silenceMs: 700, finalCall: false });
     expect(await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" })).toEqual({ action: "start_task" });
     expect(sendIdle).toHaveBeenCalledExactlyOnceWith("add a, um, readme", "Add a README", expect.any(Object));
@@ -435,7 +436,7 @@ describe("desktop voice front-man", () => {
     decide.mockResolvedValue({ decisionId: "d1", turn: "complete", action: "start_task", say: "On it.",
       request: "Add a README", turnId: null });
     commit.mockRejectedValueOnce(refusal(409, "turn_active"));
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "add a readme", silenceMs: 700, finalCall: false });
     expect(await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" })).toEqual({ refused: "turn_active" });
     expect(sendIdle).not.toHaveBeenCalled();
@@ -450,7 +451,7 @@ describe("desktop voice front-man", () => {
       request: "Use SQLite", turnId: "turn-a" });
     const receipt = { message_id: "d1", turn_id: "turn-a", kind: "steer", text: "Queued.", status: "incorporated" } as const;
     commit.mockResolvedValueOnce({ action: "steer", receipt });
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "use sqlite", silenceMs: 700, finalCall: false });
     await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" });
     await flush();
@@ -475,7 +476,7 @@ describe("desktop voice front-man", () => {
     const queued = { message_id: "d1", turn_id: "turn-a", kind: "steer", text: "Queued.", status: "queued" } as const;
     commit.mockResolvedValueOnce({ action: "steer", receipt: queued });
     thread.receipt = async () => ({ ...queued, status: "expired", text: "That correction expired." });
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "use sqlite", silenceMs: 700, finalCall: false });
     await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" });
     await vi.waitFor(() => expect(events).toContainEqual({ type: "receipt", sessionId,
@@ -489,7 +490,7 @@ describe("desktop voice front-man", () => {
     harness.decide.mockResolvedValueOnce({ decisionId: "d1", turn: "complete", action: "start_task", say: "On it.",
       request: "Fix it", turnId: null });
     harness.commit.mockResolvedValueOnce({ action: "start_task", message: "fix it", voiceRequest: "Fix it" });
-    await harness.host.request({ type: "snapshot", sessionId: harness.sessionId, utteranceId: "u1", overPlayback: false });
+    await harness.host.request({ type: "snapshot", sessionId: harness.sessionId, utteranceId: "u1" });
     await harness.host.request({ type: "decide", sessionId: harness.sessionId, utteranceId: "u1", text: "fix it",
       silenceMs: 700, finalCall: false });
     await harness.host.request({ type: "commit", sessionId: harness.sessionId, utteranceId: "u1", decisionId: "d1" });
@@ -525,7 +526,7 @@ describe("desktop voice front-man", () => {
 
   it("a status reply while the task runs neither drops its answer nor cancels its narration", async () => {
     const { hooks, host, sessionId, events } = await startedTask();
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u2", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u2" });
     await host.request({ type: "decide", sessionId, utteranceId: "u2", text: "any update?", silenceMs: 700,
       finalCall: false });
     await host.request({ type: "commit", sessionId, utteranceId: "u2", decisionId: "d1" });
@@ -575,7 +576,7 @@ describe("announcements (god mode plan 6)", () => {
     const { host, sessionId, decide, commit, events } = await fixture(idle);
     decide.mockResolvedValueOnce({ decisionId: "d1", turn: "complete", action: "start_task", say: "On it.", request: "Fix it", turnId: null });
     commit.mockResolvedValueOnce({ action: "start_task", message: "fix it", voiceRequest: "Fix it" });
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "fix it", silenceMs: 700, finalCall: false });
     await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" });
     await flush();
@@ -593,7 +594,7 @@ describe("announcements (god mode plan 6)", () => {
     const { host, sessionId, events } = await fixture(idle);
     expect(host.announce("crucible finished.")).toBe(true);
     await vi.waitFor(() => expect(signals).toHaveLength(1));
-    await host.request({ type: "snapshot", sessionId, utteranceId: "u1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
     await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "what was that", silenceMs: 700, finalCall: false });
     await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" });
     expect(signals[0]!.aborted).toBe(true);
@@ -603,7 +604,7 @@ describe("announcements (god mode plan 6)", () => {
   it("a typed request's answer is in progress until it is narrated, so no announcement cuts it off", async () => {
     mocks.speak.mockResolvedValue(undefined);
     const { host, sessionId, sendIdle } = await fixture(idle);
-    await host.request({ type: "snapshot", sessionId, utteranceId: "t1", overPlayback: false });
+    await host.request({ type: "snapshot", sessionId, utteranceId: "t1" });
     await host.request({ type: "submit", sessionId, utteranceId: "t1", text: "what's running?", intent: "auto" });
     const hooks = sendIdle.mock.calls[0]?.[2];
     expect(hooks).toBeDefined();
@@ -631,19 +632,18 @@ describe("announcements (god mode plan 6)", () => {
 });
 
 describe("answering god mode's approval card by voice", () => {
-  const WORDS: Record<string, HeardAnswer> = {
-    "Send it.": "approving", "Don't send it.": "rejected", "Yes.": "bare_yes", "Pay for it.": "pay" };
-  /** The open card, as ScreenControl reports it. */
+  /** What the backend's model makes of these words when they were said to a card. */
+  const MEANS: Record<string, VoiceMeaning | null> = { "Send it.": "approve", "Don't send it.": "reject", "Hm.": "unsure",
+    "Stop.": "stop", "but say 3:15": "change", "make it friendlier": "change", "Mumble.": null };
+  /** The open card, as ScreenControl reports it. `says`: what it wants said about an answer. */
   function openCard() {
-    const state: { id: string | null; since: number; isBeingChanged: boolean; answers: Record<string, HeardAnswer> } =
-      { id: "card-1", since: Date.now() - 5_000, isBeingChanged: false, answers: { ...WORDS } };
+    const state: { id: string | null; since: number; isBeingChanged: boolean; says: string } =
+      { id: "card-1", since: Date.now() - 5_000, isBeingChanged: false, says: "" };
     const calls: string[] = [];
-    const reading = (id: string, text: string) => id === state.id ? state.answers[text] ?? null : null;
     const card = {
       shown: vi.fn(() => state.id && !state.isBeingChanged ? { id: state.id, since: state.since } : null),
       open: vi.fn(() => state.id ? { id: state.id, isBeingChanged: state.isBeingChanged } : null),
-      reading: vi.fn(reading),
-      hear: vi.fn((id: string, text: string) => { calls.push(`hear ${id}`); return reading(id, text); }),
+      hear: vi.fn((id: string, _meaning: CardMeaning, _words: string) => { calls.push(`hear ${id}`); return state.says; }),
       speechBegan: vi.fn(() => { calls.push("speechBegan"); }),
       listeningStarted: vi.fn(() => { calls.push("listeningStarted"); }),
       listeningEnded: vi.fn(() => { calls.push("listeningEnded"); }),
@@ -655,17 +655,23 @@ describe("answering god mode's approval card by voice", () => {
     mocks.speak.mockResolvedValue(undefined);
     const base = await fixture(idle, { card: () => card, tts });
     const { host, sessionId } = base;
-    let utterances = 0;
-    const begin = async (overPlayback = false) => {
+    let utterances = 0, decisions = 0;
+    base.decide.mockImplementation(async ({ utterance, cardId }) => {
+      const meaning = MEANS[utterance] === undefined ? "other" : MEANS[utterance];
+      const isAnswer = !!cardId && meaning !== "other";
+      return { decisionId: `d${++decisions}`, turn: "complete", action: "reply", request: "", turnId: null,
+        say: !isAnswer ? "It's going well." : meaning === "change" ? "I'll change it." : "", ...(cardId ? { meaning } : {}) };
+    });
+    const begin = async () => {
       const utteranceId = `u${++utterances}`;
-      return { utteranceId, answer: await host.request({ type: "snapshot", sessionId, utteranceId, overPlayback }) };
+      return { utteranceId, answer: await host.request({ type: "snapshot", sessionId, utteranceId }) };
     };
     const decide = (utteranceId: string, text: string) => host.request({ type: "decide", sessionId, utteranceId, text,
       silenceMs: 560, finalCall: false }) as Promise<{ decisionId: string; action: string; say: string }>;
     const commit = (utteranceId: string, decisionId: string) =>
       host.request({ type: "commit", sessionId, utteranceId, decisionId });
-    const say = async (text: string, overPlayback = false) => {
-      const { utteranceId } = await begin(overPlayback);
+    const say = async (text: string) => {
+      const { utteranceId } = await begin();
       const decision = await decide(utteranceId, text);
       await commit(utteranceId, decision.decisionId);
       return decision;
@@ -698,41 +704,61 @@ describe("answering god mode's approval card by voice", () => {
     return { control, countdowns, posted, state, hints, presence };
   }
 
-  it("send it starts the countdown without asking the backend", async () => {
+  it("an approval is carried out at the commit, here and not at the backend", async () => {
     const { card, calls } = openCard(), voice = await listening(card);
     const { utteranceId } = await voice.begin();
     const decision = await voice.decideWords(utteranceId, "Send it.");
     expect(decision).toMatchObject({ turn: "complete", action: "reply", say: "", request: "" });
-    expect((await voice.decideWords(utteranceId, "Yes.")).say).toBe("I need more than a yes. Use the card, or say it in full.");
-    Object.assign(decision, await voice.decideWords(utteranceId, "Send it."));
+    expect(voice.decide.mock.lastCall![0]).toMatchObject({ utterance: "Send it.", cardId: "card-1" });
     expect(card.hear).not.toHaveBeenCalled(); // deciding changes nothing: they may go on speaking
     expect(await voice.commitWords(utteranceId, decision.decisionId)).toEqual({ action: "reply" });
     expect(calls).toEqual(["speechBegan", "hear card-1"]);
-    expect(card.hear).toHaveBeenCalledExactlyOnceWith("card-1", "Send it.");
-    expect([voice.decide.mock.calls, voice.commit.mock.calls, voice.said()]).toEqual([[], [], []]);
+    expect(card.hear).toHaveBeenCalledExactlyOnceWith("card-1", "approve", "Send it.");
+    expect([voice.commit.mock.calls, voice.said()]).toEqual([[], []]);
     await expect(voice.commitWords(utteranceId, decision.decisionId)).rejects.toThrow("no longer open");
     expect(card.hear).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    ["Don't send it.", []],
-    ["Yes.", ["I need more than a yes. Use the card, or say it in full."]],
-    ["Pay for it.", ["Paying needs a click on the card."]],
-  ])("%s is answered here, and says %j", async (words, said) => {
-    const { card } = openCard(), voice = await listening(card);
+  it.each(["Don't send it.", "Hm.", "Stop.", "Mumble."])("%s is carried out here too, and what the card wants said is said", async words => {
+    const { state, card } = openCard(), voice = await listening(card); state.says = "Should I?";
     await voice.say(words);
-    expect(card.hear).toHaveBeenCalledOnce();
-    expect(voice.decide).not.toHaveBeenCalled();
-    expect(voice.said()).toEqual(said);
+    expect(card.hear).toHaveBeenCalledExactlyOnceWith("card-1", MEANS[words], words);
+    expect(voice.commit).not.toHaveBeenCalled();
+    expect(voice.said()).toEqual(["Should I?"]);
   });
 
-  it("anything else goes to the backend as before", async () => {
+  it("a backend that says nothing of a meaning, or none that can be reached, counts as not understood", async () => {
     const { card } = openCard(), voice = await listening(card);
-    await voice.say("but say 3:15");
-    expect(voice.decide).toHaveBeenCalledOnce();
+    voice.decide.mockResolvedValueOnce({ decisionId: "d0", turn: "complete", action: "start_task", say: "On it.", request: "Send it", turnId: null });
+    await voice.say("Send it.");
+    for (const error of [new Error("offline"), Object.assign(new Error("no"), { status: 503 })]) {
+      voice.decide.mockRejectedValueOnce(error);
+      await voice.say("Send it.");
+    }
+    expect(card.hear.mock.calls).toEqual(Array(3).fill(["card-1", null, "Send it."]));
+    expect([voice.commit.mock.calls, voice.sendIdle.mock.calls]).toEqual([[], []]);
+  });
+
+  it("an answer that isn't finished is listened to", async () => {
+    const { card } = openCard(), voice = await listening(card), { utteranceId } = await voice.begin();
+    voice.decide.mockResolvedValueOnce({ decisionId: "d0", turn: "cut_off", action: "listen", say: "", request: "", turnId: null, meaning: "unsure" });
+    expect(await voice.decideWords(utteranceId, "Yes and")).toMatchObject({ turn: "cut_off", action: "listen" });
+    expect(card.hear).not.toHaveBeenCalled();
+  });
+
+  it("words that are no answer go on as any others", async () => {
+    const { card } = openCard(), voice = await listening(card);
+    await voice.say("open Slack");
     expect(voice.commit).toHaveBeenCalledOnce();
     expect(card.hear).not.toHaveBeenCalled();
     expect(voice.said()).toEqual(["It's going well."]);
+  });
+
+  it("nothing said to a card reaches the diagnostics", async () => {
+    const { card } = openCard(), voice = await listening(card);
+    for (const words of ["Send it.", "Mumble.", "but say 3:15", "open Slack"]) await voice.say(words);
+    expect(voice.traces.length).toBeGreaterThan(4);
+    expect(JSON.stringify(voice.traces)).not.toMatch(/send it|mumble|3:15|slack|going well/i);
   });
 
   it("what the backend says at the commit is what is said", async () => {
@@ -755,16 +781,6 @@ describe("answering god mode's approval card by voice", () => {
     expect(card.hear).not.toHaveBeenCalled();
   });
 
-  it("words spoken over Crucible's voice never approve", async () => {
-    const { card } = openCard(), voice = await listening(card);
-    await voice.say("Send it.", true);
-    expect(voice.said()).toEqual(["Please say that again."]);
-    expect(voice.decide).not.toHaveBeenCalled();
-    await voice.say("Don't send it.", true); // nor reject: it may be Crucible's own sentence
-    expect(voice.decide).toHaveBeenCalledOnce();
-    expect(card.hear).not.toHaveBeenCalled();
-  });
-
   it("an answer for a card that was replaced or closed meanwhile does nothing", async () => {
     for (const next of ["card-2", null]) {
       const { state, card } = openCard(), voice = await listening(card);
@@ -778,21 +794,26 @@ describe("answering god mode's approval card by voice", () => {
     }
   });
 
-  it.each(["Send it.", "Don't send it."])("a card that closed while they said %s: no model hears it", async words => {
+  it.each(["Send it.", "Don't send it.", "Hm.", "Mumble."])("a card that closed while they said %s: it starts nothing else", async words => {
     for (const next of ["card-2", null]) {
       const { state, card } = openCard(), voice = await listening(card);
       const { utteranceId } = await voice.begin();
       state.id = next;
       const decision = await voice.decideWords(utteranceId, words);
+      expect(voice.decide.mock.lastCall![0].cardId).toBe("card-1");
       await voice.commitWords(utteranceId, decision.decisionId);
-      expect(voice.decide).not.toHaveBeenCalled();
-      expect(card.hear).not.toHaveBeenCalled();
+      expect([voice.commit.mock.calls, card.hear.mock.calls]).toEqual([[], []]);
       expect(voice.said()).toEqual(["That card is no longer open."]);
-      // Anything else they said may have nothing to do with the card.
-      const other = await voice.begin();
-      await voice.decideWords(other.utteranceId, "open Slack");
-      expect(voice.decide).toHaveBeenCalledOnce();
       await voice.host.end();
+    }
+  });
+
+  it("a stop counts whatever has become of the card, also when the user speaks on", async () => {
+    for (const next of [{ id: null }, { id: "card-2" }, { isBeingChanged: true }, { since: Date.now() }]) {
+      const { state, card } = openCard(), voice = await listening(card);
+      const { utteranceId } = await voice.begin(), { decisionId } = await voice.decideWords(utteranceId, "Stop.");
+      Object.assign(state, next); await voice.begin(); await voice.commitWords(utteranceId, decisionId);
+      expect(card.hear).toHaveBeenCalledExactlyOnceWith("card-1", "stop", "Stop."); await voice.host.end();
     }
   });
 
@@ -814,13 +835,16 @@ describe("answering god mode's approval card by voice", () => {
     expect(card.hear).not.toHaveBeenCalled();
   });
 
-  it("an approval that no longer counts at the commit points at the buttons", async () => {
-    const { state, card } = openCard(), voice = await listening(card);
-    const { utteranceId } = await voice.begin();
-    const decision = await voice.decideWords(utteranceId, "Send it.");
-    state.answers = {}; // the setting was switched off
-    await voice.commitWords(utteranceId, decision.decisionId);
-    expect(voice.said()).toEqual(["Please use the buttons on the card."]);
+  it("an earlier answer that arrives after a later one doesn't replace it", async () => {
+    const { card } = openCard(), voice = await listening(card), { utteranceId } = await voice.begin();
+    let arrive!: () => void;
+    voice.decide.mockImplementationOnce(() => new Promise(resolve => { arrive = () => resolve({ decisionId: "early", turn: "complete",
+      action: "reply", say: "", request: "", turnId: null, meaning: "approve" }); }));
+    const early = voice.decideWords(utteranceId, "Send it."); await flush();
+    const late = await voice.decideWords(utteranceId, "Don't send it."); arrive(); await early;
+    await expect(voice.commitWords(utteranceId, "early")).rejects.toThrow("no longer open");
+    await voice.commitWords(utteranceId, late.decisionId);
+    expect(card.hear).toHaveBeenCalledExactlyOnceWith("card-1", "reject", "Don't send it.");
   });
 
   it("typed text never answers a card", async () => {
@@ -828,14 +852,15 @@ describe("answering god mode's approval card by voice", () => {
     const { utteranceId } = await voice.begin();
     await voice.host.request({ type: "submit", sessionId: voice.sessionId, utteranceId, text: "Send it.", intent: "auto" });
     expect(voice.sendIdle).toHaveBeenCalledOnce();
-    expect([card.reading.mock.calls, card.hear.mock.calls]).toEqual([[], []]);
+    expect(card.hear).not.toHaveBeenCalled();
   });
 
   it("a conversation's own voice session never answers a card", async () => {
     const voice = await listening(undefined);
     expect((await voice.begin()).answer).toEqual({});
     await voice.say("Send it.");
-    expect(voice.decide).toHaveBeenCalledOnce();
+    expect(voice.decide.mock.lastCall![0]).not.toHaveProperty("cardId");
+    expect(voice.commit).toHaveBeenCalledOnce();
   });
 
   it("speech that begins during the countdown ends it before a word is recognised", async () => {
@@ -879,7 +904,7 @@ describe("answering god mode's approval card by voice", () => {
 
     it("send it starts nothing and the hint offers no voice; after the unlock both work again", async () => {
       const h = await locked(); expect(h.hints.at(-1)).toBe(true); h.lock();
-      await h.voice.say("Send it."); expect(h.counted()).toBe(false); expect(h.control.reading("card-1", "Send it.")).toBeNull();
+      await h.voice.say("Send it."); expect(h.counted()).toBe(false); expect(h.voice.said()).toEqual(["Please use the buttons on the card."]);
       await h.control.handle("screen.card", { card: { id: "card-1", kind: "send", title: "Send?", approve: "Send", reject: "Don't send", app: "Slack", facts: [], content: [], rect: { x: 1, y: 1, width: 1, height: 1 }, note: "" } });
       expect(h.hints.at(-1)).toBe(false);
       h.unlock(); expect(h.hints.at(-1)).toBe(true); later();
@@ -906,7 +931,7 @@ describe("answering god mode's approval card by voice", () => {
   });
 
   it("a hold in a conversation's own session is no error and reaches no card", async () => {
-    const { control, countdowns } = await realCard(); control.hear("card-1", "Send it.");
+    const { control, countdowns } = await realCard(); control.listeningStarted(); control.hear("card-1", "approve", "Send it.");
     const voice = await listening(voiceCardFor("view", control));
     expect(await voice.host.request(voiceRequest.parse({ type: "holding", sessionId: voice.sessionId }))).toEqual({});
     expect(countdowns.at(-1)).toMatchObject({ left: 3 }); control.end();
@@ -921,17 +946,15 @@ describe("answering god mode's approval card by voice", () => {
 
   it("send it, a pause, then but say 3:15: the countdown ends and the rest becomes a change", async () => {
     const { control, countdowns, posted } = await realCard();
-    const voice = await listening(voiceCardFor("godMode", control));
+    const voice = await listening(voiceCardFor("godMode", control)); control.listeningStarted();
     await voice.say("Send it.");
     expect(countdowns.at(-1)).toEqual({ left: 3, phrase: "Send it.", doing: "Sending" });
     const { utteranceId } = await voice.begin();
     expect(countdowns.at(-1)).toBeNull();
-    voice.decide.mockResolvedValueOnce({ decisionId: "d1", turn: "complete", action: "reply", say: "I'll change it.",
-      request: "", turnId: null });
     voice.commit.mockResolvedValueOnce({ action: "reply", say: "I'll change it." });
     const decision = await voice.decideWords(utteranceId, "but say 3:15");
     await voice.commitWords(utteranceId, decision.decisionId);
-    expect(voice.decide).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ utterance: "but say 3:15" }), expect.any(AbortSignal));
+    expect(voice.commit).toHaveBeenCalledExactlyOnceWith(decision.decisionId, "process-1", expect.any(AbortSignal));
     expect(voice.said()).toEqual(["I'll change it."]);
     expect(posted).toEqual([]); // nothing was approved
   });
@@ -953,17 +976,14 @@ describe("answering god mode's approval card by voice", () => {
     expect(sent()).toBeUndefined();
   });
 
-  it.each([
-    ["another card came", { id: "card-2" }],
-    ["the same card came back", { since: Date.now() }],
-    ["it is being changed by hand", { isBeingChanged: true }],
-    ["it closed", { id: null }],
-  ])("a change said to a card names none when %s before the pause", async (_when, next) => {
+  it("a change the user began to type comes before one they said, also when they typed first", async () => {
     const { state, card } = openCard(), voice = await listening(card);
-    const { utteranceId } = await voice.begin();
-    Object.assign(state, next);
-    await voice.decideWords(utteranceId, "make it friendlier");
-    expect(voice.decide.mock.lastCall![0]).not.toHaveProperty("cardId");
+    const { utteranceId } = await voice.begin(), { decisionId } = await voice.decideWords(utteranceId, "make it friendlier");
+    state.isBeingChanged = true; await voice.commitWords(utteranceId, decisionId);
+    const typing = await voice.begin(), said = await voice.decideWords(typing.utteranceId, "make it friendlier");
+    state.isBeingChanged = false; await voice.commitWords(typing.utteranceId, said.decisionId); // said while no answer counted
+    expect(voice.said()).toEqual(["Finish typing your change first.", "Please use the buttons on the card."]);
+    expect([voice.commit.mock.calls, card.hear.mock.calls]).toEqual([[], []]);
   });
 
   it.each([true, false])("an approval doesn't count for the same card shown again (decided first: %s)", async isDecidedFirst => {
@@ -973,8 +993,7 @@ describe("answering god mode's approval card by voice", () => {
     state.since = Date.now();
     const { decisionId } = early ?? await voice.decideWords(utteranceId, "Send it.");
     await voice.commitWords(utteranceId, decisionId);
-    expect(card.hear).not.toHaveBeenCalled();
-    expect(voice.decide).not.toHaveBeenCalled();
+    expect([card.hear.mock.calls, voice.commit.mock.calls]).toEqual([[], []]);
     expect(voice.said()).toEqual(["Please use the buttons on the card."]);
   });
 
@@ -987,10 +1006,9 @@ describe("answering god mode's approval card by voice", () => {
     const { utteranceId } = await voice.begin(); // and before the words
     await voice.commitWords(utteranceId, (await voice.decideWords(utteranceId, "Don't send it.")).decisionId);
     expect(voice.said()).toEqual(Array(2).fill("Finish typing your change first."));
-    expect(card.hear).not.toHaveBeenCalled();
-    expect(voice.decide).not.toHaveBeenCalled();
+    expect([card.hear.mock.calls, voice.commit.mock.calls]).toEqual([[], []]);
     await voice.say("open Slack");
-    expect(voice.decide).toHaveBeenCalledOnce();
+    expect(voice.commit).toHaveBeenCalledOnce();
   });
 
   it.each(["the session ends", "the microphone is muted"])("a countdown ends when %s", async how => {
@@ -1031,7 +1049,7 @@ describe("answering god mode's approval card by voice", () => {
   it("the diagnostics keep nothing that was said about a card", async () => {
     const { state, card } = openCard(), voice = await listening(card, "system");
     voice.decide.mockResolvedValue({ decisionId: "d1", turn: "complete", action: "reply", say: "zebra reply",
-      request: "zebra request", turnId: null });
+      request: "zebra request", turnId: null, meaning: "other" });
     const app = (event: string, utteranceId: string, data: Record<string, string>) =>
       voice.host.request({ type: "trace", sessionId: voice.sessionId, event, data: { utteranceId, ...data } });
     const { utteranceId } = await voice.begin();

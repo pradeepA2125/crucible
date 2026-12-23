@@ -4,19 +4,20 @@
  *  The helper has already stopped acting when it reports the user's input; this tells the backend
  *  and the user. Nothing here approves anything by itself: only the user's click does, or, when they
  *  turned that on, their voice and three seconds in which they didn't cancel it. */
+import type { VoiceMeaning } from "@crucible/editor-client";
 import { z } from "zod";
 import type { Answer, BackendReply } from "../driver/bridge.js";
 import type { ScreenHelper, ScreenHelperEvent, ScreenRequestType, UserInputKind } from "./helper.js";
 import { BAD_ARGUMENTS, driveArgs, noArgs, screenOps, type ScreenHandler } from "./ops.js";
-import { spokenAnswer, type SpokenAnswer } from "./spoken.js";
 import { cardView, screenRect, statusArgs, type CardView, type Countdown, type PauseReason, type ScreenRect, type Status, type StripView } from "./views.js";
 
 export type ScreenBackendPath = "/v1/driver/screen/pause" | "/v1/driver/screen/resume"
   | "/v1/driver/screen/stop" | "/v1/driver/screen/decision";
 export type { CardView, Countdown, PauseReason, StripView };
 export type CardDecision = "approve" | "reject" | "change";
-/** What spoken words do to the open card. `pay`: that card needs a click. */
-export type HeardAnswer = "approving" | "rejected" | "bare_yes" | "pay" | null;
+/** What words said to a card mean for it, as far as it is carried out here: a change is committed at
+ *  the backend, and words that are no answer never get this far. null: nobody could tell. */
+export type CardMeaning = Exclude<VoiceMeaning, "change" | "other"> | null;
 
 const cardArgs = z.object({ card: cardView }).strict();
 
@@ -60,6 +61,15 @@ const PAUSED: Record<PauseReason, string> = {
 };
 /** What is about to happen while a spoken approval counts down, which it never does for buying. */
 const DOING: Record<CardView["kind"], string> = { send: "Sending", delete: "Deleting", replace: "Replacing", share: "Sharing", other: "Going on", buy: "" };
+/** Asked once when an answer isn't clear. Like everything said around a card, no sentence of these is
+ *  an answer by itself, so what the microphone picks up of them can't be taken for one. */
+const ASK: Record<CardView["kind"], string> = { send: "Should I send it?", delete: "Should I delete it?", replace: "Should I replace it?", share: "Should I share it?", other: "Should I go on?", buy: "" };
+export const USE_THE_CARD = "Please use the buttons on the card.";
+const PAYING = "Paying needs a click.";
+const NOT_UNDERSTOOD = "I didn't get that. Say it again, or use the card.";
+const MAX_PHRASE_CHARS = 60;
+/** The user's words as the countdown shows them. */
+const phraseOf = (words: string) => [...words.replace(/\s+/g, " ").trim()].slice(0, MAX_PHRASE_CHARS).join("");
 const STOPPED: Answer = { ok: false, error: "The task was stopped." };
 const NO_CARD: Answer = { ok: false, error: "The approval card could not be shown." };
 const NO_STRIP: Answer = { ok: false, error: "The strip could not be shown." };
@@ -83,14 +93,10 @@ function withDoubt(view: CardView): CardView {
 }
 
 type Heard = "yes" | "refused" | "unknown";
-/** An answer, as far as this card and the user's setting let it count. */
-type Understood = SpokenAnswer | { kind: "pay" };
-interface OpenCard { view: CardView; isDecided: boolean; since: number }
-
-function meaningOf(answer: Understood): HeardAnswer {
-  if (!answer) return null;
-  if (answer.kind === "approve") return "approving";
-  return answer.kind === "reject" ? "rejected" : answer.kind;
+interface OpenCard {
+  view: CardView; isDecided: boolean; since: number;
+  /** The user was asked what an unclear answer meant, or told that one was not understood. */
+  wasAsked: boolean; wasNotUnderstood: boolean;
 }
 
 export class ScreenControl {
@@ -220,19 +226,35 @@ export class ScreenControl {
     return { id, isBeingChanged: this.ports.surface.isCardBeingChanged?.(id) ?? false };
   }
 
-  /** What these words would do to that card, without doing it. */
-  reading(cardId: string, text: string): HeardAnswer {
-    return meaningOf(this.understand(cardId, text));
-  }
-
-  /** The user said this to that card: an approval starts the countdown, a rejection counts at once,
-   *  and whatever it was, it ends the countdown before it. */
-  hear(cardId: string, text: string): HeardAnswer {
+  /** The user answered that card aloud, and this is what they meant: an approval starts the
+   *  countdown, a rejection counts at once, and whatever it was, it ends the countdown before it.
+   *  Returns what to say about it, "" when the card or the strip shows it. */
+  hear(cardId: string, meaning: CardMeaning, words: string): string {
     if (this.card?.view.id === cardId) this.breakOff("the user spoke");
-    const card = this.card, answer = this.understand(cardId, text);
-    if (card && answer?.kind === "approve" && !this.startCountdown(card.view.kind, answer.phrase)) return null;
-    if (answer?.kind === "reject") void this.answer(cardId, "reject", { by: "voice" });
-    return meaningOf(answer);
+    if (meaning === "stop") {
+      if (this.active) void this.stop();
+      return "";
+    }
+    const card = this.card;
+    if (!card || this.cardShown()?.id !== cardId) return USE_THE_CARD;
+    if (meaning === null) {
+      // Said once: what isn't understood is mostly not meant for the card at all.
+      const say = card.wasNotUnderstood ? "" : NOT_UNDERSTOOD;
+      card.wasNotUnderstood = true;
+      return say;
+    }
+    if (meaning === "reject") {
+      void this.answer(cardId, "reject", { by: "voice" });
+      return "";
+    }
+    // Muted by now, nobody would hear a "stop" during the countdown.
+    if (!this.ports.voiceApproval() || !this.isListening) return USE_THE_CARD;
+    const { kind } = card.view;
+    if (kind === "buy") return PAYING;
+    if (meaning === "approve") return this.startCountdown(kind, phraseOf(words)) ? "" : USE_THE_CARD;
+    if (card.wasAsked) return USE_THE_CARD;
+    card.wasAsked = true;
+    return ASK[kind];
   }
 
   /** Somebody speaks, and it may be "stop" or a change, so a countdown doesn't go on. */
@@ -278,15 +300,6 @@ export class ScreenControl {
     this.isListening = isListening;
     const hasEnded = !isListening && this.endCountdown("nobody was listening any more");
     if (this.active && (isChange || hasEnded)) this.render(); // the card's hint follows
-  }
-
-  private understand(cardId: string, text: string): Understood {
-    const card = this.card;
-    if (!card || this.cardShown()?.id !== cardId) return null;
-    const answer = spokenAnswer(text, card.view);
-    if (answer?.kind === "reject") return answer;
-    if (!answer || !this.ports.voiceApproval()) return null;
-    return card.view.kind === "buy" ? { kind: "pay" } : answer;
   }
 
   /** False when it could not be shown: what the user can't see they can't cancel. */
@@ -514,7 +527,7 @@ export class ScreenControl {
     this.active = true;
     this.clearRing();
     this.endCountdown("another card came");
-    const card: OpenCard = { view: parsed.data.card, isDecided: false, since: Date.now() };
+    const card: OpenCard = { view: parsed.data.card, isDecided: false, since: Date.now(), wasAsked: false, wasNotUnderstood: false };
     this.card = card;
     if (!this.render()) {
       // Nobody could answer it.

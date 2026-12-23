@@ -357,8 +357,10 @@ def test_driver_prompt_covers_the_screen_and_its_three_modes() -> None:
     assert "on the user's screen" in DRIVER_VOICE_RULES
     # Nor can it do anything there, or answer a card for the user.
     assert "do something in an app" in DRIVER_VOICE_RULES
-    # A bare yes or no never gets this far while a card is open (voice_agent.py).
-    assert "yes or no" not in DRIVER_VOICE_RULES
+    # Neither of them names a part the user has never heard of, or claims not to see the card.
+    assert "driver" not in DRIVER_VOICE_RULES
+    for prompt in (flat, DRIVER_VOICE_RULES):
+        assert "Never say that you can't see the screen" in prompt
     assert "Never say that an approval card was approved or refused" in DRIVER_VOICE_RULES
     # The user's voice can answer a card too when they turned that on.
     assert "buttons" not in DRIVER_VOICE_RULES

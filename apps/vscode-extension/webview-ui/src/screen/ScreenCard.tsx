@@ -29,9 +29,9 @@ const NOW: Record<Card["kind"], string> = { send: "Send now", delete: "Delete no
 function hintFor(kind: Card["kind"], voice: boolean, isHoldToTalk: boolean, isListening: boolean): string {
   if (!isListening) return kind === "send" ? "Only a click sends it, or use Change…" : "Only a click approves this.";
   const say = isHoldToTalk ? "hold ⌥ and say" : "say";
-  if (kind === "send") return voice ? `Click Send, or ${say} “send it”, “approve it” or “go for it”. You can also say what to change.`
-    : `Only a click sends it. You can still ${say} “stop”, or use Change…`;
-  return voice && kind !== "buy" ? `Click, or ${say} “approve it” or “go for it”.` : `Only a click approves this. You can still ${say} “stop”.`;
+  if (voice && kind !== "buy") return `Click, or ${say} yes or no.`;
+  return kind === "send" ? `Only a click sends it. You can still ${say} “stop”, or use Change…`
+    : `Only a click approves this. You can still ${say} “stop”.`;
 }
 const countdownHint = (phrase: string, isHoldToTalk: boolean) =>
   `Heard “${phrase}”. ${isHoldToTalk ? "Hold ⌥ and say “stop”, or click Cancel," : "Say “stop” or click Cancel"} if that wasn’t you.`;

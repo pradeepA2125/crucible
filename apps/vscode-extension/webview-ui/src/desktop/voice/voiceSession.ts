@@ -1,7 +1,7 @@
 import { SpeechSegments, VAD_START, type CaptureFrame } from "./speechSegments";
 import {
   addsWords, clearOverlapRequest, hasSubstantiveSpeech, isBackchannel, isPlaybackControl, isPlaybackEcho, spokenMessage,
-  spokenWordCount,
+  spokenWordCount, wordsForCard,
 } from "./speechText";
 import { DISPATCH_HOLD_MS, commitFloorMs } from "./turnTiming";
 import { VadAligner } from "./vadAligner";
@@ -371,8 +371,8 @@ export class VoiceSession {
     return voiceRequest(this.bridge, { type: "interrupt", sessionId });
   }
 
-  private snapshot(sessionId: string, utteranceId: string, overPlayback: boolean) {
-    const snapshot = voiceRequest(this.bridge, { type: "snapshot", sessionId, utteranceId, overPlayback });
+  private snapshot(sessionId: string, utteranceId: string) {
+    const snapshot = voiceRequest(this.bridge, { type: "snapshot", sessionId, utteranceId });
     void snapshot.catch(() => {}); // Finalization reports errors from this request.
     return snapshot;
   }
@@ -509,7 +509,7 @@ export class VoiceSession {
       this.audio.pausePlayback();
       this.trace("paused_for_user", { utteranceId: id });
     }
-    const snapshot = this.snapshot(sessionId, id, playback !== undefined);
+    const snapshot = this.snapshot(sessionId, id);
     const turn: SpokenTurn = {
       id, captureGeneration: this.captureGeneration, snapshot,
       playback, playbackTarget, onsetAt, revision: 0, committed: [], maxWords: 0, pausedReply,
@@ -554,7 +554,7 @@ export class VoiceSession {
     const duringPause = this.segments.levels.paused;
     const partial = this.decode(sessionId, turn, pcm, false, current).then(result => {
       if (current() && typeof result?.text === "string") {
-        const partial = joined([...turn.committed, spokenMessage(result.text, turn.playback)]);
+        const partial = joined([...turn.committed, this.messageIn(turn, result.text)]);
         // One word over a paused reply waits for the pause: it may be a cough Whisper heard
         // as "you", which must resume the reply, never end it.
         if (this.isCapturedPlaybackControl(turn, result.text) || hasSubstantiveSpeech(partial)) {
@@ -609,8 +609,8 @@ export class VoiceSession {
         return;
       }
       const answering = turn.cardShown === true || performance.now() < this.answerExpectedUntil;
-      const text = joined([...turn.committed, spokenMessage(heard, turn.playback)]);
-      if (!text || (!answering && isBackchannel(text)) || (turn.playback !== undefined && !spokenWordCount(text))) {
+      const text = joined([...turn.committed, this.messageIn(turn, heard)]);
+      if (!text || (!answering && isBackchannel(text)) || (!turn.cardShown && turn.playback !== undefined && !spokenWordCount(text))) {
         if (!turn.pausedReply && !heard.trim() && turn.playback !== undefined) this.keepForReview(turn, turn.partialText || "");
         this.clearCapture();
         return;
@@ -622,15 +622,16 @@ export class VoiceSession {
         this.clearCapture();
         return;
       }
-      if (hasSubstantiveSpeech(text) || turn.pausedReply) this.stopForWords(turn, text);
+      if (hasSubstantiveSpeech(text) || turn.pausedReply || turn.cardShown) this.stopForWords(turn, text);
       turn.text = text;
       this.events.state({ partial: text });
       // A short reply to playback can be misheard as an instruction; it waits for review.
       // Once the reply has stopped and they have said a full second clearly, it is an ordinary
       // turn: the voice agent judges it (live, a request after "Awesome." over a check-in sat
       // held for 7 s of clear speech and only reached review).
-      // With the detector, the echo gate already established it was the user: decide it.
-      turn.held = this.vad !== "on" && turn.playback !== undefined && cleanSpeechMs < CLEAR_SPEECH_DECIDES_MS
+      // With the detector, the echo gate already established it was the user: decide it. An answer
+      // to a card is short, and never waits either.
+      turn.held = !turn.cardShown && this.vad !== "on" && turn.playback !== undefined && cleanSpeechMs < CLEAR_SPEECH_DECIDES_MS
         && (cleanSpeechMs < 420 || !clearOverlapRequest(text));
       if (turn.held) {
         this.events.state({ checking: false });
@@ -842,7 +843,7 @@ export class VoiceSession {
     const current = () => this.isCaptureCurrent(turn.captureGeneration);
     void this.decode(sessionId, turn, pcm, true, current).then(result => {
       if (!current() || typeof result?.text !== "string") return;
-      const text = spokenMessage(result.text, turn.playback);
+      const text = this.messageIn(turn, result.text);
       if (text) turn.committed.push(text);
     }).catch(() => {
       if (current()) this.events.error("Part of that message could not be transcribed. Keep talking or type it below.");
@@ -953,7 +954,12 @@ export class VoiceSession {
   private consumePlaybackControl(turn: SpokenTurn, text: string) {
     if (!this.isCapturedPlaybackControl(turn, text)) return false;
     this.stopForWords(turn, text);
-    return true;
+    // Said to a card, "stop" is an answer to it as well; "stop talking" never is.
+    return !this.messageIn(turn, text);
+  }
+
+  private messageIn(turn: SpokenTurn, heard: string) {
+    return turn.cardShown ? wordsForCard(heard, turn.playback) : spokenMessage(heard, turn.playback);
   }
 
   private isCapturedPlaybackControl(turn: SpokenTurn, text: string) {
@@ -983,7 +989,7 @@ export class VoiceSession {
       // An empty final segment (a send just after a rollover) still carries the rolled-over speech.
       const heard = typeof result?.text === "string" ? result.text : "";
       if (!current() || this.consumePlaybackControl(turn, heard)) return;
-      const text = joined([...turn.committed, spokenMessage(heard, turn.playback)]);
+      const text = joined([...turn.committed, this.messageIn(turn, heard)]);
       if (text) this.finalize(turn, text);
       else if (!heard.trim() && turn.playback !== undefined) this.keepForReview(turn, turn.partialText || "");
     }).catch(error => {
@@ -999,7 +1005,7 @@ export class VoiceSession {
     const id = crypto.randomUUID();
     this.latestInput = id;
     void this.interrupt(sessionId, "typed_message").catch(() => {});
-    const snapshot = this.snapshot(sessionId, id, false);
+    const snapshot = this.snapshot(sessionId, id);
     return this.enqueue(async () => {
       if (this.closed) return;
       await snapshot;

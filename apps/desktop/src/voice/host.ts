@@ -5,9 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import type {
   ConversationIntent, ConversationReceipt, ConversationRequest, VoiceCommitResult, VoiceDecideRequest, VoiceDecision,
 } from "@crucible/editor-client";
-import type { HeardAnswer } from "../screen/control.js";
+import { USE_THE_CARD, type CardMeaning } from "../screen/control.js";
 import { CLICK_GUARD_MS } from "../screen/messages.js";
-import { BARE_YES_TEXT, spokenAnswer } from "../screen/spoken.js";
 import { pocketPackFor, VoiceAssets, type VoiceModel } from "./assets.js";
 import type { VoiceRequest } from "./protocol.js";
 import { firstSentences, speakable } from "./speakable.js";
@@ -42,10 +41,9 @@ export interface VoiceCard {
   /** The card that waits for an answer, also while none can be given: it isn't on the screen yet,
    *  or the user is typing a change into it. */
   open(): { id: string; isBeingChanged: boolean } | null;
-  /** What these words would do to that card, without doing it. */
-  reading(cardId: string, text: string): HeardAnswer;
-  /** Carries it out, after checking everything again. */
-  hear(cardId: string, text: string): HeardAnswer;
+  /** Carries out what the user's words meant, after checking everything again. Returns what to say
+   *  about it, "" when the card shows it. */
+  hear(cardId: string, meaning: CardMeaning, words: string): string;
   speechBegan(): void;
   /** The microphone is on, and what is said is heard. */
   listeningStarted(): void;
@@ -60,17 +58,17 @@ const VOCABULARY_TIMEOUT_MS = 1500;
 
 type IdleHooks = { chunk(text: string): void; finish(): void; recover(): void };
 type Identity = { sessionId: string; utteranceId: string };
-/** Words taken as an answer to a card. Decided here: no model hears them. `missed`: that card can't
- *  be answered with them, and `say` tells why. */
-type CardAnswer = { decisionId: string; say: string }
-  & ({ kind: "hear" | "say_again"; showing: Showing; text: string } | { kind: "missed" });
+/** What the user's words meant for a card, until the renderer commits them: then the card may have
+ *  changed, and the user may have gone on. `showing`: the one they were said to, none while the user
+ *  typed a change into it. */
+type CardAnswer = { decisionId: string; meaning: CardMeaning | "change"; showing: Showing | undefined; text: string };
 type Utterance = { snapshot?: Promise<VoiceSnapshot>; submitted: boolean; decisions: Map<string, VoiceDecision>;
   /** The card that was on the screen long enough before these words began; only that one they may
    *  answer or change. */
   showing: Showing | undefined;
-  /** They began while Crucible was speaking, so they may be its own. */
-  overPlayback: boolean;
   answer: CardAnswer | undefined;
+  /** How often it was decided, so that an answer which arrives late replaces none. */
+  asked: number;
   /** A card was showing at some point of it: nothing of what was said goes to the diagnostics. */
   isAboutCard: boolean };
 type Reply = { id: string; utteranceId: string; cancel: AbortController; text: string;
@@ -151,18 +149,8 @@ const oldCpu = "Local voice needs a processor with AVX2 (most made since 2013)."
 const helperFailed = "Local voice could not start its speech helper.";
 const changedTurn = "The coding turn changed before this message could be sent. Review the transcript and try again.";
 const limitSpeech = 3500;
-const SAY_AGAIN = "Please say that again.";
 const CARD_GONE = "That card is no longer open.";
 const FINISH_THE_CHANGE = "Finish typing your change first.";
-const USE_THE_CARD = "Please use the buttons on the card.";
-const SAY_OF: Record<Exclude<HeardAnswer, null>, string> = {
-  approving: "", rejected: "", // the card itself shows what happened
-  bare_yes: BARE_YES_TEXT,
-  pay: "Paying needs a click on the card.",
-};
-/** An approval or a rejection of some card, whichever kind it was. */
-const isForACard = (text: string) => (["send", "delete", "replace", "share"] as const)
-  .some(kind => ["approve", "reject"].includes(spokenAnswer(text, { kind })?.kind ?? ""));
 const isSame = (one: Showing, other: Showing | null) => one.id === other?.id && one.since === other.since;
 const SPOKEN_FIELDS = new Set(["text", "say", "request", "before", "after", "reason"]);
 
@@ -269,7 +257,7 @@ export class VoiceHost {
       // Nor may what was said before it still approve something: the user wants to add to it.
       case "holding": session.latest = undefined; session.card?.speechBegan(); return {};
       case "voiceModel": session.voiceModel = request.model ?? undefined; return {};
-      case "snapshot": return this.snapshot(session, request.utteranceId, request.overPlayback);
+      case "snapshot": return this.snapshot(session, request.utteranceId);
       case "decode": return this.decode(session, request, request.pcm, request.final);
       case "submit": return this.submit(session, request.utteranceId, request.text, request.intent);
       case "decide": return this.decide(session, request.utteranceId, request.text, request.silenceMs, request.finalCall);
@@ -428,7 +416,7 @@ export class VoiceHost {
   }
 
   /** `cardShown` makes the renderer pass on a lone word: "approve" is a whole answer to a card. */
-  private snapshot(session: Session, id: string, overPlayback: boolean): { cardShown?: true } {
+  private snapshot(session: Session, id: string): { cardShown?: true } {
     // Before anything is awaited: a countdown must not run on while the user speaks.
     const shown = session.card?.shown() ?? null, isAboutCard = !!session.card?.open();
     session.card?.speechBegan();
@@ -440,7 +428,7 @@ export class VoiceHost {
     }
     const snapshot = session.thread.snapshot(AbortSignal.any([session.signal.signal, AbortSignal.timeout(4000)]));
     void snapshot.catch(() => {});
-    session.utterances.set(id, { snapshot, submitted: false, decisions: new Map(), overPlayback, answer: undefined,
+    session.utterances.set(id, { snapshot, submitted: false, decisions: new Map(), answer: undefined, asked: 0,
       // A card that appeared a moment ago was not read yet: words begun then were not about it.
       showing: shown && Date.now() - shown.since >= CLICK_GUARD_MS ? shown : undefined, isAboutCard });
     session.latest = id;
@@ -503,21 +491,17 @@ export class VoiceHost {
   private async decide(session: Session, id: string, text: string, silenceMs: number, finalCall: boolean) {
     const entry = session.utterances.get(id);
     if (!entry?.snapshot || entry.submitted) throw new Error("This spoken message is no longer open.");
-    entry.answer = this.answerTo(session, entry, text); // replaces an earlier one: they went on speaking
-    if (entry.answer) {
-      const { decisionId, say } = entry.answer;
-      this.traceSpoken(session, "host", "decide", { utteranceId: id, silenceMs, finalCall, decisionId, action: "reply", card: true });
-      return { decisionId, turn: "complete", action: "reply", say, request: "" };
-    }
+    entry.answer = undefined; // they went on speaking: what they meant until then no longer counts
+    const asking = ++entry.asked;
     const snapshot = await entry.snapshot;
     this.requireSession(session.id);
     if (!snapshot.processId) throw new Error("The runtime could not identify this conversation. Wait for it to reconnect.");
     let decision: VoiceDecision;
     const started = performance.now();
     const asked = { utteranceId: id, text, silenceMs, finalCall };
-    // Said to a card that can't be answered now, they are said to none: the backend could only
-    // guess that they mean the one open there.
-    const cardId = entry.showing && isSame(entry.showing, session.card?.shown() ?? null) ? entry.showing.id : undefined;
+    // Also when that card has closed by now, or a change is being typed into it: "send it" must not
+    // reach the backend as a new request.
+    const open = session.card?.open(), cardId = entry.showing?.id ?? (open?.isBeingChanged ? open.id : undefined);
     try {
       decision = await session.thread.decide({ utterance: text, silenceMs, finalCall, expectedProcessId: snapshot.processId,
         ...(session.voiceModel ? { voiceModel: session.voiceModel } : {}), ...(cardId ? { cardId } : {}) },
@@ -527,38 +511,27 @@ export class VoiceHost {
       const message = refused ? refusalMessage(error) : undefined;
       this.traceSpoken(session, "host", "decide", { ...asked, ms: Math.round(performance.now() - started),
         refused: refused ?? null, reason: message ?? (error instanceof Error ? error.message : null) });
+      if (cardId) return this.keepAnswer(session, entry, asking, `card-${randomUUID()}`, null, text);
       if (refused) return message ? { refused, message } : { refused };
       throw error;
     }
     this.traceSpoken(session, "host", "decide", { ...asked, ms: Math.round(performance.now() - started), decisionId: decision.decisionId,
       turn: decision.turn, action: decision.action, say: decision.say, request: decision.request });
     this.requireSession(session.id);
-    entry.decisions.set(decision.decisionId, decision);
-    const { decisionId, turn, action, say, request } = decision;
+    const { decisionId, turn, action, say, request, meaning = null } = decision;
+    const isAnswer = !!cardId && action !== "listen" && meaning !== "other";
+    // Of an answer only a change is ever committed at the backend.
+    if (!isAnswer || (meaning === "change" && entry.asked === asking)) entry.decisions.set(decisionId, decision);
+    // An unfinished answer, and words that are none, are decided like any others.
+    if (isAnswer) return this.keepAnswer(session, entry, asking, decisionId, meaning, text);
     return { decisionId, turn, action, say, request };
   }
 
-  /** These words as an answer to the open card, or nothing when they are for the backend. */
-  private answerTo(session: Session, entry: Utterance, text: string): CardAnswer | undefined {
-    const { card } = session, { showing, overPlayback } = entry, decisionId = `card-${randomUUID()}`;
-    if (!card) return undefined;
-    // "Send it" must not reach a model as a new request, whatever became of the card.
-    if (card.open()?.isBeingChanged || (showing && !isSame(showing, card.shown()))) {
-      return isForACard(text) ? { decisionId, kind: "missed", say: this.whyMissed(card, showing) } : undefined;
-    }
-    if (!showing) return undefined;
-    const reading = card.reading(showing.id, text);
-    // Over its own voice only an approval is dealt with here, and that by asking again.
-    if (!reading || (overPlayback && reading !== "approving")) return undefined;
-    return overPlayback ? { decisionId, kind: "say_again", showing, text, say: SAY_AGAIN }
-      : { decisionId, kind: "hear", showing, text, say: SAY_OF[reading] };
-  }
-
-  private whyMissed(card: VoiceCard, showing: Showing | undefined): string {
-    const open = card.open();
-    if (open?.isBeingChanged) return FINISH_THE_CHANGE;
-    // The same card, shown again: it may say now that the first answer could have counted.
-    return open && open.id === showing?.id ? USE_THE_CARD : CARD_GONE;
+  /** Nothing happens before the commit. What is said then depends on the card as it is by then. */
+  private keepAnswer(session: Session, entry: Utterance, asking: number, decisionId: string, meaning: CardAnswer["meaning"], text: string) {
+    this.requireSession(session.id);
+    if (entry.asked === asking) entry.answer = { decisionId, meaning, showing: entry.showing, text };
+    return { decisionId, turn: "complete", action: "reply", say: "", request: "" };
   }
 
   private commitAnswer(session: Session, id: string, answer: CardAnswer): { action: "reply" } {
@@ -573,21 +546,26 @@ export class VoiceHost {
   }
 
   /** What to say about it, now that it is certain; empty when the card shows it. */
-  private carryOut(session: Session, id: string, answer: CardAnswer): string {
-    const { card } = session;
-    if (!card || answer.kind === "missed") return answer.say;
-    const { showing, text } = answer;
-    if (!isSame(showing, card.shown())) return this.whyMissed(card, showing);
-    if (answer.kind === "say_again") return SAY_AGAIN;
+  private carryOut(session: Session, id: string, { meaning, showing, text }: CardAnswer): string {
+    const { card } = session, open = card?.open();
+    if (!card) return CARD_GONE;
+    // Whatever has become of the card, "stop" ends the task it belongs to.
+    if (meaning === "stop") return card.hear(showing?.id ?? open?.id ?? "", meaning, text);
+    if (open?.isBeingChanged) return FINISH_THE_CHANGE;
+    if (!open || (showing && open.id !== showing.id)) return CARD_GONE;
+    // The same card, shown again: it may say now that the first answer could have counted.
+    if (meaning === "change" || !showing || !isSame(showing, card.shown())) return USE_THE_CARD;
     // The user speaks again already, and it may be "stop" or a change: that comes first.
-    if (session.latest !== id && card.reading(showing.id, text) === "approving") return "";
-    const heard = card.hear(showing.id, text);
-    return heard ? SAY_OF[heard] : USE_THE_CARD;
+    if (session.latest !== id && meaning !== "reject") return "";
+    return card.hear(showing.id, meaning, text);
   }
 
   private async commit(session: Session, id: string, decisionId: string) {
     const entry = session.utterances.get(id);
-    if (entry?.answer?.decisionId === decisionId && !entry.submitted) {
+    // A change said to a card is carried out by the backend, which knows whether that card is still
+    // open. One the user began to type comes first.
+    const isForBackend = entry?.answer?.meaning === "change" && !!entry.showing && !session.card?.open()?.isBeingChanged;
+    if (entry?.answer?.decisionId === decisionId && !entry.submitted && !isForBackend) {
       entry.submitted = true;
       return this.commitAnswer(session, id, entry.answer);
     }

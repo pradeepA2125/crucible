@@ -245,8 +245,8 @@ describe("ScreenCard, approved by voice", () => {
 
   it("the hint names the key while it has to be held, a countdown's stop too", () => {
     const hold = { isHoldToTalk: true };
-    show(SEND, 1, { voice: true, ...hold }); expect(screen.getByText("Click Send, or hold ⌥ and say “send it”, “approve it” or “go for it”. You can also say what to change.")).toBeInTheDocument();
-    show(DELETE, 2, { voice: true, ...hold }); expect(screen.getByText("Click, or hold ⌥ and say “approve it” or “go for it”.")).toBeInTheDocument();
+    show(SEND, 1, { voice: true, ...hold }); expect(screen.getByText("Click, or hold ⌥ and say yes or no.")).toBeInTheDocument();
+    show(DELETE, 2, { voice: true, ...hold }); expect(screen.getByText("Click, or hold ⌥ and say yes or no.")).toBeInTheDocument();
     show(SEND, 3, hold); expect(screen.getByText("Only a click sends it. You can still hold ⌥ and say “stop”, or use Change…")).toBeInTheDocument();
     show(DELETE, 4, hold); expect(screen.getByText("Only a click approves this. You can still hold ⌥ and say “stop”.")).toBeInTheDocument();
     show(SEND, 5, { voice: true, ...hold, countdown: { left: 3, phrase: "send it", doing: "Sending" } });
@@ -263,8 +263,8 @@ describe("ScreenCard, approved by voice", () => {
 
   it("the hint names voice only when it is on, and never on a card that buys", () => {
     show(SEND, 1, { voice: true });
-    expect(screen.getByText("Click Send, or say “send it”, “approve it” or “go for it”. You can also say what to change.")).toBeInTheDocument();
-    show(DELETE, 2, { voice: true }); expect(screen.getByText("Click, or say “approve it” or “go for it”.")).toBeInTheDocument();
+    expect(screen.getByText("Click, or say yes or no.")).toBeInTheDocument();
+    show(DELETE, 2, { voice: true }); expect(screen.getByText("Click, or say yes or no.")).toBeInTheDocument();
     show({ ...SEND, kind: "buy", title: "Pay for this?", approve: "Pay" }, 3, { voice: true });
     expect(screen.getByText("Only a click approves this. You can still say “stop”.")).toBeInTheDocument();
     show(SEND, 4); expect(document.querySelector(".C-hint")).toHaveTextContent(/^Only a click sends it/);

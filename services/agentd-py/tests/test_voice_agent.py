@@ -4,18 +4,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import replace
-from itertools import product
 
 import pytest
 
+from agentd.chat import voice_agent
 from agentd.chat.models import ChatMessage
 from agentd.chat.voice_agent import (
     _DECIDE_CLOSING,
     _DECIDE_SYSTEM,
-    VOICE_CARD_DECISION_SCHEMA,
     VOICE_CHECKIN_TEXT,
     VOICE_DECISION_SCHEMA,
     VOICE_IDLE_STEER_TEXT,
+    VOICE_WAITING,
     OpenCard,
     VoiceAgent,
     VoiceAgentUnavailable,
@@ -25,6 +25,7 @@ from agentd.chat.voice_agent import (
 )
 from agentd.private_call import is_private_call
 from agentd.screen.effects import CardKind
+from agentd.screen.meaning import MEANING_SCHEMA, MEANING_SYSTEM, MEANING_TIMEOUT_SEC
 
 PROGRESS = {"phase": "ACTIVE", "recent_tools": [], "todos": [], "waiting_on": [],
             "agents_running": 0, "tool_calls_so_far": 3}
@@ -589,117 +590,177 @@ async def test_without_rules_the_decide_prompt_is_unchanged() -> None:
     assert transport.calls[0]["system_instructions"] == _DECIDE_SYSTEM
 
 
-# --- a spoken yes or no while an approval card is open ----------------------------------
-
-_USE_THE_BUTTONS = "Please use the buttons on the card."
-_YES_OR_NO = [
-    "Yes.", "Yes, go ahead.", "ok", "Okay, do it.", "Send it.", "yes please send it now", "Sure!",
-    "Go ahead", "No.", "No, don't send it.", "no, don\u2019t", "do not send it", "Approve.",
-    "Go for it.", "approve this", "Go ahead and send it.", "Hey Crucible, send it, thank you",
-    "Reject it.", "\u2018Send it\u2019"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("final_call", [False, True])
-@pytest.mark.parametrize("progress", [None, PROGRESS])
-@pytest.mark.parametrize("utterance", _YES_OR_NO)
-async def test_a_yes_or_no_to_an_open_card_points_at_its_buttons(
-        utterance: str, progress: dict[str, object] | None, final_call: bool) -> None:
-    # No provider at all: the answer needs no model.
-    ctx = replace(_ctx(utterance, final_call=final_call, progress=progress),
-                  card=OpenCard("card-1", "send"))
-    decision = await _agent(None).decide("t1", ctx)
-    assert (decision.turn, decision.action, decision.say, decision.request, decision.basis) == (
-        "complete", "reply", _USE_THE_BUTTONS, "", "")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("utterance", [
-    "stop", "No, stop.", "yes, cancel it", "no wait", "Yes, and also open Slack.", "yes and",
-    "send it to Bob instead", "is that ok?", "please", "that one", "do", "..."])
-async def test_anything_more_than_a_yes_or_no_goes_to_the_model(utterance: str) -> None:
-    transport = FakeJson(_reply(action="start_task", say="On it.", request="Open Slack"))
-    decision = await _agent(transport).decide("t1", replace(
-        _ctx(utterance), card=OpenCard("card-1", "send")))
-    assert len(transport.calls) == 1
-    assert (decision.action, decision.say) == ("start_task", "On it.")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("utterance", _YES_OR_NO)
-async def test_without_an_open_card_a_yes_or_no_is_decided_as_before(utterance: str) -> None:
-    transport = FakeJson(_reply(say="Sure."))
-    decision = await _agent(transport).decide("t1", _ctx(utterance))
-    assert len(transport.calls) == 1
-    assert (decision.action, decision.say) == ("reply", "Sure.")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("kind", "utterance"), [
-    ("delete", "Delete it."), ("delete", "no, don't remove them"), ("share", "share it"),
-    ("replace", "replace it"), ("replace", "no, don't replace that"),
-    ("buy", "yes, buy it"), ("buy", "Pay."), ("other", "go ahead and do that")])
-async def test_words_that_approve_a_card_of_any_kind_never_reach_the_model(
-        kind: CardKind, utterance: str) -> None:
-    decision = await _agent(None).decide(
-        "t1", replace(_ctx(utterance), card=OpenCard("card-1", kind)))
-    assert (decision.action, decision.say) == ("reply", _USE_THE_BUTTONS)
-
-
-# --- a spoken change to the message on the card -------------------------------------------
+# --- words said to an approval card -----------------------------------------------------
 
 _CARD_KINDS: tuple[CardKind, ...] = ("send", "delete", "replace", "buy", "share", "other")
 
 
-def _offers_change(call: dict[str, object]) -> tuple[bool, bool]:
-    schema = call["schema"]
-    assert isinstance(schema, dict)
-    return ("change_card" in schema["properties"]["action"]["enum"],
-            "change_card" in str(call["system_instructions"]))
+class CardJson(FakeJson):
+    """Answers what the words mean and the normal decision apart, and says which were asked."""
+
+    def __init__(self, meaning: object, reply: dict[str, object] | None = None, *,
+                 decision_gate: asyncio.Event | None = None) -> None:
+        super().__init__(reply or _reply(action="start_task", say="On it.", request="Open Slack"))
+        self.meaning = meaning
+        self.decision_gate = decision_gate
+        self.cancelled = 0
+        self.private: list[bool] = []
+
+    async def generate_json(self, **kwargs: object) -> dict[str, object]:
+        self.calls.append(kwargs)
+        self.private.append(is_private_call())
+        if kwargs["schema_name"] == "card_answer":
+            await asyncio.sleep(0)  # as a real call: the other one has begun by now
+            if isinstance(self.meaning, Exception):
+                raise self.meaning
+            return {"meaning": self.meaning}
+        try:
+            if self.decision_gate is not None:
+                await self.decision_gate.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        return dict(self.reply)
+
+    def asked(self, schema_name: str) -> list[dict[str, object]]:
+        return [call for call in self.calls if call["schema_name"] == schema_name]
+
+
+def _to_card(utterance: str = "zebra words", kind: CardKind = "send", *,
+             final_call: bool = False) -> VoiceContext:
+    return replace(_ctx(utterance, final_call=final_call),
+                   card=OpenCard("card-1", kind), spoken_to="card-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meaning", ["approve", "reject", "stop"])
+async def test_a_clear_answer_does_not_wait_for_the_normal_decision(meaning: str) -> None:
+    transport = CardJson(meaning, decision_gate=asyncio.Event())  # which never answers
+    decision = await asyncio.wait_for(_agent(transport).decide("t1", _to_card()), 2)
+    assert (decision.meaning, decision.turn, decision.action, decision.say, decision.request) == (
+        meaning, "complete", "reply", "", "")
+    assert decision.is_card_answer
+    # Both were asked at once, and the one that isn't needed ends.
+    assert (len(transport.asked("voice_decision")), transport.cancelled) == (1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meaning", ["unsure", "change"])
+@pytest.mark.parametrize("turn", ["cut_off", "thinking"])
+async def test_an_unfinished_answer_is_listened_to_until_the_final_call(
+        meaning: str, turn: str) -> None:
+    unfinished = _reply(turn, "listen", "")
+    decision = await _agent(CardJson(meaning, unfinished)).decide("t1", _to_card())
+    assert (decision.action, decision.turn) == ("listen", turn)
+    final = await _agent(CardJson(meaning, unfinished)).decide("t1", _to_card(final_call=True))
+    assert (final.meaning, final.action) == (
+        meaning, "change_card" if meaning == "change" else "reply")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", _CARD_KINDS)
+async def test_only_a_message_can_be_changed(kind: CardKind) -> None:
+    decision = await _agent(CardJson("change")).decide("t1", _to_card("say 3:15", kind))
+    assert (decision.meaning, decision.action, decision.say) == (
+        ("change", "change_card", "I'll change it.") if kind == "send"
+        else ("change", "reply", "I can't change this step. Say yes or no."))
+    # A refused change is a fixed sentence about the card, so it isn't kept.
+    assert decision.is_card_answer == (kind != "send")
+
+
+@pytest.mark.asyncio
+async def test_words_that_are_no_answer_get_the_normal_decision() -> None:
+    decision = await _agent(CardJson("other")).decide("t1", _to_card())
+    assert (decision.meaning, decision.action, decision.say, decision.request) == (
+        "other", "start_task", "On it.", "Open Slack")
+    assert not decision.is_card_answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meaning", [
+    "yes", "APPROVE", "", None, 1, ["approve"], ValueError("could not parse: zebra")])
+async def test_a_meaning_that_is_none_of_the_six_is_a_failure(
+        meaning: object, caplog: pytest.LogCaptureFixture) -> None:
+    transport = CardJson(meaning)
+    decision = await _agent(transport).decide("t1", _to_card())
+    # Never a guess, never the normal decision instead, and never asked twice.
+    assert (decision.meaning, decision.action, decision.say) == (None, "reply", "")
+    assert len(transport.asked("card_answer")) == 1
+    assert "zebra" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_meaning_that_takes_too_long_is_a_failure(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(voice_agent, "MEANING_TIMEOUT_SEC", 0.02)
+    transport = FakeJson(gate=asyncio.Event())
+    decision = await asyncio.wait_for(_agent(transport).decide("t1", _to_card()), 2)
+    assert (decision.meaning, decision.action, decision.say) == (None, "reply", "")
+    assert MEANING_TIMEOUT_SEC == 4.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "name"), [
+    ("send", "send"), ("delete", "delete"), ("replace", "replace"), ("share", "share"),
+    ("buy", "buy"), ("other", "step")])
+async def test_the_meaning_is_judged_by_the_words_and_the_kind_alone(
+        kind: CardKind, name: str) -> None:
+    transport = CardJson("approve")
+    await _agent(transport).decide("t1", replace(
+        _to_card("Send it.", kind), history=[{"role": "user", "text": "secret"}],
+        project="secret", progress={"secret": 1}, model_override="quick"))
+    (call,) = transport.asked("card_answer")
+    assert call["user_payload"] == {"card": name, "words": "Send it."}
+    assert (call["system_instructions"], call["schema"], call["model"]) == (
+        MEANING_SYSTEM, MEANING_SCHEMA, "quick")
+    assert "secret" not in str(call) and transport.private == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_words_to_a_card_that_closed_are_still_understood() -> None:
+    # The app says that the card is gone; "Send it" must not become a new request.
+    for card in (None, OpenCard("card-2", "delete")):
+        transport = CardJson("approve", decision_gate=asyncio.Event())
+        decision = await _agent(transport).decide("t1", replace(
+            _ctx("Send it."), card=card, spoken_to="card-1"))
+        assert decision.meaning == "approve"
+        # Another card's kind says nothing about the one they meant.
+        assert transport.asked("card_answer")[0]["user_payload"] == {
+            "card": "step", "words": "Send it."}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rules", ["", "Extra rules."])
-async def test_change_card_is_offered_only_for_words_said_to_the_open_send_card(
-        rules: str) -> None:
-    cards = (None, *(OpenCard("card-1", kind) for kind in _CARD_KINDS))
-    for card, spoken_to in product(cards, ("card-1", "card-0", "")):
-        transport = Scripted(_reply())
-        agent = VoiceAgent(lambda t=transport: (t, "m"), decide_rules=rules)
-        await agent.decide("t1", replace(
-            _ctx("say 3:15 instead"), card=card, spoken_to=spoken_to))
-        is_offered = card is not None and card.kind == "send" and spoken_to == "card-1"
-        assert _offers_change(transport.calls[0]) == (is_offered, is_offered)
-        prompt = str(transport.calls[0]["system_instructions"])
-        assert prompt.endswith(_DECIDE_CLOSING) and rules in prompt
-        if not is_offered:
-            assert transport.calls[0]["schema"] is VOICE_DECISION_SCHEMA
+@pytest.mark.parametrize("kind", _CARD_KINDS)
+async def test_the_normal_decision_knows_what_is_waiting(kind: CardKind, rules: str) -> None:
+    transport = CardJson("other")
+    agent = VoiceAgent(lambda: (transport, "m"), decide_rules=rules)
+    # Said to the card, or begun before it: then nobody asks what it means as an answer.
+    for spoken_to in ("card-1", ""):
+        await agent.decide("t1", replace(_to_card(kind=kind), spoken_to=spoken_to))
+        assert len(transport.asked("card_answer")) == 1
+        prompt = str(transport.asked("voice_decision")[-1]["system_instructions"])
+        assert VOICE_WAITING[kind] in prompt and rules in prompt
+        assert prompt.endswith(_DECIDE_CLOSING)
+        assert "You can't see" not in prompt
+        assert transport.asked("voice_decision")[-1]["schema"] is VOICE_DECISION_SCHEMA
 
 
 @pytest.mark.asyncio
-async def test_a_change_card_says_its_own_words_and_waits_for_an_unfinished_turn() -> None:
-    card = OpenCard("card-1", "send")
-    reply = _reply(action="change_card", say="Sent!", request="x")
-    finished = await _agent(FakeJson(reply)).decide(
-        "t1", replace(_ctx("say 3:15 instead"), card=card, spoken_to=card.id))
-    assert (finished.action, finished.say, finished.request) == (
-        "change_card", "I'll change it.", "")
-    unfinished = await _agent(FakeJson(_reply("cut_off", "change_card", ""))).decide(
-        "t1", replace(_ctx("but say"), card=card, spoken_to=card.id))
-    assert unfinished.action == "listen"
+async def test_a_vague_yes_begun_before_the_card_hears_what_is_waiting() -> None:
+    agent = _agent(FakeJson(_reply(action="start_task", say="On it.", request="Go ahead.")))
+    decision = await agent.decide("t1", replace(_to_card("Yes."), spoken_to=""))
+    assert (decision.action, decision.say) == (
+        "clarify", "The message is waiting for your yes.")
 
 
-def test_the_model_can_never_return_an_approval() -> None:
+def test_the_normal_decision_can_never_answer_a_card() -> None:
     for card in (None, *(OpenCard("card-1", kind) for kind in _CARD_KINDS)):
-        ctx = replace(_ctx("send it to him"), card=card)
-        for action in ("approve", "reject", "send"):
+        ctx = replace(_ctx("send it to him"), card=card, spoken_to="card-1")
+        for action in ("approve", "reject", "send", "stop", "change_card"):
             with pytest.raises(VoiceAgentUnavailable):
                 _normalize(_reply(action=action), ctx)
-        if card is None or card.kind != "send":
-            with pytest.raises(VoiceAgentUnavailable):
-                _normalize(_reply(action="change_card"), ctx)
-    for schema in (VOICE_DECISION_SCHEMA, VOICE_CARD_DECISION_SCHEMA):
-        assert "approve" not in str(schema)
+    assert "approve" not in str(VOICE_DECISION_SCHEMA)
 
 
 @pytest.mark.asyncio

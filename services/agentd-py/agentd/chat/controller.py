@@ -94,7 +94,7 @@ from agentd.chat.rewind import RewindStore
 from agentd.chat.todo_ledger import TodoLedger
 from agentd.chat.todo_source import TodoToolSource
 from agentd.chat.turn_control import ChatTurnControl
-from agentd.chat.voice_agent import OpenCard, VoiceAgent, VoiceContext, voice_history
+from agentd.chat.voice_agent import CHANGE_CARD, OpenCard, VoiceAgent, VoiceContext, voice_history
 from agentd.domain.models import (
     ApprovalOutcome,
     CommandDecision,
@@ -495,7 +495,7 @@ class _VoiceDecisionEntry:
     created_at: float
     basis: str = ""
     card_id: str = ""  # change_card: the card the user spoke about
-    is_card_answer: bool = False  # words that would have approved a card are not kept
+    is_card_answer: bool = False  # words that were for a card alone are not kept
 
 
 def voice_request_block(request: str, basis: str) -> str:
@@ -838,13 +838,15 @@ class ChatController:
             thread_id=thread_id, utterance=utterance, turn_id=turn_id,
             action=decision.action, say=decision.say, request=decision.request,
             created_at=self._clock(), basis=decision.basis,
-            card_id=card_id if decision.action == "change_card" else "",
+            card_id=card_id if decision.action == CHANGE_CARD else "",
             is_card_answer=decision.is_card_answer)
         self._prune_voice_decisions()
         # To the client a change is a spoken answer like any other; what it does stays here.
-        action = "reply" if decision.action == "change_card" else decision.action
+        action = "reply" if decision.action == CHANGE_CARD else decision.action
+        # The app carries the meaning out; here it has no effect. None: nobody could tell.
+        meaning: dict[str, object] = {"meaning": decision.meaning} if card_id else {}
         return {"decision_id": decision_id, "turn": decision.turn, "action": action,
-                "say": decision.say, "request": decision.request, "turn_id": turn_id}
+                "say": decision.say, "request": decision.request, "turn_id": turn_id, **meaning}
 
     def voice_commit(self, thread_id: str, decision_id: str) -> dict[str, object]:
         """Carry out a held decision. Sync: the turn checks and the enqueue have no await
@@ -858,7 +860,7 @@ class ChatController:
                     entry.action, thread_id in self._active_turns)
         if entry.action == "listen":
             return {"action": "listen"}
-        if entry.action == "change_card":
+        if entry.action == CHANGE_CARD:
             say = self._change_screen_card(entry)
             self._save_voice_exchange(thread_id, decision_id, entry.utterance, say)
             return {"action": "reply", "say": say}

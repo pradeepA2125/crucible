@@ -409,45 +409,45 @@ describe("a countdown, with the real control", () => {
   };
 
   it("one that no window painted approves nothing", async () => {
-    const h = await wired(); expect(h.control.hear("card-1", "send it")).toBe("approving");
+    const h = await wired(); expect(h.control.hear("card-1", "approve", "send it")).toBe("");
     await h.pass(1_000); expect(h.last("card", "screen/card").countdown).toBeNull();
     await h.paint("strip"); await h.paint("card"); await h.pass(4_000);
     expect(h.sent()).toEqual([]); expect(h.latest("card").state.visible).toBe(true);
   });
   it.each(["strip", "card"] as const)("the three seconds count from when the %s painted it", async kind => {
-    const h = await wired(); h.control.hear("card-1", "send it");
+    const h = await wired(); h.control.hear("card-1", "approve", "send it");
     await h.pass(900); await h.paint(kind);
     await h.pass(2_999); expect(h.sent()).toEqual([]);
     await h.pass(1); expect(h.sent()).toEqual(["approve"]);
   });
   it("the paint of what was there before doesn't start it, nor does a hidden window", async () => {
-    const h = await wired(); h.control.hear("card-1", "send it");
+    const h = await wired(); h.control.hear("card-1", "approve", "send it");
     await h.send("card", { type: "screen/painted", revision: h.before, width: 400, height: 260 });
     h.latest("strip").state.visible = false; await h.paint("strip");
     await h.pass(10_000); expect(h.sent()).toEqual([]);
   });
   it("said again it is painted and counted again", async () => {
-    const h = await wired(); h.control.hear("card-1", "send it"); await h.paint("card"); await h.pass(2_500);
-    h.control.hear("card-1", "send it"); await h.pass(500); expect(h.sent()).toEqual([]);
+    const h = await wired(); h.control.hear("card-1", "approve", "send it"); await h.paint("card"); await h.pass(2_500);
+    h.control.hear("card-1", "approve", "send it"); await h.pass(500); expect(h.sent()).toEqual([]);
     await h.paint("card"); await h.pass(3_000); expect(h.sent()).toEqual(["approve"]);
   });
 
   it("a click on Don't send as it starts still refuses, before and after the repaint", async () => {
-    const early = await wired(); early.control.hear("card-1", "send it");
+    const early = await wired(); early.control.hear("card-1", "approve", "send it");
     await early.send("card", { type: "screen/reject", revision: early.before });
-    const late = await wired(); late.control.hear("card-1", "send it"); await late.paint("card");
+    const late = await wired(); late.control.hear("card-1", "approve", "send it"); await late.paint("card");
     await late.send("card", { type: "screen/reject", revision: late.last("card", "screen/card").revision });
     for (const h of [early, late]) { await h.pass(5_000); expect(h.sent()).toEqual(["reject"]); }
   });
   it.each([{ type: "screen/editing", open: true }, { type: "screen/change", text: "Say six" }, { type: "screen/cancelCountdown" }])("$type as it starts ends it", async payload => {
-    const h = await wired(); h.control.hear("card-1", "send it");
+    const h = await wired(); h.control.hear("card-1", "approve", "send it");
     await h.send("card", { ...payload, revision: h.before });
     expect(h.last("card", "screen/card").countdown).toBeNull();
     await h.paint("card"); await h.pass(5_000); expect(h.sent()).toEqual([]);
   });
   /** Speech ends the countdown, and the card is painted with its own buttons again. */
   const brokenOff = async () => {
-    const h = await wired(); h.control.hear("card-1", "send it"); await h.paint("card"); await h.pass(1_500);
+    const h = await wired(); h.control.hear("card-1", "approve", "send it"); await h.paint("card"); await h.pass(1_500);
     h.control.speechBegan(); await h.pass(400); await h.paint("card");
     return h;
   };
@@ -472,7 +472,7 @@ describe("a countdown, with the real control", () => {
     await h.pass(1); await h.click("screen/approve"); expect(h.sent()).toEqual(["approve"]);
   });
   it("a new spoken approval in that time counts down as ever", async () => {
-    const h = await brokenOff(); await h.pass(500); expect(h.control.hear("card-1", "send it")).toBe("approving");
+    const h = await brokenOff(); await h.pass(500); expect(h.control.hear("card-1", "approve", "send it")).toBe("");
     await h.paint("card"); await h.pass(3_000); expect(h.sent()).toEqual(["approve"]);
   });
   it("another card doesn't inherit the wait", async () => {
@@ -481,7 +481,7 @@ describe("a countdown, with the real control", () => {
     await h.paint("card"); await h.pass(600); await h.click("screen/approve"); expect(h.sent()).toEqual(["approve"]);
   });
   it("a card that takes the place of one counting waits 2 s: its Send is where Cancel was", async () => {
-    const h = await wired(); h.control.hear("card-1", "send it"); await h.paint("card"); await h.pass(1_500);
+    const h = await wired(); h.control.hear("card-1", "approve", "send it"); await h.paint("card"); await h.pass(1_500);
     await h.control.handle("screen.card", { card: card({ id: "card-2" }) });
     expect(h.last("card", "screen/card")).toMatchObject({ card: { id: "card-2" }, countdown: null, approveInMs: 2_000 });
     await h.paint("card"); await h.pass(1_999); await h.click("screen/approve"); expect(h.sent()).toEqual([]);
@@ -499,13 +499,13 @@ describe("a countdown, with the real control", () => {
   });
   it("a card back because its spoken approval didn't get through waits too: Cancel was just there", async () => {
     const h = await wired(); h.post.mockResolvedValueOnce({ status: 500, body: {} });
-    h.control.hear("card-1", "send it"); await h.paint("card"); await h.pass(3_300);
+    h.control.hear("card-1", "approve", "send it"); await h.paint("card"); await h.pass(3_300);
     expect(h.sent()).toEqual(["approve"]); expect(h.last("card", "screen/card")).toMatchObject({ card: { id: "card-1" }, approveInMs: 2_000 });
     await h.paint("card"); await h.pass(1_999); await h.click("screen/approve"); expect(h.sent()).toEqual(["approve"]);
     await h.pass(2); await h.click("screen/approve"); expect(h.sent()).toEqual(["approve", "approve"]);
   });
   it("approving clicks still wait", async () => {
-    const h = await wired(); h.control.hear("card-1", "send it");
+    const h = await wired(); h.control.hear("card-1", "approve", "send it");
     await h.send("card", { type: "screen/approve", revision: h.before }); await h.paint("card");
     const revision = h.last("card", "screen/card").revision as number;
     for (const type of ["screen/approve", "screen/approveNow"]) await h.send("card", { type, revision });

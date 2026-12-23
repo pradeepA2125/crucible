@@ -45,6 +45,16 @@ describe("voice agent client", () => {
     expect(await client({ action: "steer", receipt }).voiceCommit("t", "d1", "p")).toEqual({ action: "steer", receipt });
   });
 
+  it("maps what words said to a card mean, and refuses anything but the six", async () => {
+    const raw = { decision_id: "d1", turn: "complete", action: "reply", say: "", request: "", turn_id: null };
+    const ask = (extra: Record<string, unknown>) => client({ ...raw, ...extra }).voiceDecide("t", {
+      utterance: "yes", silenceMs: 700, finalCall: false, expectedProcessId: "p", cardId: "card-1" });
+    expect((await ask({ meaning: "approve" })).meaning).toBe("approve");
+    expect((await ask({ meaning: null })).meaning).toBeNull();
+    expect((await ask({})).meaning).toBeUndefined();
+    await expect(ask({ meaning: "yes" })).rejects.toThrow();
+  });
+
   it("surfaces turn_active with its status and code", async () => {
     const refused = client({ detail: { code: "turn_active", active_turn_id: "turn-b" } }, 409).voiceCommit("t", "d1", "p");
     await expect(refused).rejects.toMatchObject({ status: 409, detail: { code: "turn_active" } });

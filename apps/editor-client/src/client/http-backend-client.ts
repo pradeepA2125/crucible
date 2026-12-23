@@ -1788,7 +1788,7 @@ export class HttpBackendClient implements BackendTaskClient {
     }, signal);
     return VoiceDecisionSchema.parse({
       decisionId: raw["decision_id"], turn: raw["turn"], action: raw["action"], say: raw["say"],
-      request: raw["request"], turnId: raw["turn_id"] ?? null,
+      request: raw["request"], turnId: raw["turn_id"] ?? null, meaning: raw["meaning"],
     });
   }
 

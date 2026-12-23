@@ -57,9 +57,13 @@ export function isPlaybackEcho(text: string, playback: string | undefined): bool
 
 /** Speech recognizers can describe a sound even when nobody said anything. */
 export function spokenMessage(text: string, playback?: string): string {
-  const trimmed = text.trim();
-  if (!words(trimmed.replace(soundAnnotations, " ")).length || isPlaybackControl(trimmed, playback !== undefined) ||
-    isPlaybackEcho(trimmed, playback)) return "";
+  return isPlaybackControl(text, playback !== undefined) ? "" : wordsForCard(text, playback);
+}
 
-  return trimmed;
+/** What was said while an approval card was on the screen. Only what repeats Crucible's own voice,
+ *  or asks it to be quiet, is left out: "stop" and "okay" may answer the card, also over its voice. */
+export function wordsForCard(text: string, playback?: string): string {
+  const trimmed = text.trim();
+  return !words(trimmed.replace(soundAnnotations, " ")).length || isPlaybackControl(trimmed, false)
+    || isPlaybackEcho(trimmed, playback) ? "" : trimmed;
 }
