@@ -19,6 +19,8 @@ from agentd.screen.effects import (
     Effect,
     control_names,
     drafts_lost_by_reload,
+    has_open_draft,
+    is_foreign_command,
     is_pressed_by_space,
     is_reload,
     parse_chord,
@@ -37,6 +39,7 @@ from agentd.screen.reading import (
     field_key,
     focused_element,
     has_same_text,
+    is_address_bar,
     is_editable,
     item_of,
     list_with_cursor,
@@ -61,6 +64,7 @@ _UNKNOWN_CURSOR = ("Cursor", "It isn't known where the cursor is")
 _UNKNOWN_SELECTION = ("Note", "I can't see what is selected.")
 _TYPES_SPACE = ("Note", "A space typed here can replace the selected text")
 _RELOADS = ("Note", "This can reload the page and lose the text")
+_OPEN_ADDRESS = "Open this address?"
 _NO_TEXT = "An item without text"
 _MAY_BE_MORE = "The window couldn't be read completely, so there may be more than this."
 
@@ -165,7 +169,8 @@ class _Subject:
 def _press_subject(
     observation: Observation, element: Element, last_typed: str | None, typed: Mapping[str, str],
 ) -> _Subject:
-    target = press_target(observation, element)
+    target = press_target(
+        observation, element, has_draft=has_open_draft(observation, typed))
     label = _name(target.name) if target.name else ""
     names = control_names(target.element)
     if target.name and target.name not in names:
@@ -282,6 +287,8 @@ def _key_alone(
                         unlisted=pressed.unlisted, belonging=pressed.belonging)
     if is_delete and focused is None:
         return _Subject("other", title, "", (fact, _UNKNOWN_CURSOR), None)
+    if is_return and focused is not None and is_address_bar(observation, focused):
+        return _Subject("other", _OPEN_ADDRESS, "", (fact,), focused, can_send_message=True)
     can_lose_text = is_in_field and (is_space or is_delete)
     return _Subject(
         kind=_key_kind(chord, focused, last_typed is not None), title=title,
@@ -442,11 +449,13 @@ def _wording(subject: _Subject, item_count: int) -> tuple[str, str, str]:
             what = f"{item_count} item{'s' if item_count > 1 else ''}"
         else:
             what = "this"
-        is_one_word = len(subject.label.split()) == 1
-        title = f"{subject.label} {what}?" if is_one_word else f"“{subject.label}” for {what}?"
+        is_plain = len(subject.label.split()) == 1 and not is_foreign_command(subject.label)
+        title = f"{subject.label} {what}?" if is_plain else f"“{subject.label}” for {what}?"
         # Cut short, a label can lose the very word that matters ("Keep … or delete them").
         is_clear = not subject.label.endswith("…") and subject.label.casefold() != "keep"
         return title, subject.label if is_clear else "Press it", "Keep"
+    if subject.title == _OPEN_ADDRESS:
+        return subject.title, "Open it", "Don't open"
     approve = {"Press": "Press it", "Type": "Type it", "Open": "Open it"}.get(
         subject.title.split()[0], "Go on")
     return subject.title, approve, "Don't"
@@ -478,7 +487,8 @@ def build_card(
     others = [(element, text) for element, text in fields
               if quoted is None or element.id != quoted.id]
     if subject.kind != "send":  # there the text with the cursor may be what the step acts on
-        others.sort(key=lambda field: field[0].id != observation.focused)
+        others.sort(key=lambda field: (
+            field[0].id != observation.focused, field_key(field[0]) not in (typed or {})))
     facts: list[Fact] = [("App", _name(observation.app.name))]
     if observation.window.title:
         facts.append(("Window", _shown(one_line(observation.window.title))))

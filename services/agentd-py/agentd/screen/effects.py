@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from typing import Literal
 
-from agentd.screen.prompts import Element, Observation
+from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     PRESSABLE_ROLES,
     SEARCH_FIELD_ROLE,
@@ -21,6 +21,7 @@ from agentd.screen.reading import (
     field_key,
     focused_element,
     has_same_text,
+    is_address_bar,
     is_editable,
     may_miss_children,
     place_of,
@@ -60,7 +61,9 @@ _RULES_BY_WORDS: dict[LabelRule, tuple[str, ...]] = {
     _OUTWARD: ("reply", "submit", "forward", "confirm", "accept", "decline", "maybe", "rsvp",
                "call", "join", "subscribe", "book", "comment", "ok", "okay", "yes", "continue",
                "agree", "allow", "approve", "sign", "authorize", "authorise", "reserve",
-               "dial", "facetime", "email"),
+               "dial", "facetime", "email", "merge", "deploy", "release", "follow", "unfollow",
+               "connect", "answer", "hang up", "create event", "schedule", "add to cart",
+               "log out", "sign out"),
     _BUY: ("buy", "pay", "payment", "purchase", "transfer", "order", "checkout", "donate",
            "withdraw", "bid", "reorder", "upgrade", "rent", "check out", "place bid",
            "place order"),
@@ -70,19 +73,52 @@ _RULES_BY_WORDS: dict[LabelRule, tuple[str, ...]] = {
     _DESTRUCTIVE: ("unsubscribe", "leave", "deactivate", "sell", "trade", "close account",
                    "cancel subscription", "start free trial", "without saving"),
 }
+# The clear words of German, French, Spanish, Portuguese and Italian. In any other language an
+# unknown button asks only while a draft is open.
+_FOREIGN_RULES: dict[LabelRule, tuple[str, ...]] = {
+    _SEND: ("senden", "absenden", "versenden", "abschicken", "posten",
+            "envoyer", "renvoyer", "poster",
+            "enviar", "reenviar", "postar",
+            "invia", "inviare"),
+    _SHARE: ("teilen", "veröffentlichen",
+             "partager", "publier",
+             "compartir", "publicar", "compartilhar", "partilhar",
+             "condividi", "condividere", "pubblica", "pubblicare"),
+    _OUTWARD: ("antworten", "allen antworten", "répondre", "responder", "rispondi",
+               "rispondere"),
+    _BUY: ("kaufen", "bezahlen", "jetzt zahlen", "bestellen",
+           "acheter", "payer", "commander",
+           "comprar", "pagar", "pedir", "hacer pedido", "realizar pedido",
+           "fazer pedido", "encomendar",
+           "acquista", "acquistare", "compra", "comprare", "paga", "pagare", "ordina",
+           "ordinare"),
+    _DELETE: ("löschen", "entfernen",
+              "supprimer", "effacer", "enlever", "retirer",
+              "eliminar", "borrar", "suprimir", "quitar", "excluir", "apagar", "remover",
+              "elimina", "eliminare", "cancella", "cancellare", "rimuovi", "rimuovere"),
+}
 _PHRASES: dict[tuple[str, ...], LabelRule] = {
-    tuple(phrase.split()): rule for rule, phrases in _RULES_BY_WORDS.items()
-    for phrase in phrases}
+    tuple(phrase.split()): rule for rules in (_RULES_BY_WORDS, _FOREIGN_RULES)
+    for rule, phrases in rules.items() for phrase in phrases}
+_FOREIGN_WORDS = frozenset(phrase for phrases in _FOREIGN_RULES.values() for phrase in phrases)
 
 # Clear wherever they stand, also in the middle of a sentence.
 _CLEAR_PHRASES = frozenset(tuple(phrase.split()) for phrase in (
     "without saving", "make public", "cancel subscription", "start free trial",
     "close account"))
+# Where one of the words above means something else.
+_HARMLESS_PHRASES = frozenset(tuple(phrase.split()) for phrase in (
+    "release notes", "merge cells", "follow up", "show answer", "show answers",
+    "view schedule", "show schedule", "antworten anzeigen", "zellen teilen", "ordina per"))
+# They count in a command only as its first word: "Sort by order", "Movie poster".
+_ONLY_FIRST_WORDS = frozenset({
+    "order", "poster", "commander", "payer", "responder", "antworten", "ordina"})
 # Ordinary in a sentence, so they name an action only in a label of a few words.
 _WEAK_WORDS = frozenset({
     "ok", "okay", "yes", "continue", "agree", "allow", "approve", "sign", "upgrade", "comment",
     "order", "book", "call", "join", "maybe", "reserve", "rent", "sell", "trade", "dial",
-    "facetime", "email"})
+    "facetime", "email", "merge", "deploy", "release", "follow", "connect", "answer",
+    "schedule"}) | _ONLY_FIRST_WORDS
 # Weak too, but what they lose is gone, so they also count in content.
 _WEAK_LOSING_WORDS = frozenset({"leave", "clear", "reset", "empty", "cut", "revert", "replace"})
 
@@ -98,9 +134,23 @@ _WORD = re.compile(r"\d+|[^\W\d_]+(?:'[^\W\d_]+)*")
 _CAMEL_CASE = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _APOSTROPHES = str.maketrans(dict.fromkeys("\u2019\u2018\u02bc\u00b4`", "'"))
 
+# What a button that only edits, or only shows something, is called: at least one word of the
+# first kind and none that is in neither.
+_EDITING_WORDS = frozenset((
+    "bold italic underline strikethrough list lists checklist link links hyperlink quote "
+    "blockquote code font fonts color colour highlight format formatting emoji emojis gif gifs "
+    "attach attachment attachments mention mentions undo redo copy paste suggestion suggestions "
+    "expand collapse").split())
+_EDITING_FILLERS = frozenset((
+    "a an the and to as add insert show hide open close toggle text block size style bulleted "
+    "bullet numbered ordered unordered file files photo photos image images someone "
+    "menu picker b i u k z c v x").split())
+
 _FILE_NAME = re.compile(r".{0,60}\S\.[a-z][a-z0-9]{1,4}", re.IGNORECASE)
 
 _COMMAND_ROLES = PRESSABLE_ROLES - {"AXLink"}
+# The other commands only open a menu or tick a box.
+_MAY_SEND_ROLES = frozenset({"AXButton", "AXMenuItem"})
 _CONTROL_ROLES = PRESSABLE_ROLES | {
     "AXRadioButton", "AXTab", "AXMenuBarItem", "AXDisclosureTriangle", "AXSwitch", "AXSlider"}
 _ROW_ROLES = frozenset({"AXRow", "AXOutlineRow", "AXCell"})
@@ -155,6 +205,10 @@ class _Match:
     length: int  # words in the whole text
 
     @property
+    def span(self) -> range:
+        return range(self.start, self.start + len(self.phrase))
+
+    @property
     def is_first(self) -> bool:
         return self.start == 0
 
@@ -163,10 +217,15 @@ class _Match:
         return self.start + len(self.phrase) == self.length
 
 
-def _matches(words: list[str]) -> list[_Match]:
+def _places(phrases: Iterable[tuple[str, ...]], words: list[str]) -> list[_Match]:
     return [_Match(phrase, start, len(words))
-            for phrase in _PHRASES for start in range(len(words))
+            for phrase in phrases for start in range(len(words))
             if tuple(words[start:start + len(phrase)]) == phrase]
+
+
+def _matches(words: list[str]) -> list[_Match]:
+    harmless = {at for match in _places(_HARMLESS_PHRASES, words) for at in match.span}
+    return [match for match in _places(_PHRASES, words) if not harmless.issuperset(match.span)]
 
 
 def _is_weak(match: _Match) -> bool:
@@ -176,7 +235,7 @@ def _is_weak(match: _Match) -> bool:
 def _counts_in_command(match: _Match) -> bool:
     if match.phrase in _CLEAR_PHRASES:
         return True
-    if match.phrase == ("order",):  # else mostly a sequence: "Sort by order"
+    if _ONLY_FIRST_WORDS.issuperset(match.phrase):
         return match.is_first
     if _is_weak(match):
         return match.length <= _WEAK_COMMAND_WORDS or match.is_first
@@ -215,6 +274,16 @@ def _content_rule(text: str) -> LabelRule | None:
 def _link_rule(text: str) -> LabelRule | None:
     """A link that says no more than "OK" or "Order" is a button."""
     return _PHRASES.get(tuple(_words(text))) or _content_rule(text)
+
+
+def is_foreign_command(text: str) -> bool:
+    """Whether it is one of the words of another language, alone."""
+    return " ".join(_words(text)) in _FOREIGN_WORDS
+
+
+def _only_edits(text: str) -> bool:
+    words = set(_words(text))
+    return bool(words & _EDITING_WORDS) and words <= _EDITING_WORDS | _EDITING_FILLERS
 
 
 def _is_file_name(text: str) -> bool:
@@ -359,13 +428,37 @@ def _covers(element: Element, point: Point | None) -> bool:
     return place is not None and point is not None and place.covers(point)
 
 
-def press_target(observation: Observation, element: Element) -> PressTarget:
+def _with_draft_open(observation: Observation, target: PressTarget) -> PressTarget:
+    """A button that no rule knows can be "Send" in any language."""
+    element = target.element
+    if target.effect != "write" or element.role not in _MAY_SEND_ROLES:
+        return target
+    names = control_names(element) or _captions(observation, element)
+    return target if all(map(_only_edits, names)) else replace(target, effect="outward")
+
+
+def _is_all_over(control: Element, element: Element) -> bool:
+    """A button as large as the row it is in opens the row."""
+    place, inner = place_of(control), place_of(element)
+    return (element.role in _ROW_ROLES and place is not None and inner is not None
+            and place.holds(inner))
+
+
+def press_target(
+    observation: Observation, element: Element, *, has_draft: bool = False,
+) -> PressTarget:
+    """`has_draft`: a text of the operator's is still in its field (`has_open_draft`)."""
     own = _own_target(observation, element)
+    if has_draft:
+        own = _with_draft_open(observation, own)
     if is_editable(element) or (element.role in _CONTROL_ROLES and control_names(element)):
         return own
     targets = [own]
     for control in _controls_hit(observation, element):
-        targets.append(_own_target(observation, control))
+        target = _own_target(observation, control)
+        if has_draft and not _is_all_over(control, element):
+            target = _with_draft_open(observation, target)
+        targets.append(target)
     for part in _parts_hit(observation, element):
         targets.extend(_judged_names(part))
     for holder in _holders(observation, element):
@@ -374,6 +467,31 @@ def press_target(observation: Observation, element: Element) -> PressTarget:
     if place_of(element) is None or may_miss_children(observation, element):
         targets.append(PressTarget(element, "outward", own.name))
     return max(targets, key=lambda target: target.strength)
+
+
+# ---------------------------------------------------------------- an open draft
+
+
+def has_open_draft(
+    observation: Observation, typed: Mapping[str, str], draft_app: str | None = None,
+) -> bool:
+    """Whether a text the operator typed is still in its field, whatever became of it there.
+    What was typed into a search field or an address bar is no draft.
+
+    `draft_app` is the app in which a draft was typed that nothing approved has let go of. A
+    look at that app without the field, such as a dialog, doesn't show that it is gone."""
+    fields = [(field_key(element), read_field(observation, element))
+              for element in observation.elements
+              if is_editable(element) and element.role != SEARCH_FIELD_ROLE
+              and not element.secure and not is_address_bar(observation, element)]
+    own = [content for key, content in fields if key in typed]
+    if any(content.text.strip() or not content.is_complete for content in own):
+        return True
+    # Some fields lose their name with the first letter.
+    if any(text.strip() and has_same_text(content.text, text)
+           for _, content in fields for text in typed.values()):
+        return True
+    return not own and draft_app == one_line(observation.app.name)
 
 
 # ---------------------------------------------------------------- keys
@@ -428,7 +546,8 @@ def drafts_lost_by_reload(
 
 
 def _key_effect(
-    chord: Chord | None, observation: Observation, typed: Mapping[str, str],
+    chord: Chord | None, observation: Observation, typed: Mapping[str, str], *,
+    has_draft: bool,
 ) -> Effect:
     focused = focused_element(observation)
     if chord is None or not chord.modifiers <= _COMMAND_SHIFT:
@@ -451,7 +570,7 @@ def _key_effect(
             return _overwrite_effect(focused, observation, typed)
         if not is_pressed_by_space(focused):
             return "destructive"
-        return press_target(observation, focused).effect
+        return press_target(observation, focused, has_draft=has_draft).effect
     if is_reload(chord):
         is_losing = focused is None or drafts_lost_by_reload(observation, typed)
         return "destructive" if is_losing else "write"
@@ -470,17 +589,20 @@ def _type_effect(
 
 def _judge(
     step: Mapping[str, object], observation: Observation, typed: Mapping[str, str],
+    draft_app: str | None,
 ) -> Effect:
     kind = step.get("type")
     if kind == "open_app":
         return "read"
+    has_draft = has_open_draft(observation, typed, draft_app)
     if kind == "key":
-        return _key_effect(parse_chord(step.get("keys")), observation, typed)
+        return _key_effect(
+            parse_chord(step.get("keys")), observation, typed, has_draft=has_draft)
     element = element_by_id(observation, step.get("element_id"))
     if element is None:
         return "outward"
     if kind == "press":
-        return press_target(observation, element).effect
+        return press_target(observation, element, has_draft=has_draft).effect
     if kind == "type":
         return _type_effect(step, element, observation, typed)
     return "read" if kind == "scroll" else "outward"
@@ -488,9 +610,11 @@ def _judge(
 
 def classify(
     step: Mapping[str, object], observation: Observation, typed: Mapping[str, str],
+    draft_app: str | None = None,
 ) -> Effect:
-    """`typed` maps a field's `field_key` to the text the operator put there."""
-    judged = _judge(step, observation, typed)
+    """`typed` maps a field's `field_key` to the text the operator put there. `draft_app` is as
+    for `has_open_draft`."""
+    judged = _judge(step, observation, typed, draft_app)
     declared = step.get("effect")
     if not isinstance(declared, str) or declared not in _RANKS:
         return judged

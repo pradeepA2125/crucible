@@ -613,3 +613,135 @@ def test_an_attachment_named_in_the_text_still_counts(paragraphs: tuple[str, ...
     assert classify(REPLACING, look, own) == "destructive"
     assert classify(REPLACING, _draft("see contract.pdf", _paragraph("see contract.pdf")),
                     own) == "write"
+
+
+# ------------------------------------------------------------------ while a draft is open
+
+MESSAGE = _at("m", "AXTextArea", 0, 500, 400, 100, "Message", "Lunch at noon")
+TYPED = {field_key(MESSAGE): "Lunch at noon"}
+
+
+def _press_with(
+    look: Observation, typed: dict[str, str] | None = None, id: str = "t", **over: object,
+) -> str:
+    step = {"type": "press", "element_id": id, "effect": "write"}
+    return classify(step, look, TYPED if typed is None else typed, **over)
+
+
+def _beside(role: str, label: str | None, field: Element = MESSAGE) -> Observation:
+    return _window(_at("t", role, 0, 0, 100, 20, label), field)
+
+
+@pytest.mark.parametrize("label", [
+    "Skicka", "送信", "Отправить", "Weiter", "Done", "Save", "Go", "Anna Berg", "Skicka länk",
+    "Link account", "Copy and skicka", "Add"])
+@pytest.mark.parametrize("role", [BUTTON, MENU])
+def test_an_unknown_button_asks_only_while_a_draft_is_open(role: str, label: str) -> None:
+    look = _beside(role, label)
+    assert _press_with(look) == "outward"
+    assert _press_with(look, {}) == "write"
+
+
+@pytest.mark.parametrize("label", [
+    "Bold", "Bold (⌘B)", "Italic", "Underline", "Strikethrough", "Bulleted list",
+    "Numbered list", "Insert link", "Quote", "Code block", "Font", "Font size", "Text color",
+    "Emoji", "Add emoji", "GIF", "Attach files", "Attach a file", "Mention someone", "Undo",
+    "Redo", "Copy", "Paste", "Close suggestions", "Expand", "Collapse", "Show formatting"])
+def test_a_button_that_only_edits_never_asks(label: str) -> None:
+    assert _press_with(_beside(BUTTON, label)) == "write"
+
+
+@pytest.mark.parametrize("role", [
+    ROW, CELL, TEXT, TAB, LINK, "AXTab", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton",
+    "AXCheckBox", "AXDisclosureTriangle", "AXTextField", "AXHeading"])
+def test_opening_and_choosing_never_ask(role: str) -> None:
+    assert _press_with(_beside(role, "Anna Berg")) == "write"
+
+
+@pytest.mark.parametrize(("field", "effect"), [
+    ({"value": "Something the user wrote instead"}, "outward"), ({"value": "Lunch"}, "outward"),
+    ({"frame": {}, "value": None}, "outward"),
+    ({"label": "Message Anna"}, "outward"),  # the name went with the first letter
+    ({"value": ""}, "write"), ({"value": None}, "write"), ({"value": " \n"}, "write"),
+    ({"label": "Notes", "value": "The user's own"}, "write")])
+def test_the_field_says_whether_a_draft_is_open(field: dict[str, object], effect: str) -> None:
+    look = _beside(BUTTON, "Skicka", MESSAGE.model_copy(update=field))
+    assert _press_with(look) == effect
+
+
+def test_a_search_or_an_address_is_no_draft() -> None:
+    search = _at("s", "AXSearchField", 0, 0, 90, 20, "Search", "lunch")
+    assert _press_with(_beside(BUTTON, "Skicka", search), {field_key(search): "lunch"}) == "write"
+    address = _at("a", "AXTextField", 0, 0, 90, 20, "Address", "example.org", parent="bar")
+    look = _window(
+        _at("bar", "AXToolbar", 0, 0, 500, 30), address, _at("p", "AXWebArea", 0, 40, 900, 900),
+        _at("t", BUTTON, 0, 50, 100, 20, "Skicka", parent="p"))
+    assert _press_with(look, {field_key(address): "example.org"}) == "write"
+
+
+def test_a_press_that_ends_on_an_unknown_button_asks_too() -> None:
+    caption = _window(_at("o", BUTTON, 0, 0, 100, 40, "Skicka"),
+                      _at("t", TEXT, 5, 5, 20, 10, value="Skicka", parent="o"), MESSAGE)
+    middle = _window(_at("t", ROW, 0, 0, 300, 40, "Anna Berg"),
+                     _at("b", BUTTON, 140, 10, 20, 20, "Skicka", parent="t"), MESSAGE)
+    assert _press_with(caption) == _press_with(middle) == "outward"
+    focused = _beside(BUTTON, "Skicka").model_copy(update={"focused": "t"})
+    assert classify({"type": "key", "keys": "space"}, focused, TYPED) == "outward"
+
+
+def test_a_list_row_opens_also_when_a_button_lies_all_over_it() -> None:
+    chat = _window(_at("t", ROW, 0, 0, 300, 40, "Anna Berg"),
+                   _at("b", BUTTON, 0, 0, 300, 40, "Anna Berg", parent="t"),
+                   _at("e", BUTTON, 270, 10, 20, 20, "Mute", parent="t"), MESSAGE)
+    assert _press_with(chat) == "write"
+
+
+def test_a_draft_that_is_out_of_sight_counts_in_its_own_app() -> None:
+    look = _window(_at("t", BUTTON, 0, 0, 100, 20, "Skicka"))
+    assert _press_with(look, draft_app="Mail") == "outward"
+    assert _press_with(look, draft_app="Notes") == "write"
+    emptied = _beside(BUTTON, "Skicka", MESSAGE.model_copy(update={"value": ""}))
+    assert _press_with(emptied, draft_app="Mail") == "write"
+
+
+# ------------------------------------------------------------------ words of other languages
+
+
+@pytest.mark.parametrize(("effect", "labels"), [
+    ("outward", (
+        "Senden", "Jetzt senden", "Absenden", "Abschicken", "Antworten", "Allen antworten",
+        "Teilen", "Veröffentlichen", "Posten", "Envoyer", "Répondre", "Répondre à tous",
+        "RÉPONDRE", "Partager", "Publier", "Poster", "Enviar", "Enviar mensaje", "Responder",
+        "Responder a todos", "Compartir", "Publicar", "Postar", "Compartilhar", "Partilhar",
+        "Invia", "Inviare", "Rispondi", "Condividi", "Pubblica")),
+    ("destructive", (
+        "Löschen", "Entfernen", "Kaufen", "Jetzt kaufen", "Bezahlen", "Jetzt zahlen",
+        "Bestellen", "Zahlungspflichtig bestellen", "Supprimer", "Effacer", "Retirer",
+        "Acheter", "Payer", "Payer maintenant", "Commander", "Eliminar", "Borrar", "Quitar",
+        "Comprar", "Pagar", "Realizar pedido", "Excluir", "Apagar", "Remover", "Encomendar",
+        "Elimina", "Cancella", "Rimuovi", "Acquista", "Compra", "Paga", "Ordina ora")),
+    ("outward", (
+        "Merge", "Merge pull request", "Squash and merge", "Deploy", "Deploy to production",
+        "Release", "Follow", "Unfollow", "Connect", "Answer", "Hang up", "Create event",
+        "Schedule", "Add to cart", "Log out", "Sign out")),
+])
+def test_clear_words_ask_without_a_draft_too(effect: str, labels: tuple[str, ...]) -> None:
+    found = {label: _press_in(_one(BUTTON, label)) for label in labels}
+    assert found == dict.fromkeys(labels, effect)
+
+
+@pytest.mark.parametrize(("role", "labels"), [
+    (BUTTON, (
+        "Release notes", "Merge cells", "Follow up", "Following", "Connected", "Show answer",
+        "View schedule", "Movie poster", "Wing Commander", "First responder", "3 Antworten",
+        "Antworten anzeigen", "Zellen teilen", "Ordina per nome", "Zahlen", "Posta",
+        "Commandes", "Done", "Go", "Save", "Reposted")),
+    (ROW, (
+        "Merge pull request #12 from anna", "Deploy failed on main", "Release 2.1 is out",
+        "Poster for the party", "Schedule for Monday", "Follow the link in the mail",
+        "Commander Keen", "Answer from Ben", "Connect with Anna")),
+    (LINK, ("Release notes", "Follow us on the web", "Schedule for Monday"))])
+def test_the_same_words_with_another_meaning_do_not_ask(
+        role: str, labels: tuple[str, ...]) -> None:
+    found = {label: _press_in(_one(role, label)) for label in labels}
+    assert found == dict.fromkeys(labels, "write")

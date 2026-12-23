@@ -689,3 +689,16 @@ def test_other_entries_of_a_list_are_not_next_to_the_button() -> None:
 
 def test_a_status_text_is_left_out_only_beside_a_message() -> None:
     assert _next_to(_press(_look(WINDOW, *_entry("b", "Unsaved changes")))) == "Unsaved changes"
+
+
+def test_a_deletion_named_in_another_language_is_quoted() -> None:
+    card = _press(_look(_element("b", "AXButton", "Löschen")))
+    assert (card.title, card.approve) == ("“Löschen” for this?", "Löschen")
+
+
+def test_the_operators_draft_is_among_the_fields_that_are_shown() -> None:
+    fields = [_element(f"f{n}", "AXTextField", f"Field {n}", "x", y=n * 20) for n in range(8)]
+    look = _look(*fields, BODY, _element("b", "AXButton", "Skicka", y=900))
+    card = build_card({"type": "press", "element_id": "b"}, look, "outward",
+                      last_typed=field_key(BODY), typed={field_key(BODY): "Lunch"})
+    assert ("Field “Message”", "Lunch\nat noon?") in card.facts

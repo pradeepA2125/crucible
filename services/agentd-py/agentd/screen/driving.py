@@ -367,7 +367,8 @@ class Driver:
             raise UnusableReply(_LOOK_FIRST, step)
         app = one_line(look.app.name)
         if kind == "key":
-            return _Attempt(step, look, classify(step, look, run.typed), app, str(step["keys"]))
+            return _Attempt(step, look, classify(step, look, run.typed, _draft_app(run)), app,
+                            str(step["keys"]))
         element = element_by_id(look, str(step["element_id"]).strip())
         if element is None:
             raise UnusableReply(UNKNOWN_ELEMENT, step)
@@ -376,7 +377,8 @@ class Driver:
         if kind == "type":
             _check_text(step, element)
             typed.append(str(step["text"]))
-        effect: Effect = "read" if kind == "scroll" else classify(step, look, run.typed)
+        effect: Effect = "read" if kind == "scroll" else classify(
+            step, look, run.typed, _draft_app(run))
         return _Attempt(
             step, look, effect, app, _target_name(look, element, typed), element.role)
 
@@ -416,7 +418,7 @@ class Driver:
                     _count_expired(run, attempt)
                 return _Result(_NOT_FOUND, fresh)
             attempt.step, attempt.look, look = step, fresh, fresh
-            judged = classify(step, fresh, run.typed)
+            judged = classify(step, fresh, run.typed, _draft_app(run))
             if judged in NEEDS_APPROVAL:
                 attempt.effect = judged
             approved, card = card, self._card(run, attempt, look)
@@ -602,6 +604,18 @@ def _opens_an_address(attempt: _Attempt) -> bool:
     chord, field = parse_chord(attempt.step["keys"]), focused_element(attempt.look)
     return (chord is not None and chord.key == "return" and field is not None
             and is_address_bar(attempt.look, field))
+
+
+def _draft_app(run: ScreenRun) -> str | None:
+    """The app in which the latest draft was typed, unless an approved press or key was carried
+    out there since: that may have sent it."""
+    if run.drafted_at is None:
+        return None
+    app = next((action.app for action in run.actions if action.step == run.drafted_at), None)
+    is_let_go = any(
+        action.app == app and action.step > run.drafted_at and action.result == "done"
+        and action.action in _SENDING_ACTIONS for action in sent_steps(run.actions))
+    return None if is_let_go else app
 
 
 def _typed_field(attempt: _Attempt) -> tuple[Observation, Element]:

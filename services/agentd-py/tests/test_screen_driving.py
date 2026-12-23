@@ -637,7 +637,7 @@ async def test_only_two_listings_stay_in_history() -> None:
 @pytest.mark.asyncio
 async def test_no_text_reaches_logs_or_records(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("DEBUG")
-    echo = _element("e3", "AXButton", f"Search for {DRAFT}", y=300)
+    echo = _element("e3", "AXTab", f"Search for {DRAFT}", y=300)
     records: list[ActionRecord] = []
     broken: Callable[[ActionRecord], None] = records.append
 
@@ -1147,3 +1147,116 @@ def test_the_prompt_says_what_counts() -> None:
                  "a password, a card number or a code", "step of its own"):
         assert said in prompt
     assert json.dumps("point") not in prompt
+
+
+# ------------------------------------------------------------------ an unknown button and a draft
+
+
+def _unknown(label: str = "Skicka") -> dict[str, object]:
+    return _element("e2", "AXButton", label, y=100)
+
+
+def _swedish(draft: str = "", *more: dict[str, object], **over: Any) -> Look:
+    return _chat(draft, *more, send=_unknown(), **over)
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_button_after_typing_needs_a_card_that_lists_the_text() -> None:
+    mac, user = _Mac(_swedish(), _swedish(DRAFT)), _User(REJECT)
+    outcome = await _run(_Model(OBSERVE, _type(), _press(effect="write")), mac, user)
+    (card,) = user.cards
+    assert (card.title, card.approve) == ("Press “Skicka”?", "Press it")
+    assert ("Field “Message”", DRAFT) in card.facts
+    assert len(mac.acts) == 1 and outcome.state == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_a_send_button_in_another_language_gets_the_send_card() -> None:
+    look = _chat(DRAFT, send=_unknown("Senden"))
+    user = _User(REJECT)
+    await _run(_Model(OBSERVE, _press(effect="write")), _Mac(look), user)
+    assert (user.cards[0].kind, user.cards[0].content) == ("send", (DRAFT,))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("draft", ["Lunch", "The user wrote this instead", f"{DRAFT}, Anna"])
+async def test_a_draft_the_user_changed_still_counts(draft: str) -> None:
+    mac, user = _Mac(_swedish(), _swedish(DRAFT), _swedish(draft)), _User(REJECT)
+    await _run(_Model(OBSERVE, _type(), OBSERVE, _press(effect="write")), mac, user)
+    assert ("Field “Message”", draft) in user.cards[0].facts and len(mac.acts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_draft_is_still_open_after_an_approval() -> None:
+    more = _element("e3", "AXButton", "Invite", y=200)
+    ready = _swedish(DRAFT, more)
+    mac = _Mac(_swedish("", more), ready, ready, _swedish(DRAFT, more, title="Anna, Ben"))
+    user = _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, _type(), _press("e3"), _press(effect="write")), mac, user)
+    assert [card.title for card in user.cards] == ["Share this?", "Press “Skicka”?"]
+    assert len(mac.acts) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_draft_is_still_open_after_a_pause() -> None:
+    ready = _swedish(DRAFT)
+    paused: Look = {"ok": False, "reason": "paused", "sentence": "You took over."}
+    mac = _Mac(_swedish(), ready, acts=[{"ok": True}, paused])
+    user = _User(REJECT)
+    down: Step = {"type": "scroll", "thought": "t", "element_id": "e1", "direction": "down"}
+    await _run(_Model(OBSERVE, _type(), down, _press(effect="write")), mac, user)
+    assert user.pauses == 1 and len(user.cards) == 1 and len(mac.acts) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_draft_counts_again_after_a_look_at_another_app() -> None:
+    notes = _chat("", app="Notes", title="Notes", send=_unknown("New folder"))
+    notes["elements"][1]["label"] = "Note"
+    mac = _Mac(_swedish(), _swedish(DRAFT), notes, _chat("", app="Notes", title="Folder"),
+               _swedish(DRAFT))
+    user = _User(REJECT)
+    open_notes: Step = {"type": "open_app", "thought": "t", "app": "Notes"}
+    model = _Model(OBSERVE, _type(), open_notes, _press(effect="write"),
+                   {**open_notes, "app": "Slack"}, _press(effect="write"))
+    await _run(model, mac, user)
+    assert [card.app for card in user.cards] == ["Slack"]  # no draft of ours is in Notes
+
+
+@pytest.mark.asyncio
+async def test_a_draft_out_of_sight_counts_until_an_approved_step_let_it_go() -> None:
+    def window(*more: dict[str, object], title: str = "Send?") -> Look:
+        look = _swedish(title=title)
+        return {**look, "focused": None,
+                "elements": [look["elements"][0], _unknown(), *more]}
+    mac = _Mac(_swedish(), _swedish(DRAFT), window(), window(), window(title="Inbox"),
+               window(title="Next"))
+    user = _User(APPROVE)
+    model = _Model(OBSERVE, _type(), OBSERVE, _press(effect="write"), _press(effect="write"),
+                   _done("Ready."))
+    await _run(model, mac, user)
+    assert len(user.cards) == 1 and len(mac.acts) == 3
+
+
+@pytest.mark.asyncio
+async def test_ordinary_work_after_typing_needs_no_card() -> None:
+    for element in (
+            _element("e3", "AXRow", "Ben Holt", y=200), _element("e3", "AXTab", "Files", y=200),
+            _element("e3", "AXMenuButton", "More", y=200),
+            _element("e3", "AXPopUpButton", "Font", y=200),
+            _element("e3", "AXButton", "Bold", y=200)):
+        mac = _Mac(_swedish("", element), _swedish(DRAFT, element),
+                   _swedish(DRAFT, element, title="Ben"))
+        user = _User()
+        await _run(_Model(OBSERVE, _type(), _press("e3", "write"), _done("Ready.")), mac, user)
+        assert user.cards == [] and len(mac.acts) == 2
+
+
+@pytest.mark.asyncio
+async def test_return_in_an_address_bar_asks_about_the_address() -> None:
+    look = _browser("example.org/pay", {**FIELD, "value": "The user's draft"}, PAGE_SEND)
+    mac, user = _Mac(look), _User(REJECT)
+    outcome = await _run(_Model(OBSERVE, _key("return")), mac, user)
+    (card,) = user.cards
+    assert (card.kind, card.title, card.approve, card.reject, card.content) == (
+        "other", "Open this address?", "Open it", "Don't open", ("example.org/pay",))
+    assert mac.acts == [] and outcome.summary == "I left it as it was."
