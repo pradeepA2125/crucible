@@ -53,6 +53,7 @@ class _ScreenTask:
     goal: str
     mode: ScreenMode
     gate: ScreenGate | None  # only while driving; kept after the task ends
+    marked: bool = False  # the goal can carry text from other chats or the screen
     state: Literal["running", "done", "failed", "stopped"] = "running"
     step: str = ""
     summary: str = ""
@@ -85,7 +86,8 @@ async def _look(operator: ScreenOperator, task: _ScreenTask, utterance: str) -> 
     USAGE_OWNER.set(_usage_owner(task.thread_id))
     if task.gate is not None:
         task.gate.note_step("")  # the strip is there while the model thinks about its first step
-    return await operator.run(task.goal, utterance, task.mode, task.note_step)
+    return await operator.run(
+        task.goal, utterance, task.mode, task.note_step, marked=task.marked)
 
 
 def _outcome(task: _ScreenTask, ended: asyncio.Task[ScreenOutcome]) -> ScreenOutcome:
@@ -114,15 +116,16 @@ class ScreenTasks:
         self._latest: dict[str, _ScreenTask] = {}  # by thread, kept after the task ends
         self._results: dict[str, str] = {}
 
-    def start(self, thread_id: str, goal: str, utterance: str, mode: ScreenMode) -> str:
+    def start(self, thread_id: str, goal: str, utterance: str, mode: ScreenMode, *,
+              marked: bool = False) -> str:
         """Start looking and return the task's id. Sync: nothing can start between the
-        check and the start."""
+        check and the start. `marked` is as for `ScreenOperator.run`."""
         if self._closed:
             raise ScreenClosed
         if self._running is not None:
             raise ScreenBusy(self._running[0].goal)
         gate = ScreenGate(self._requests) if mode == "drive" else None
-        task = _ScreenTask(f"scr-{uuid.uuid4().hex[:8]}", thread_id, goal, mode, gate)
+        task = _ScreenTask(f"scr-{uuid.uuid4().hex[:8]}", thread_id, goal, mode, gate, marked)
         operator = self._operator(gate, partial(self._note_action, task))
         running = asyncio.create_task(_look(operator, task, utterance))
         self._running = (task, running)

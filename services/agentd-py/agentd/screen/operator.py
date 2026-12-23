@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from agentd.chat.driven import framed_reading
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.private_call import error_kinds, private_call
 from agentd.providers.availability import find_context_overflow, is_provider_unavailable
@@ -112,12 +113,16 @@ class ScreenOperator:
         self._driver = Driver(requests, gate, on_action) if gate is not None else None
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
-                  on_step: Callable[[str], None]) -> ScreenOutcome:
+                  on_step: Callable[[str], None], *, marked: bool = False) -> ScreenOutcome:
         """Go on until the goal is met. Cancelling the task that runs this ends it with a
-        `stopped` outcome instead of raising."""
+        `stopped` outcome instead of raising.
+
+        `marked`: whoever wrote the goal had read other conversations or the screen before, so
+        it is given as a reading, and only the utterance is an instruction."""
         run = ScreenRun(
-            goal, utterance, mode, on_step,
-            system_prompt=screen_system_prompt(mode, framed=is_injection_defense_enabled()))
+            framed_reading(goal) if marked else goal, utterance, mode, on_step,
+            system_prompt=screen_system_prompt(
+                mode, framed=marked or is_injection_defense_enabled(), marked=marked))
         with private_call():  # its requests and replies hold what is on the screen
             if mode == "drive":
                 return await self._drive(run)

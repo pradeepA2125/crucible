@@ -412,7 +412,8 @@ class DriverToolSource:
             raise _Refused("mode must be read, guide or drive.")
         try:
             self._screen_tasks().start(
-                self._thread_id, goal.strip(), utterance, cast(ScreenMode, mode))
+                self._thread_id, goal.strip(), utterance, cast(ScreenMode, mode),
+                marked=self.marked)
         except ScreenBusy as busy:
             return self._working_on(busy)
         except ScreenClosed:

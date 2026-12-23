@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -58,11 +59,13 @@ class _Operator(ScreenOperator):
         self.release = asyncio.Event()
         self.looking = asyncio.Event()
         self.asked: list[tuple[str, str, str]] = []
+        self.marked: list[bool] = []
         self.owner: str | None = None
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
-                  on_step: Callable[[str], None]) -> ScreenOutcome:
+                  on_step: Callable[[str], None], *, marked: bool = False) -> ScreenOutcome:
         self.asked.append((goal, utterance, mode))
+        self.marked.append(marked)
         self.owner = USAGE_OWNER.get()
         METER.record(self.owner, requests=1, prompt=100, completion=10)
         on_step("Looking at Calendar")
@@ -137,6 +140,25 @@ async def test_operate_screen_starts_and_returns_at_once(tmp_path: Path) -> None
     assert str(view.pop("id")).startswith("scr-")
     assert view == {"goal": _GOAL, "mode": "guide", "state": "running",
                     "running": True, "step": "Looking at Calendar", "summary": "", "card": None}
+    await tasks.stop(tid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["read", "guide", "drive"])
+@pytest.mark.parametrize("has_read", [False, True])
+async def test_the_operator_is_told_when_the_goal_may_come_from_other_chats(
+        tmp_path: Path, mode: str, has_read: bool) -> None:
+    store, tid = _thread(tmp_path)
+    operator = _Operator()
+    tasks = _tasks(lambda *_: operator, store)
+    source = DriverToolSource(
+        HostRequests(), utterance=lambda: _WORDS, turn_kind=lambda: "user",
+        history_read_content=lambda: has_read, screen=tasks, thread_id=tid)
+    await source.execute("operate_screen", {"goal": _GOAL, "mode": mode})
+    await operator.looking.wait()
+    assert (operator.asked, operator.marked) == ([(_GOAL, _WORDS, mode)], [has_read])
+    with pytest.raises(ScreenBusy, match=re.escape(_GOAL)):  # its own goal stays plain
+        tasks.start(tid, "again", _WORDS, "read")
     await tasks.stop(tid)
 
 
@@ -709,7 +731,7 @@ class _Asking(ScreenOperator):
         self.decisions: list[Decision] = []
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
-                  on_step: Callable[[str], None]) -> ScreenOutcome:
+                  on_step: Callable[[str], None], *, marked: bool = False) -> ScreenOutcome:
         self.decisions.append(await self.gate.ask(ApprovalCard(
             "card-1", "send", "Send this message?", "Send", "Don't send", "Slack", (),
             ("Running late",), None)))
