@@ -59,6 +59,8 @@ export interface HostPorts {
   screenHelper?(onEvent: (event: ScreenHelperEvent) => void): ScreenHelper | null;
   /** The strip and the approval card shown while god mode acts in other apps. */
   screenSurface?: ScreenSurface;
+  /** The user's setting: spoken words may approve a card. Off without it. */
+  voiceApproval?(): boolean;
 }
 /** Until the app gives a surface nothing is shown, and a task must not wait for a card nobody sees. */
 const NO_SURFACE: ScreenSurface = { status: () => {}, card: view => { if(view)throw new Error("There is nothing to show the card with."); } };
@@ -147,7 +149,7 @@ export function createProjectHost(ports: HostPorts) {
   let screenHelper: ScreenHelper | null = null;
   const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.(event => screenControl.onHelperEvent(event)) ?? null;
   const screenControl = new ScreenControl({ helper: openScreen, log: ports.log, surface: ports.screenSurface ?? NO_SURFACE,
-    voiceApproval: () => false, // no setting for it yet
+    voiceApproval: () => ports.voiceApproval?.() ?? false,
     post: (path, body) => driverPort().request("POST", path, { body }) });
   const screenPoller = driver ? new DriverPoller({ ...pollerPorts((op, args) => screenControl.handle(op, args)),
     overtakes,

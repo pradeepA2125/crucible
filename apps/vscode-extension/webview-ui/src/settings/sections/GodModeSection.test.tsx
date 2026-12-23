@@ -8,7 +8,7 @@ let post: ReturnType<typeof vi.fn>;
 beforeEach(async () => { post = (await import("../../vscodeApi")).vscode.postMessage as ReturnType<typeof vi.fn>; post.mockClear(); });
 const PROJECT = "a".repeat(64);
 const settings = (patch: Record<string, unknown> = {}) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: {
-  type: "desktop/godModeSettings", enabled: true, runtime: true, provider: null, copyFrom: null, error: "", screenAccess: "unavailable", ...patch } })); });
+  type: "desktop/godModeSettings", enabled: true, runtime: true, provider: null, copyFrom: null, error: "", screenAccess: "unavailable", voiceApproval: false, microphone: "open", ...patch } })); });
 
 describe("Settings › God mode", () => {
   it("is a desktop section only, and only when god mode is on", () => {
@@ -86,5 +86,53 @@ describe("Settings › God mode", () => {
     view.unmount();
     fireEvent.focus(window);
     expect(reads()).toBe(2);
+  });
+});
+
+describe("Settings › God mode › Approve by voice", () => {
+  const changes = () => post.mock.calls.map(([message]) => message).filter(message => message.type === "desktop/godModeSettingsChange");
+  const toggle = () => screen.getByRole("switch", { name: "Approve by voice" });
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+  it("is shown as the app has it, once it has said so", () => {
+    render(<GodModeSection />); expect(screen.queryByRole("switch")).toBeNull();
+    settings(); expect(toggle()).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText("Say “send it”, “approve it” or “go for it” instead of clicking. Three seconds to cancel.")).toBeInTheDocument();
+    settings({ voiceApproval: true }); expect(toggle()).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("turning it on asks first, every time, and changes nothing until the user accepts", () => {
+    render(<GodModeSection />); settings();
+    for (const count of [1, 2]) {
+      settings(); fireEvent.click(toggle());
+      const dialog = screen.getByRole("dialog", { name: "Approve by voice?" });
+      expect(dialog).toHaveTextContent("Crucible can’t tell who is speaking. Anyone near your Mac, or a voice in a call or video, could say “go for it” while a card is showing. Messages would go out as you, and things could be deleted.");
+      expect(dialog).toHaveTextContent("You get three seconds to cancel each time. Paying for something still needs a click.");
+      expect(screen.getByRole("button", { name: "Keep it off" })).toHaveFocus();
+      expect(changes()).toHaveLength(count - 1);
+      click("I understand, turn it on");
+      expect(changes()).toHaveLength(count); expect(changes().at(-1)).toEqual({ type: "desktop/godModeSettingsChange", voiceApproval: true });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(toggle()).toHaveAttribute("aria-checked", "false"); // until the app says it is on
+    }
+  });
+
+  it("Keep it off, Esc and a click beside it leave it off", () => {
+    render(<GodModeSection />); settings();
+    fireEvent.click(toggle()); click("Keep it off"); expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(toggle()); fireEvent.keyDown(document.activeElement!, { key: "Escape" }); expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(toggle()); fireEvent.click(screen.getByRole("dialog").parentElement!); expect(screen.queryByRole("dialog")).toBeNull();
+    expect(changes()).toEqual([]);
+  });
+
+  it("turning it off asks nothing", () => {
+    render(<GodModeSection />); settings({ voiceApproval: true });
+    fireEvent.click(toggle());
+    expect(screen.queryByRole("dialog")).toBeNull(); expect(changes()).toEqual([{ type: "desktop/godModeSettingsChange", voiceApproval: false }]);
+  });
+
+  it("shows no choice of microphone yet", () => {
+    render(<GodModeSection />); settings({ microphone: "hold" });
+    expect(document.body).not.toHaveTextContent(/microphone|hold/i);
   });
 });

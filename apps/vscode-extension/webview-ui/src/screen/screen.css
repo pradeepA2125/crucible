@@ -48,9 +48,18 @@
 .C-input::placeholder { color: var(--gm-t3); }
 .C-actions { flex: none; display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
 .C-actions .C-change { margin-left: auto; }
+/* One in the place of the other, as big as the bigger one. */
+.C-swap { display: grid; align-items: center; }
+.C-swap > * { grid-area: 1 / 1; }
+.C-swap > [data-was] { visibility: hidden; }
+/* Every number is as wide as the last, so nothing moves while it counts. */
+.C-left { font-variant-numeric: tabular-nums; }
 /* BtnDanger sets its background inline when the pointer leaves it. */
 .C-actions .C-delete { background: var(--danger-bg) !important; }
 .C-hint { flex: none; margin: 0; padding: 8px 14px 9px; border-top: 1px solid var(--gm-border); color: var(--gm-t3); font-size: calc(var(--gm-px) * 11.5); }
+
+/* Room for two lines, so the card keeps its size when the hint says what was heard. */
+.C-hint.is-voice { min-height: calc(2lh + 18px); box-sizing: border-box; }
 
 /* There the accent fill is as black as the card, so a button is its edge. */
 :root[data-theme="hc"] .G-text button { border-color: var(--border-strong); }

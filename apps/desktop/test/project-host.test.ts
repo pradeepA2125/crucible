@@ -202,6 +202,20 @@ it("god mode's screen control: the helper's events reach the backend, and every 
  expect(sent.slice(4)).toEqual(["drive on","halt","clear","drive off","closed"]);expect(stops).toHaveLength(2);
 });
 
+it("the card can be approved by voice only while the app's setting is on",async()=>{
+ const dir=mkdtempSync(join(tmpdir(),"gm-voice-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
+ const card={id:"c1",kind:"send",title:"Send this message?",approve:"Send",reject:"Don't send",app:"Slack",facts:[],content:["Hi"],rect:null,note:""};
+ let isOn=false;const surface={status:vi.fn(),card:vi.fn()};
+ const voiced=()=>surface.card.mock.lastCall![2];
+ const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface,voiceApproval:()=>isOn});
+ try{
+  await h.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);
+  isOn=true;h.screenControl.voiceApprovalChanged();expect(voiced()).toBe(true);
+ }finally{await h.dispose();}
+ const other=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface});
+ try{await other.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);}finally{await other.dispose();}
+});
+
 it("a stop from the backend interrupts a text being typed",async()=>{
  const dir=mkdtempSync(join(tmpdir(),"gm-overtake-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
  const port=55705,base=`http://127.0.0.1:${port}`;const owner=newOwner("first",root);owner.pid=65;registerOwner(port,owner);

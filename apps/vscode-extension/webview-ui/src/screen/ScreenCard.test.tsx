@@ -10,7 +10,8 @@ const SEND: Card = { id: "c1", kind: "send", title: "Send this message?", approv
 const DELETE: Card = { ...SEND, kind: "delete", title: "Delete 3 items?", approve: "Delete", reject: "Keep", content: ["One", "Two", "Three"] };
 
 const post = (message: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: message })); });
-const show = (card: Card | null, revision = 1) => post({ type: "screen/card", revision, card, max: { width: 400, height: 480 } });
+const show = (card: Card | null, revision = 1, more: Partial<CardMessage> = {}) =>
+  post({ type: "screen/card", revision, card, max: { width: 400, height: 480 }, countdown: null, voice: false, ...more });
 const visible = (revision = 1) => post({ type: "screen/visible", revision });
 const pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const button = (name: string) => screen.getByRole("button", { name });
@@ -154,5 +155,69 @@ describe("ScreenCard", () => {
     ready(); show(null, 2);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.body).not.toHaveTextContent("Running late.");
+  });
+});
+
+describe("ScreenCard, approved by voice", () => {
+  const SHARE: Card = { ...SEND, kind: "share", title: "Share this?", approve: "Share", reject: "Don't share" };
+  const OTHER: Card = { ...SEND, kind: "other", title: "Press “Next”?", approve: "Press it", reject: "Don't" };
+  const count = (card = SEND, revision = 2, phrase = "go for it") => show(card, revision, { voice: true, countdown: { left: 3, phrase } });
+  const tick = (left: number, revision = 2) => post({ type: "screen/countdown", revision, left });
+  const names = () => screen.getAllByRole("button").map(item => item.getAttribute("aria-label") ?? item.textContent);
+
+  it("Cancel takes the place of the approving button, with Send now and Don't send after it", () => {
+    ready(); const actions = document.querySelector(".C-actions")!.children;
+    expect(actions[0]).toBe(button("Send"));
+    count();
+    const now = document.querySelector(".C-actions")!.children;
+    expect([...now]).toEqual([button("Cancel"), button("Send now"), button("Don't send")]);
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull(); expect(screen.queryByRole("button", { name: "Change…" })).toBeNull();
+    // As wide as the button it replaces, so that it is under the pointer wherever that is.
+    expect(now[0]!.querySelector("[data-was]")).toHaveTextContent("Send");
+    expect(screen.getByText("Running late.")).toBeInTheDocument(); expect(screen.getByText("# team")).toBeInTheDocument();
+    expect(screen.getByText("Heard “go for it”. Say “stop” or click Cancel if that wasn’t you.")).toBeInTheDocument();
+  });
+
+  it.each([[SEND, "Sending in 3", "Send now"], [DELETE, "Deleting in 3", "Delete now"], [SHARE, "Sharing in 3", "Share now"], [OTHER, "Going on in 3", "Go on now"]])(
+    "%#: says what is about to happen", (card, title, now) => {
+      count(card);
+      expect(screen.getByRole("dialog", { name: `${title}…` })).toBeInTheDocument(); expect(button(now)).toBeInTheDocument();
+      expect(names()).toHaveLength(3);
+    });
+
+  it("a tick changes the number and nothing else: no new paint, no new buttons", () => {
+    count(); pass(100); const paints = sent("screen/painted").length, cancel = button("Cancel");
+    expect(document.querySelector(".C-left")).toHaveTextContent("3");
+    tick(2); pass(100); expect(document.querySelector(".C-left")).toHaveTextContent("2");
+    tick(1, 1); expect(document.querySelector(".C-left")).toHaveTextContent("2"); // for a card that is gone
+    expect(sent("screen/painted")).toHaveLength(paints); expect(button("Cancel")).toBe(cancel);
+  });
+
+  it("Cancel and Don't send never wait", () => {
+    count();
+    fireEvent.click(button("Cancel")); expect(sent("screen/cancelCountdown")).toEqual([{ type: "screen/cancelCountdown", revision: 2 }]);
+    fireEvent.click(button("Don't send")); expect(sent("screen/reject")).toEqual([{ type: "screen/reject", revision: 2 }]);
+  });
+
+  it("Send now waits 600 ms, a tick doesn't start the wait again, and it counts once", () => {
+    count(); visible(2); pass(400); tick(2); pass(199);
+    fireEvent.click(button("Send now")); expect(sent("screen/approveNow")).toHaveLength(0);
+    pass(1); fireEvent.click(button("Send now")); fireEvent.click(button("Send now"));
+    expect(sent("screen/approveNow")).toEqual([{ type: "screen/approveNow", revision: 2 }]); expect(sent("screen/approve")).toHaveLength(0);
+  });
+
+  it("after Cancel, a second click there does not send", () => {
+    count(); visible(2); pass(1_000); fireEvent.click(button("Cancel"));
+    show(SEND, 3, { voice: true }); visible(3); pass(599); fireEvent.click(button("Send"));
+    expect(sent("screen/approve")).toHaveLength(0);
+  });
+
+  it("the hint names voice only when it is on, and never on a card that buys", () => {
+    show(SEND, 1, { voice: true });
+    expect(screen.getByText("Click Send, or say “send it”, “approve it” or “go for it”. You can also say what to change.")).toBeInTheDocument();
+    show(DELETE, 2, { voice: true }); expect(screen.getByText("Click, or say “approve it” or “go for it”.")).toBeInTheDocument();
+    show({ ...SEND, kind: "buy", title: "Pay for this?", approve: "Pay" }, 3, { voice: true });
+    expect(screen.getByText("Only a click approves this. You can still say “stop”.")).toBeInTheDocument();
+    show(SEND, 4); expect(document.querySelector(".C-hint")).toHaveTextContent(/^Only a click sends it/);
   });
 });

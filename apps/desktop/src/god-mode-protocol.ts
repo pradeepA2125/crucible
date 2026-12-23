@@ -86,6 +86,7 @@ export const godModeWindowCommands: Record<string, z.ZodRawShape> = {
   "desktop/godModeEnter": {}, "desktop/godModeSettingsRead": {}, "desktop/godModeOpenSetup": {},
   "desktop/godModeOpenScreenAccess": {},
   "desktop/godModeCopySetup": { projectId },
+  "desktop/godModeSettingsChange": { voiceApproval: z.boolean().optional(), microphone: z.enum(["open", "hold"]).optional() },
   "desktop/godModeFrame": { main: rect, composerTop: z.number().int().min(0).max(100_000).nullable(), floating: z.boolean().optional() },
 };
 
@@ -111,8 +112,11 @@ export function godModeBounds(mode: "stage" | "bar", frame: GodModeFrame, window
 /** The macOS Accessibility permission screen control needs; `unavailable` when it can't be read,
  *  as in a build without the screen helper. */
 export type ScreenAccess = "granted" | "missing" | "unavailable";
+/** `voiceApproval`: spoken words may approve a card. `microphone`: always listening, or only while
+ *  the talk key is held. */
+export interface GodModeChoices { voiceApproval: boolean; microphone: "open" | "hold" }
 /** Settings › God mode. `copyFrom` is the open project whose provider god mode may use. */
-export interface GodModeSettings {
+export interface GodModeSettings extends GodModeChoices {
   enabled: boolean; runtime: boolean; provider: { backend: string; model: string } | null;
   copyFrom: { projectId: string; name: string; backend: string; model: string } | null; error: string;
   screenAccess: ScreenAccess;

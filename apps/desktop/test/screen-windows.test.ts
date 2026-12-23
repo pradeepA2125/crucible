@@ -471,6 +471,19 @@ describe("since when the card has been shown", () => {
     await h.send("card", { type: "screen/editing", revision, open: false }); expect(h.windows.cardShownSince("card-1")).toBe(Date.now());
     expect(h.windows.isCardBeingChanged("card-1")).toBe(false);
   });
+  it("a setting changed while Change… is open shows after Back, and never closes it", async () => {
+    const h = fixture(), view = card(), revision = await h.showCard(view), before = h.latest("card").sent.length;
+    await h.send("card", { type: "screen/editing", revision, open: true }); h.windows.card(view, null, true);
+    expect(h.last("card", "screen/card").revision).toBe(revision); expect(h.latest("card").sent).toHaveLength(before);
+    await h.send("card", { type: "screen/editing", revision, open: false });
+    expect(h.last("card", "screen/card")).toMatchObject({ voice: true, revision: revision + 1 }); expect(h.latest("card").state.visible).toBe(true);
+    await h.paint("card"); vi.advanceTimersByTime(600);
+    await h.send("card", { type: "screen/approve", revision: revision + 1 }); expect(h.control.decide).toHaveBeenCalledOnce();
+  });
+  it.each(["strip", "card"] as const)("the %s can't change the settings", async kind => {
+    const h = fixture(); await h.showCard();
+    expect((await h.send(kind, { type: "desktop/godModeSettingsChange", voiceApproval: true })).error).toBe("This document only controls the screen task.");
+  });
   it("Change… opened at the last moment ends a countdown", async () => {
     const h = fixture(), view = card(); await h.showCard(view);
     h.windows.card(view, { left: 3, phrase: "send it" }, true); await h.paint("card");

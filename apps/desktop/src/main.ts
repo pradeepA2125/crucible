@@ -44,6 +44,7 @@ import { validateEditor, NativeEditorError } from "./native-editor.js";
 import { createNativeFileActions, launchEditor, type NativeFileAction } from "./native-file-actions.js";
 import { installTextMenu } from "./native-text-menu.js";
 import { JsonState } from "./store.js";
+import { GodModePreferences } from "./god-mode-preferences.js";
 import { LayoutPreferences } from "./layout-store.js";
 import type { DesktopLayout } from "./layout.js";
 import { DraftFlusher, projectReplyAllowed, quitFlushCommand } from "./draft-flush.js";
@@ -57,7 +58,7 @@ import { LineWorker } from "./voice/workers.js";
 import { GodModeFeed } from "./driver/feed.js";
 import { GodModeView, type OverlayNative } from "./god-mode-view.js";
 import { GodModeSession } from "./god-mode-session.js";
-import type { GodModeFrame } from "./god-mode-protocol.js";
+import type { GodModeChoices, GodModeFrame } from "./god-mode-protocol.js";
 import { VoiceOwnership } from "./voice/owner.js";
 import { normalizeThemeSettings } from "../../vscode-extension/src/theme-settings.js";
 import { assertProjectAvailable, desktopRuntimeStarting } from "./runtime.js";
@@ -101,6 +102,7 @@ const refreshGodAvailability = () => {
 const terminals=new Terminals(()=>utilityProcess.fork(join(__dirname,"terminal-worker.cjs"),[],{env:shellEnvironment(process.env),execArgv:[],stdio:"ignore",serviceName:"Crucible Your shell"}));
 let terminalLaunchPending=false;
 let meta: JsonState;
+let godModePreferences: GodModePreferences;
 let updates:DesktopUpdates|undefined;
 let pendingUpdate:Awaited<ReturnType<DesktopUpdates["prepare"]>>|undefined;
 let installAfterCleanup:(()=>Promise<void>)|undefined;
@@ -347,7 +349,7 @@ function loadHost(id:string,root:string,profile:string,log:(text:string)=>void):
         ...(!app.isPackaged && process.env.CRUCIBLE_DEV_RUNTIME && isAbsolute(process.env.CRUCIBLE_DEV_RUNTIME)?{runtimeDir:process.env.CRUCIBLE_DEV_RUNTIME}:{}),
         ...(app.isPackaged?{runtimeDir:join(app.getPath("userData"),"runtime"),provisionRuntime:async(deps,progress)=>{await pool.pauseIdleForInstall(id=>registry.get(id).name);return provisioner.install(deps,progress);}}:{}),
         screenHelper:onEvent=>openScreenHelper(onEvent),
-        ...(id===driverId&&screenWindows?{screenSurface:screenWindows}:{}),
+        ...(id===driverId&&screenWindows?{screenSurface:screenWindows,voiceApproval:()=>godModePreferences.read().voiceApproval}:{}),
         canStartRuntime:()=>{if(provisioner.busy || closing)throw new Error("Wait for runtime installation or shutdown to finish before starting a backend.");},
         resources:__dirname,encryption:safeStorage,
         post:message=>{if(projectReplyAllowed(pool.isSelected(id) && host===selectedHost,closing,message.type))post(message);},viewIdentity:()=>slot.viewId,
@@ -524,7 +526,7 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
       godFrame={document:new URL(event.senderFrame!.url).pathname,frame:{main:{x:scale(main.x),y:scale(main.y),width:scale(main.width),height:scale(main.height)},composerTop:payload.composerTop===null?null:scale(payload.composerTop as number),floating:payload.floating===true}};
       placeGodMode();return{};
     }
-    if(payload.type==="desktop/godModeSettingsRead"||payload.type==="desktop/godModeCopySetup"||payload.type==="desktop/godModeOpenSetup"||payload.type==="desktop/godModeOpenScreenAccess"){
+    if(payload.type==="desktop/godModeSettingsRead"||payload.type==="desktop/godModeSettingsChange"||payload.type==="desktop/godModeCopySetup"||payload.type==="desktop/godModeOpenSetup"||payload.type==="desktop/godModeOpenScreenAccess"){
       if(new URL(event.senderFrame!.url).pathname!=="/settings.html")throw new Error("Change God mode in Settings.");
       if(payload.type==="desktop/godModeOpenScreenAccess"){
         if(process.platform!=="darwin")return{};
@@ -545,6 +547,12 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
           await driver.adoptProvider(setup);refreshGodAvailability();
         }catch(failure){error=failure instanceof Error?failure.message:"The setup could not be copied.";}
       }
+      if(payload.type==="desktop/godModeSettingsChange"){
+        try{await godModePreferences.change({voiceApproval:payload.voiceApproval as boolean|undefined,microphone:payload.microphone as GodModeChoices["microphone"]|undefined});}
+        catch(failure){console.error("[god mode] a setting could not be saved:",failure);error="The change could not be saved.";}
+        // Also after a failure: "off" counts without being saved, and must end a countdown.
+        driver?.screenControl.voiceApprovalChanged();
+      }
       const screenAccess=await driver?.screenAccess()??"unavailable";
       if(!requestCurrent())return{};
       // A setup that cannot be read is shown as missing, and the section says why.
@@ -552,7 +560,7 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
       const provider=await driver?.providerSetup().catch(unread),offered=provider?undefined:await source?.host.providerSetup().catch(unread);
       post({type:"desktop/godModeSettings",enabled:!!godMode&&!!driver,runtime:driver?.runtimeReady()??false,
         provider:provider?{backend:provider.backend,model:provider.model}:null,
-        copyFrom:offered&&source?{projectId:source.id,name:registry.get(source.id).name,backend:offered.backend,model:offered.model}:null,error,screenAccess});
+        copyFrom:offered&&source?{projectId:source.id,name:registry.get(source.id).name,backend:offered.backend,model:offered.model}:null,error,screenAccess,...godModePreferences.read()});
       return{};
     }
     if(payload.type==="desktop/godModeEnter"){
@@ -701,6 +709,7 @@ else {
     powerMonitor.on("suspend",()=>{voice?.end("The Mac went to sleep.");suspended=true;transitions.reset();releaseAwake();});
     powerMonitor.on("resume",()=>{suspended=true;transitions.reset();void pool.refresh().then(values=>{suspended=false;updateLifecycle(values);});});
     meta = new JsonState(join(app.getPath("userData"), "preferences.json"));
+    godModePreferences = new GodModePreferences(meta);
     diagnose=localDiagnostics(app.getPath("userData"));diagnose("main-start");
     const currentApp=app.isPackaged&&process.platform==="darwin"?dirname(dirname(dirname(app.getPath("exe")))):undefined;
     updates=new DesktopUpdates({profile:app.getPath("userData"),resources:join(__dirname,"resources"),currentApp,currentVersion:app.getVersion(),target:`${process.platform}-${process.arch}`,bundleId:currentApp&&basename(currentApp)==="Crucible Preview.app"?"io.crucible.desktop.preview":"io.crucible.desktop",publish:state=>post({type:"desktop/updateStatus",state})});

@@ -1,6 +1,12 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { parsePayload } from "../src/contract.js";
+import { GodModePreferences } from "../src/god-mode-preferences.js";
 import { GodModeSession, tileThread, type GodModeSessionPorts } from "../src/god-mode-session.js";
-import type { ProjectFeed, FeedThread } from "../src/god-mode-protocol.js";
+import { godModeCommands, type ProjectFeed, type FeedThread } from "../src/god-mode-protocol.js";
+import { JsonState } from "../src/store.js";
 
 const P1 = "1".repeat(64), P2 = "2".repeat(64);
 const thread = (patch: Partial<FeedThread>): FeedThread => ({ threadId: "chat-000000000001", title: "t", turnActive: false, pendingGates: 0,
@@ -705,5 +711,42 @@ describe("screen tasks (god mode eyes plan 1)", () => {
     await unread.session.enter();
     unread.session.leave();
     expect(unread.driver.stopScreen).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the choices for approving by voice", () => {
+  const withFile = async (run: (file: string) => Promise<void>) => {
+    const directory = mkdtempSync(join(tmpdir(), "god-mode-choices-"));
+    try { await run(join(directory, "preferences.json")); } finally { rmSync(directory, { recursive: true, force: true }); }
+  };
+  const OFF = { voiceApproval: false, microphone: "open" };
+
+  it("is off with an open microphone, until the user changes it, and stays changed", () => withFile(async file => {
+    const choices = new GodModePreferences(new JsonState(file)); expect(choices.read()).toEqual(OFF);
+    await choices.change({ voiceApproval: true }); expect(choices.read()).toEqual({ ...OFF, voiceApproval: true });
+    await choices.change({ microphone: "hold" });
+    expect(new GodModePreferences(new JsonState(file)).read()).toEqual({ voiceApproval: true, microphone: "hold" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ "godMode.voiceApproval": true, "godMode.microphone": "hold" });
+  }));
+
+  it.each(["true", 1, null, {}, "held"])("what can't be read (%j) is the default", value => withFile(async file => {
+    writeFileSync(file, JSON.stringify({ "godMode.voiceApproval": value, "godMode.microphone": value }));
+    expect(new GodModePreferences(new JsonState(file)).read()).toEqual(OFF);
+  }));
+
+  it("a change that can't be saved: off counts all the same, on does not", async () => {
+    const saved: Record<string, unknown> = { "godMode.voiceApproval": true };
+    const state = { get: (key: string) => saved[key], update: vi.fn(async () => { throw new Error("The disk is full."); }) } as unknown as JsonState;
+    const choices = new GodModePreferences(state); expect(choices.read().voiceApproval).toBe(true);
+    await expect(choices.change({ voiceApproval: false })).rejects.toThrow("The disk is full."); expect(choices.read()).toEqual(OFF);
+    await expect(choices.change({ voiceApproval: true })).rejects.toThrow("The disk is full."); expect(choices.read()).toEqual(OFF);
+  });
+
+  it("the command takes only those two, as they are meant", () => {
+    const type = "desktop/godModeSettingsChange";
+    expect(parsePayload({ type, voiceApproval: true })).toEqual({ type, voiceApproval: true });
+    expect(parsePayload({ type, microphone: "hold" })).toEqual({ type, microphone: "hold" });
+    for (const wrong of [{ voiceApproval: "yes" }, { microphone: "off" }, { voiceApproval: true, other: 1 }]) expect(() => parsePayload({ type, ...wrong })).toThrow();
+    expect(godModeCommands).not.toHaveProperty([type]);
   });
 });

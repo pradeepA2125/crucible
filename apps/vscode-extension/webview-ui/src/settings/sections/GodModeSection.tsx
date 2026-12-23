@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import type { GodModeSettings } from "../../../../../desktop/src/god-mode-protocol";
 import { BtnGhost, BtnPrimary } from "../../components/shared/buttons";
 import { CardShell } from "../../components/shared/CardShell";
+import { Switch } from "../../components/shared/Switch";
 import { vscode } from "../../vscodeApi";
 import { SectionHeader } from "../SectionHeader";
+import { VoiceApprovalDialog } from "./VoiceApprovalDialog";
 
 const post = (message: Record<string, unknown>) => vscode.postMessage(message as never);
 
@@ -12,6 +14,7 @@ const post = (message: Record<string, unknown>) => vscode.postMessage(message as
 export function GodModeSection() {
   const [settings, setSettings] = useState<GodModeSettings>();
   const [copying, setCopying] = useState(false);
+  const [isAsking, setAsking] = useState(false);
   useEffect(() => {
     const receive = (event: MessageEvent) => {
       if (event.data?.type !== "desktop/godModeSettings") return;
@@ -31,6 +34,8 @@ export function GodModeSection() {
   }, []);
   const setup = () => post({ type: "desktop/godModeOpenSetup" });
   const source = settings?.copyFrom;
+  // The switch shows what the app says is stored, never what was just clicked.
+  const setVoiceApproval = (voiceApproval: boolean) => post({ type: "desktop/godModeSettingsChange", voiceApproval });
 
   return <div>
     <SectionHeader title="God mode" description="Talk to every open project at once. God mode reads and drives your chats; it never edits files or runs commands itself." />
@@ -68,5 +73,12 @@ export function GodModeSection() {
         </div>
       </CardShell>
     </div>}
+    {settings && <div className="mt-3">
+      <CardShell icon="mic" title="Approve by voice" trailing={<Switch checked={settings.voiceApproval} label="Approve by voice"
+        onChange={next => { if (next) setAsking(true); else setVoiceApproval(false); }} />}>
+        <p className="px-3 pb-3 text-meta text-text-2">Say “send it”, “approve it” or “go for it” instead of clicking. Three seconds to cancel.</p>
+      </CardShell>
+    </div>}
+    {isAsking && <VoiceApprovalDialog onClose={() => setAsking(false)} onAccept={() => { setAsking(false); setVoiceApproval(true); }} />}
   </div>;
 }

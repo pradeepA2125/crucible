@@ -8,6 +8,8 @@ export interface Size { width: number; height: number }
 export const CLICK_GUARD_MS = 600;
 /** The longest text for "Change…". The backend's limit (gate.py) is the same. */
 export const MAX_CHANGE_CHARS = 2_000;
+/** What is about to happen while a spoken approval counts down, which it never does for buying. */
+export const COUNTING: Record<CardView["kind"], string> = { send: "Sending", delete: "Deleting", share: "Sharing", other: "Going on", buy: "" };
 
 /** App to document. `max` is the room there is, in the document's own pixels. */
 export interface StripMessage { type: "screen/strip"; revision: number; strip: StripView; max: Size; countdown: Countdown | null }

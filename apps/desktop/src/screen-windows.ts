@@ -122,6 +122,8 @@ export class ScreenWindows implements ScreenSurface {
   private cardCountdown: Countdown | null = null;
   /** The card on screen can be approved by voice. */
   private canApproveByVoice = false;
+  /** What its document was last told about that. */
+  private toldVoice = false;
   /** Since when this card has been on screen, wherever it moved and whatever its buttons were. */
   private cardSince: number | undefined;
   /** "Change…" is open on it. */
@@ -375,7 +377,10 @@ export class ScreenWindows implements ScreenSurface {
   private present(panel: Panel): void {
     const shows = panel.kind === "strip" ? this.strip.state !== "idle" : this.cardView !== null;
     clearTimeout(panel.paintTimer);
-    if (panel.kind === "card") this.isEditing = false; // the document starts afresh
+    if (panel.kind === "card") {
+      this.isEditing = false; // the document starts afresh
+      this.toldVoice = this.canApproveByVoice;
+    }
     if (shows) panel.paintTimer = setTimeout(() => { this.failed(panel); }, PAINT_LIMIT_MS);
     panel.revision++;
     if (!panel.isReady) return;
@@ -435,6 +440,8 @@ export class ScreenWindows implements ScreenSurface {
     }
     this.hide(panel);
     this.show(panel);
+    // The setting changed meanwhile, which a card being changed is not disturbed for.
+    if (this.toldVoice !== this.canApproveByVoice) this.present(panel);
   }
 
   private get anchor(): Rect | null {

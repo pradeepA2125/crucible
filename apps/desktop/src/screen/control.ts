@@ -7,6 +7,7 @@
 import { z } from "zod";
 import type { Answer, BackendReply } from "../driver/bridge.js";
 import type { ScreenHelper, ScreenHelperEvent, ScreenRequestType } from "./helper.js";
+import { COUNTING } from "./messages.js";
 import { BAD_ARGUMENTS, driveArgs, noArgs, screenOps, type ScreenHandler } from "./ops.js";
 import { spokenAnswer, type SpokenAnswer } from "./spoken.js";
 import { cardView, screenRect, statusArgs, type CardView, type Countdown, type PauseReason, type ScreenRect, type Status, type StripView } from "./views.js";
@@ -54,8 +55,6 @@ const PAUSED: Record<PauseReason, string> = {
 const STOPPED: Answer = { ok: false, error: "The task was stopped." };
 const NO_CARD: Answer = { ok: false, error: "The approval card could not be shown." };
 const NO_STRIP: Answer = { ok: false, error: "The strip could not be shown." };
-/** What the strip says while a spoken approval counts down, which it never does for buying. */
-const COUNTING: Record<CardView["kind"], string> = { send: "Sending", delete: "Deleting", share: "Sharing", other: "Going on", buy: "" };
 const COUNTDOWN_TICK_MS = 1_000;
 /** A countdown no window has painted by then ends: nobody could cancel it. */
 const COUNTDOWN_PAINT_MS = 1_000;
