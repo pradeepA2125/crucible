@@ -1,7 +1,7 @@
 /** What the strip and the approval card show, and where they sit. Without Electron. Coordinates are
  *  macOS' global ones (top-left of the main display), as the helper's and Electron's are. */
 import { z } from "zod";
-import type { Size } from "./messages.js";
+import { MAX_CHANGE_CHARS, type Size } from "./messages.js";
 
 export interface Point { x: number; y: number }
 export interface Rect extends Point, Size {}
@@ -24,7 +24,7 @@ export const screenCommands: Record<string, z.ZodRawShape> = {
   "screen/painted": { revision, width: length, height: length },
   "screen/stop": {}, "screen/continue": { revision },
   "screen/approve": { revision }, "screen/reject": { revision },
-  "screen/change": { revision, text: z.string().max(4_000).refine(text => !!text.trim()) },
+  "screen/change": { revision, text: z.string().max(MAX_CHANGE_CHARS).refine(text => !!text.trim()) },
   /** "Change…" is open and needs the keyboard, or no longer does. */
   "screen/editing": { revision, open: z.boolean() },
 };

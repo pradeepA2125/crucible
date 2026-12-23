@@ -389,6 +389,17 @@ describe("when a window fails", () => {
     h.latest("strip").listeners.gone!();
     expect(h.control.stop).toHaveBeenCalledOnce();
   });
+  it("also when the log can't be written", async () => {
+    const h = fixture(); await h.showCard();
+    h.log.mockImplementation(() => { throw new Error("disk full"); });
+    expect(() => h.latest("strip").listeners.gone!()).not.toThrow();
+    expect(h.control.stop).toHaveBeenCalledOnce();
+  });
+  it("the task is stopped before anything else is done about it", async () => {
+    const h = fixture(); await h.showCard();
+    h.latest("strip").listeners.gone!();
+    expect(h.control.stop.mock.invocationCallOrder[0]).toBeLessThan(h.log.mock.invocationCallOrder[0]!);
+  });
   it("so does a card that never paints", async () => {
     const h = fixture();
     h.windows.status(DRIVING); await h.send("strip", { type: "screen/ready" }); await h.paint("strip");

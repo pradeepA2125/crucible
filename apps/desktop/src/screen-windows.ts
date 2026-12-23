@@ -277,7 +277,7 @@ export class ScreenWindows implements ScreenSurface {
 
   /** Out of the map first: destroying it reports it as gone. */
   private discard(panel: Panel): void {
-    this.panels.delete(panel.kind);
+    if (this.isOpen(panel)) this.panels.delete(panel.kind);
     clearTimeout(panel.paintTimer);
     clearTimeout(panel.lingerTimer);
     panel.native.destroy();
@@ -287,9 +287,14 @@ export class ScreenWindows implements ScreenSurface {
 
   private failed(panel: Panel): void {
     if (!this.isOpen(panel)) return;
-    this.discard(panel);
-    this.ports.log(`[god mode] the ${panel.kind} window could not be shown\n`);
+    // Forgotten first, as stopping can show things at once. Then stopped before anything that can
+    // fail: without this window, nobody could stop the task or answer it.
+    this.panels.delete(panel.kind);
     void this.ports.control()?.stop();
+    this.discard(panel);
+    try {
+      this.ports.log(`[god mode] the ${panel.kind} window could not be shown\n`);
+    } catch { /* The task has been stopped; only the note about it is lost. */ }
   }
 
   /** Gives the document what it should show. It answers when that is painted. */

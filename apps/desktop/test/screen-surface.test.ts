@@ -93,7 +93,9 @@ describe("the documents' commands", () => {
     expect(() => parsePayload({ type: "screen/approve" })).toThrow();
     expect(() => parsePayload({ type: "screen/approve", revision: 1, id: "other" })).toThrow();
     expect(() => parsePayload({ type: "screen/change", revision: 1, text: "   " })).toThrow();
-    expect(() => parsePayload({ type: "screen/change", revision: 1, text: "x".repeat(4_001) })).toThrow();
+    // The backend takes no longer text either.
+    expect(parsePayload({ type: "screen/change", revision: 1, text: "x".repeat(2_000) }).type).toBe("screen/change");
+    expect(() => parsePayload({ type: "screen/change", revision: 1, text: "x".repeat(2_001) })).toThrow();
     expect(() => parsePayload({ type: "screen/painted", revision: 1, width: 0, height: 9e9 })).toThrow();
   });
 });

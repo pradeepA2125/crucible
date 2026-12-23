@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { CLICK_GUARD_MS, type CardMessage } from "../../../../desktop/src/screen/messages";
+import { CLICK_GUARD_MS, MAX_CHANGE_CHARS, type CardMessage } from "../../../../desktop/src/screen/messages";
 import { Icon, type IconName } from "../components/Icon";
 import { BtnDanger, BtnGhost, BtnPrimary } from "../components/shared/buttons";
 import type { Send } from "./ScreenApp";
@@ -62,7 +62,7 @@ export function ScreenCard({ card, revision, max, visibleSince, painted, send }:
         {card.content.length > 0 && (isList
           ? <ul className="C-quote">{card.content.map((item, index) => <li key={index}>{item}</li>)}</ul>
           : <div className="C-quote">{card.content[0]}</div>)}
-        {isEditing && <input autoFocus className="C-input" aria-label="What to change" placeholder="Type it here" maxLength={4_000} value={text}
+        {isEditing && <input autoFocus className="C-input" aria-label="What to change" placeholder="Type it here" maxLength={MAX_CHANGE_CHARS} value={text}
           onChange={event => setText(event.target.value)}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing) return;

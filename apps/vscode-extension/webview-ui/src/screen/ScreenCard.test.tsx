@@ -105,6 +105,7 @@ describe("ScreenCard", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     const input = screen.getByRole("textbox", { name: "What to change" });
     expect(input).toHaveFocus();
+    expect(input).toHaveAttribute("maxlength", "2000");
     pass(600);
     expect(button("Update")).toBeDisabled();
     fireEvent.change(input, { target: { value: "  say 5:30 " } });
