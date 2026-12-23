@@ -396,14 +396,15 @@ describe("a countdown", () => {
 describe("a countdown, with the real control", () => {
   /** A card on screen for a while, approvable by voice; `sent` are the decisions the backend got. */
   const wired = async () => {
+    const hold = { isOn: false };
     const h = fixture(), post = vi.fn(async (_path: string, _body: Record<string, unknown>) => ({ status: 200, body: {} }));
-    const control = new ScreenControl({ post, helper: () => null, surface: h.windows, log: vi.fn(), voiceApproval: () => true });
+    const control = new ScreenControl({ post, helper: () => null, surface: h.windows, log: vi.fn(), voiceApproval: () => true, isHoldToTalk: () => hold.isOn });
     h.wiring.control = control; control.listeningStarted();
     await control.handle("screen.status", { state: "driving", title: "Crucible is driving", detail: "" });
     await control.handle("screen.card", { card: card() });
     await h.send("strip", { type: "screen/ready" }); await h.send("card", { type: "screen/ready" });
     await h.paint("strip"); await h.paint("card"); vi.advanceTimersByTime(600);
-    return { ...h, post, click: (type: string) => h.send("card", { type, revision: h.last("card", "screen/card").revision }), control, before: h.last("card", "screen/card").revision as number, pass: (ms: number) => vi.advanceTimersByTimeAsync(ms),
+    return { ...h, post, hold, click: (type: string) => h.send("card", { type, revision: h.last("card", "screen/card").revision }), control, before: h.last("card", "screen/card").revision as number, pass: (ms: number) => vi.advanceTimersByTimeAsync(ms),
       sent: () => post.mock.calls.filter(([path]) => path.endsWith("/decision")).map(([, body]) => body.decision) };
   };
 
@@ -478,6 +479,17 @@ describe("a countdown, with the real control", () => {
     const h = await brokenOff(); await h.control.handle("screen.card", { card: card({ id: "card-2" }) });
     expect(h.last("card", "screen/card").approveInMs).toBe(0);
     await h.paint("card"); await h.pass(600); await h.click("screen/approve"); expect(h.sent()).toEqual(["approve"]);
+  });
+  it("a card that takes the place of one counting waits 2 s: its Send is where Cancel was", async () => {
+    const h = await wired(); h.control.hear("card-1", "send it"); await h.paint("card"); await h.pass(1_500);
+    await h.control.handle("screen.card", { card: card({ id: "card-2" }) });
+    expect(h.last("card", "screen/card")).toMatchObject({ card: { id: "card-2" }, countdown: null, approveInMs: 2_000 });
+    await h.paint("card"); await h.pass(1_999); await h.click("screen/approve"); expect(h.sent()).toEqual([]);
+    await h.pass(2); await h.click("screen/approve"); expect(h.sent()).toEqual(["approve"]);
+  });
+  it("says whether the key has to be held, also when that changes while it is open", async () => {
+    const h = await wired(); expect(h.last("card", "screen/card")).toMatchObject({ voice: true, isHoldToTalk: false });
+    h.hold.isOn = true; h.control.voiceChoicesChanged(); expect(h.last("card", "screen/card")).toMatchObject({ voice: true, isHoldToTalk: true });
   });
   it("a card back because its spoken approval didn't get through waits too: Cancel was just there", async () => {
     const h = await wired(); h.post.mockResolvedValueOnce({ status: 500, body: {} });

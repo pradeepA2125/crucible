@@ -7,9 +7,10 @@ const timeoutSentence = "The screen helper did not answer in time.";
 
 // Only the envelope is checked here; each operation validates its own answer.
 const envelope = z.object({ type: z.string(), id: z.string().optional(), error: z.string().optional() }).passthrough();
-const helperEvent = z.enum(["user_input", "esc_twice", "secure_input", "secure_input_ended"]);
+const helperEvent = z.enum(["user_input", "esc_twice", "secure_input", "secure_input_ended",
+  "talk_down", "talk_up", "talk_cancelled"]);
 
-export type ScreenRequestType = "permissions" | "apps" | "observe" | "point" | "clear" | "act" | "drive" | "resume" | "halt";
+export type ScreenRequestType = "permissions" | "apps" | "observe" | "point" | "clear" | "act" | "drive" | "resume" | "halt" | "talk_key";
 /** What the helper says without being asked, and `stopped` when it died. */
 export type ScreenHelperEvent = z.infer<typeof helperEvent> | "stopped";
 

@@ -211,7 +211,7 @@ it("the card can be approved by voice only while the app's setting is on",async(
  try{
   h.screenControl.listeningStarted();
   await h.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);
-  isOn=true;h.screenControl.voiceApprovalChanged();expect(voiced()).toBe(true);
+  isOn=true;h.screenControl.voiceChoicesChanged();expect(voiced()).toBe(true);
  }finally{await h.dispose();}
  const other=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface});
  try{other.screenControl.listeningStarted();await other.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);}finally{await other.dispose();}

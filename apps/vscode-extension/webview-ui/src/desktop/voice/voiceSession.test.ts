@@ -617,9 +617,35 @@ describe("desktop voice session", () => {
     await voice.session.unmute(); expect(voice.sent("listening")).toHaveLength(1);
     await voice.session.unmute(); expect(voice.sent("listening")).toHaveLength(2);
     voice.session.close();
-    const held = fixture(); held.session.setPushToTalk(true); // hears nothing until the key is held
+    const held = fixture(); held.session.setPushToTalk(true); // ready to be talked to, though closed until then
     await held.session.start("thread", "whisper-small", "system"); await settle();
-    expect(held.sent("listening")).toEqual([]); held.session.close();
+    expect(held.sent("listening")).toHaveLength(1); held.session.close();
+  });
+
+  it.each(["mute", "close"] as const)("a %s while a released hold is being decided keeps it from acting", async how => {
+    vi.clearAllMocks();
+    const voice = fixture(), answer = voice.request.getMockImplementation()!;
+    let decided = () => {};
+    voice.request.mockImplementation(command => command.type === "decide"
+      ? new Promise(resolve => { decided = () => resolve(answer(command)); }) : answer(command));
+    voice.session.setPushToTalk(true);
+    await voice.session.start("thread", "whisper-small", "system"); await settle();
+    voice.session.beginHold(); frames(20, 0.03); voice.session.sendNow();
+    await vi.waitFor(() => expect(voice.sent("decide")).toHaveLength(1));
+    voice.session[how](); decided(); await settle();
+    expect(voice.sent("commit")).toEqual([]); expect(voice.callbacks.utterance).not.toHaveBeenCalled(); expect(voice.callbacks.error).not.toHaveBeenCalled();
+    voice.session.close();
+  });
+
+  it("says when the key is held, and refuses a hold while the microphone is closed", async () => {
+    vi.clearAllMocks();
+    const voice = fixture(); voice.session.setPushToTalk(true);
+    await voice.session.start("thread", "whisper-small", "system"); await settle();
+    voice.session.beginHold(); expect(voice.callbacks.state).toHaveBeenCalledWith({ holding: true });
+    voice.session.cancelHold(); expect(voice.callbacks.state).toHaveBeenCalledWith({ holding: false });
+    voice.session.beginHold(); voice.session.mute(); voice.callbacks.state.mockClear(); audio.setMicrophoneEnabled.mockClear();
+    voice.session.beginHold(); expect(voice.callbacks.state).not.toHaveBeenCalled(); expect(audio.setMicrophoneEnabled).not.toHaveBeenCalled();
+    voice.session.close();
   });
 
   it("a backchannel at a pause never decides", async () => {

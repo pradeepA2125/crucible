@@ -19,6 +19,8 @@ export class VoiceAudio {
   private stream: MediaStream | undefined;
   private microphone: MediaStreamAudioSourceNode | undefined;
   private capture: AudioWorkletNode | undefined;
+  /** Also for a stream that is still being opened, or the next one. */
+  private isMicrophoneEnabled = true;
   private micGeneration = 0;
   private scheduledUntil = 0;
   private closed = false;
@@ -74,6 +76,7 @@ export class VoiceAudio {
     }
 
     this.stream = stream;
+    this.setMicrophoneEnabled(this.isMicrophoneEnabled);
     try {
       this.module ??= this.context.audioWorklet.addModule(CAPTURE_WORKLET).catch(error => {
         this.module = undefined;
@@ -124,6 +127,7 @@ export class VoiceAudio {
   }
 
   setMicrophoneEnabled(enabled: boolean) {
+    this.isMicrophoneEnabled = enabled;
     for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = enabled;
   }
 

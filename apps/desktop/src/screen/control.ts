@@ -26,8 +26,9 @@ const look = z.object({ elements: z.array(z.object({ id: z.string(), frame: scre
 export interface ScreenSurface {
   /** Called for every second of a countdown too, with the same `phrase`. */
   status(view: StripView, countdown: Countdown | null): void;
-  /** `voice`: spoken words can approve this card now; for its hint only. */
-  card(view: CardView | null, countdown: Countdown | null, voice: boolean): void;
+  /** `voice`: spoken words can approve this card now, while the talk key is held if
+   *  `isHoldToTalk`; for its hint only. */
+  card(view: CardView | null, countdown: Countdown | null, voice: boolean, isHoldToTalk: boolean): void;
   /** Since when the user can see that card and answer it; null while they can't. Without this the
    *  card counts as shown from when it was given. */
   cardShownSince?(id: string): number | null;
@@ -42,6 +43,8 @@ export interface ScreenControlPorts {
   surface: ScreenSurface;
   /** The user's setting. Asked at every use, so switching it off counts at once. */
   voiceApproval(): boolean;
+  /** God mode hears only while the talk key is held. */
+  isHoldToTalk(): boolean;
   /** Never given anything read from the screen. */
   log(text: string): void;
 }
@@ -143,6 +146,8 @@ export class ScreenControl {
         break;
       case "secure_input": this.isSecureInput = true; break;
       case "secure_input_ended": this.isSecureInput = false; break;
+      // Talking to god mode is not taking over from it.
+      case "talk_down": case "talk_up": case "talk_cancelled": return;
     }
     this.pauseChanged();
   }
@@ -243,7 +248,7 @@ export class ScreenControl {
   }
 
   /** The user changed the setting. Switched off, it ends a countdown at once; the hint follows. */
-  voiceApprovalChanged(): void {
+  voiceChoicesChanged(): void {
     if (!this.active) return;
     if (!this.ports.voiceApproval()) this.endCountdown("the setting was switched off");
     this.render();
@@ -544,7 +549,7 @@ export class ScreenControl {
     try {
       const view = this.card && !this.card.isDecided ? this.card.view : null, countdown = this.counting?.countdown ?? null;
       this.ports.surface.status(this.strip(), countdown);
-      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.isListening && this.ports.voiceApproval());
+      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.isListening && this.ports.voiceApproval(), this.ports.isHoldToTalk());
       return true;
     } catch {
       this.note("the strip or the card could not be shown");

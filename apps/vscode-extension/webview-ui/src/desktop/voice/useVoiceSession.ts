@@ -7,7 +7,7 @@ import { INITIAL_VOICE_STATE, VoiceSession, type VoiceSessionState } from "./voi
 import { readVoiceModel } from "./voiceModelPreference";
 import {
   defaultRecognizer, readMicrophoneMode, readRecognizer, readSynthesizer, resolveSynthesizer, subscribeVoicePreferences,
-  wantsPocket,
+  wantsPocket, type MicrophoneMode,
 } from "./voicePreferences";
 import { unsettledVoiceTurns, voiceTurns, type VoiceTurn } from "./voiceTurns";
 
@@ -35,8 +35,9 @@ interface Options {
   /** The conversation is open and live: a session can start. */
   ready: boolean;
   messages: ChatMsg[];
-  /** God mode: always hands-free, whatever microphone mode is saved. */
-  handsFree?: boolean;
+  /** God mode has a setting of its own; without it, the one saved for conversations counts. A
+   *  change applies to the running session. */
+  microphoneMode?: MicrophoneMode;
   /** False where the host has no model catalog to answer with (god mode's overlay). */
   catalog?: boolean;
   /** What was heard and what is being said, as it happens. */
@@ -50,21 +51,21 @@ interface Options {
  * (voice model and microphone mode apply live; recognizer and spoken-reply engine at the
  * next start). Returns undefined without a bridge or a conversation.
  */
-export function useVoiceSession({ bridge, threadId, identity, ready, messages, handsFree = false, catalog = true, observe }: Options): VoiceComposerModel | undefined {
+export function useVoiceSession({ bridge, threadId, identity, ready, messages, microphoneMode, catalog = true, observe }: Options): VoiceComposerModel | undefined {
   const alive = useRef(false);
   const session = useRef<VoiceSession>();
   // The model being downloaded. A Pocket download runs behind sessions and never blocks one.
   const installing = useRef<VoiceModelAsset>();
-  const latest = useRef({ threadId, ready, observe });
-  latest.current = { threadId, ready, observe };
-  const holdToTalk = useCallback(() => !handsFree && readMicrophoneMode() === "push-to-talk", [handsFree]);
+  const latest = useRef({ threadId, ready, observe, microphoneMode });
+  latest.current = { threadId, ready, observe, microphoneMode };
+  const holdToTalk = useCallback(() => (latest.current.microphoneMode ?? readMicrophoneMode()) === "push-to-talk", []);
   const [status, setStatus] = useState<VoiceStatus>();
   const [state, setState] = useState<VoiceSessionState>(INITIAL_VOICE_STATE);
   const [starting, setStarting] = useState(false);
   const [download, setDownload] = useState<VoiceDownload>();
   const [error, setError] = useState("");
   const [liveTurns, setLiveTurns] = useState<VoiceTurn[]>([]);
-  const [pushToTalk, setPushToTalk] = useState(() => !handsFree && readMicrophoneMode() === "push-to-talk");
+  const [pushToTalk, setPushToTalk] = useState(holdToTalk);
   const [backend, setBackend] = useState("");
 
   const refreshStatus = useCallback(async () => {
@@ -121,15 +122,19 @@ export function useVoiceSession({ bridge, threadId, identity, ready, messages, h
   useEffect(() => {
     session.current?.setVoiceModel(backend ? readVoiceModel(backend) : null);
   }, [backend]);
+  const applyMicrophoneMode = useCallback(() => {
+    const enabled = holdToTalk();
+    setPushToTalk(enabled);
+    session.current?.setPushToTalk(enabled);
+  }, [holdToTalk]);
+  useEffect(applyMicrophoneMode, [applyMicrophoneMode, microphoneMode]);
   useEffect(() => subscribeVoicePreferences(key => {
     if (key === "crucible.voice.microphone") {
-      const enabled = holdToTalk();
-      setPushToTalk(enabled);
-      session.current?.setPushToTalk(enabled);
+      applyMicrophoneMode();
     } else if (backend && key === `crucible.voiceModel.${backend}`) {
       session.current?.setVoiceModel(readVoiceModel(backend));
     }
-  }), [backend, holdToTalk]);
+  }), [backend, applyMicrophoneMode]);
 
   const install = useCallback(async (model: VoiceModelAsset) => {
     if (!bridge) return;

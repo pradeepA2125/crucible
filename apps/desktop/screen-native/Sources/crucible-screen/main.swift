@@ -3,7 +3,7 @@ import ApplicationServices
 import Foundation
 import ScreenCore
 
-// Three threads. stdin's reader answers what must not wait: halt, drive and resume. The worker queue
+// Three threads. stdin's reader answers what must not wait: halt, drive, resume and talk_key. The worker queue
 // looks and acts, one request at a time, which can take seconds. The main thread owns AppKit, the
 // overlay windows and the takeover monitor, and never waits for the other two.
 
@@ -82,7 +82,7 @@ final class Worker {
             send(.cleared(id: id))
         case let .invalid(id, error):
             send(.error(id: id, error: error))
-        case .drive, .resume, .halt:
+        case .drive, .resume, .halt, .talkKey:
             break
         }
     }
@@ -126,6 +126,8 @@ func receive(_ request: Request) {
         send(control.resume(at: uptime()) ? .resumed(id: id) : .error(id: id, error: "The task was stopped."))
     case let .drive(id, state):
         drive(id, state)
+    case let .talkKey(id, isOn):
+        watchTalkKey(id, isOn)
     default:
         let permit = control.permit()
         worker.async { work.handle(request, permit: permit) }
@@ -145,16 +147,29 @@ func drive(_ id: String, _ state: DriveState) {
     if state != .off {
         guard AXIsProcessTrusted() else { return refuseDriving(id, Observer.permissionError) }
         // Watching first: nothing may be done that the user couldn't interrupt.
-        guard DispatchQueue.main.sync(execute: { monitor.start() }) else {
+        guard DispatchQueue.main.sync(execute: { monitor.startDriving() }) else {
             return refuseDriving(id, "Crucible couldn't watch for you taking over, so it won't act.")
         }
     }
     control.set(state, at: uptime())
     DispatchQueue.main.async {
-        if state == .off { monitor.stop() }
+        if state == .off { monitor.stopDriving() }
         if state != .on { overlay.hideMarker() }
     }
     send(.driving(id: id))
+}
+
+/// Apart from driving: a task neither starts nor ends it.
+func watchTalkKey(_ id: String, _ isOn: Bool) {
+    if isOn {
+        guard AXIsProcessTrusted() else { return send(.error(id: id, error: Observer.permissionError)) }
+        guard DispatchQueue.main.sync(execute: { monitor.startTalkKey() }) else {
+            return send(.error(id: id, error: "Crucible couldn't watch for the talk key."))
+        }
+    } else {
+        DispatchQueue.main.sync { monitor.stopTalkKey() }
+    }
+    send(.talkKey(id: id, isOn: isOn))
 }
 
 let application = NSApplication.shared

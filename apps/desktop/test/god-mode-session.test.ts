@@ -29,6 +29,7 @@ function fixture(patch: { setUp?: boolean; running?: boolean } = {}) {
     driverVoiceThread: vi.fn(async () => voiceThread), stopScreen: vi.fn(async () => {}),
     request: vi.fn(async (_method: string, path: string) => path.endsWith("/live") ? { status: 200, body: { turn_active: busy, driver_step: liveStep, screen_task: screenTask } } : ({ status: 200, body: { next_before: 4, messages: [
       { index: 6, role: "assistant", text: "Nothing is running." }, { index: 5, role: "user", text: "status" }] } })) };
+  let microphone: "open" | "hold" = "open";
   let busy = false, clock = 0, liveStep: unknown = null, screenTask: unknown = null;
   const ports: GodModeSessionPorts = {
     view: { mode: () => mode, show: vi.fn(async next => { mode = next; }), hide: vi.fn(() => { mode = "off"; }), post: vi.fn(payload => { overlay.push(payload); }) },
@@ -38,10 +39,12 @@ function fixture(patch: { setUp?: boolean; running?: boolean } = {}) {
     postWindow: vi.fn(payload => { window.push(payload); }),
     every: vi.fn((_ms, run) => { tick = run; return () => { tick = undefined; }; }), log: vi.fn(),
     say: vi.fn(() => true), replying: vi.fn(() => false), onScreen: vi.fn(() => null), now: () => clock,
+    microphone: () => microphone, followTalkKey: vi.fn(),
   };
   const session = new GodModeSession(ports);
   const states = () => overlay.filter(payload => payload.type === "godMode/state");
-  return { session, ports, driver, voiceThread, idle, overlay, window, states, tick: () => tick, stop: () => { running = false; }, start: () => { running = true; }, at: (ms: number) => { clock = ms; }, work: (on: boolean) => { busy = on; }, step: (value: unknown) => { liveStep = value; }, screen: (value: unknown) => { screenTask = value; } };
+  return { session, ports, driver, voiceThread, idle, overlay, window, states, tick: () => tick, stop: () => { running = false; }, start: () => { running = true; }, at: (ms: number) => { clock = ms; }, work: (on: boolean) => { busy = on; }, step: (value: unknown) => { liveStep = value; }, screen: (value: unknown) => { screenTask = value; },
+    choose: (mode: "open" | "hold") => { microphone = mode; session.microphoneChanged(); }, talkKey: () => vi.mocked(ports.followTalkKey).mock.calls.map(([isWanted]) => isWanted) };
 }
 
 describe("tileThread", () => {
@@ -714,12 +717,39 @@ describe("screen tasks (god mode eyes plan 1)", () => {
   });
 });
 
+describe("hold to talk", () => {
+  it("turns the key on when god mode is entered with hold to talk, and off on leaving", async () => {
+    const h = fixture(); h.choose("hold");
+    expect(h.talkKey()).toEqual([]); // god mode is off: nothing is watched for it
+    await h.session.enter();
+    expect(h.states().every(state => state.microphone === "hold")).toBe(true);
+    expect(new Set(h.talkKey())).toEqual(new Set([true]));
+    const asked = h.talkKey().length; h.tick()!(); await vi.waitFor(() => expect(h.talkKey().length).toBeGreaterThan(asked)); // the helper may have stopped
+    h.session.leave(); expect(h.talkKey().at(-1)).toBe(false);
+    const { followTalkKey, view } = h.ports;
+    // While the overlay is still there to be told that a hold ended.
+    expect(vi.mocked(followTalkKey).mock.invocationCallOrder.at(-1)!).toBeLessThan(vi.mocked(view.hide).mock.invocationCallOrder[0]!);
+  });
+
+  it("always listening, the key is never asked for", async () => {
+    const h = fixture(); await h.session.enter(); h.tick()!(); await h.session.refresh(); h.session.leave();
+    expect(h.talkKey()).not.toContain(true);
+    expect(h.states().at(-1)).toMatchObject({ microphone: "open" });
+  });
+
+  it("changing the setting applies to the running session", async () => {
+    const h = fixture(); await h.session.enter();
+    h.choose("hold"); expect(h.states().at(-1)).toMatchObject({ microphone: "hold" }); expect(h.talkKey().at(-1)).toBe(true);
+    h.choose("open"); expect(h.states().at(-1)).toMatchObject({ microphone: "open" }); expect(h.talkKey().at(-1)).toBe(false);
+  });
+});
+
 describe("the choices for approving by voice", () => {
   const withFile = async (run: (file: string) => Promise<void>) => {
     const directory = mkdtempSync(join(tmpdir(), "god-mode-choices-"));
     try { await run(join(directory, "preferences.json")); } finally { rmSync(directory, { recursive: true, force: true }); }
   };
-  const OFF = { voiceApproval: false, microphone: "open", voiceApprovalError: "" };
+  const OFF = { voiceApproval: false, microphone: "open", voiceApprovalError: "", microphoneError: "" };
 
   it("is off with an open microphone, until the user changes it, and stays changed", () => withFile(async file => {
     const choices = new GodModePreferences(new JsonState(file)); expect(choices.read()).toEqual(OFF);
@@ -755,6 +785,19 @@ describe("the choices for approving by voice", () => {
     expect(choices.read()).toEqual({ ...OFF, voiceApprovalError: "The change could not be saved." });
     isFull = false; await choices.change({ microphone: "hold" });
     expect(saved).toEqual({ "godMode.microphone": "hold" }); expect(choices.read()).toEqual({ ...OFF, microphone: "hold" });
+  });
+
+  it("a microphone choice that can't be saved says so in its own place; hold counts at once, open only once saved", async () => {
+    const saved: Record<string, unknown> = {}; let isFull = true;
+    const state = { get: (key: string) => saved[key], update: async (key: string, value: unknown) => { if (isFull) throw new Error("The disk is full."); saved[key] = value; } } as unknown as JsonState;
+    const choices = new GodModePreferences(state), untilRestart = "Counts until Crucible restarts. The change could not be saved.";
+    await expect(choices.change({ microphone: "hold" })).rejects.toThrow("The disk is full.");
+    expect(choices.read()).toEqual({ ...OFF, microphone: "hold", microphoneError: untilRestart });
+    isFull = false; await choices.change({ voiceApproval: true });
+    expect(saved).toEqual({ "godMode.voiceApproval": true, "godMode.microphone": "hold" });
+    expect(choices.read()).toEqual({ ...OFF, voiceApproval: true, microphone: "hold" });
+    isFull = true; await expect(choices.change({ microphone: "open" })).rejects.toThrow("The disk is full.");
+    expect(choices.read()).toEqual({ ...OFF, voiceApproval: true, microphone: "hold", microphoneError: "The change could not be saved." });
   });
 
   it("the command takes only those two, as they are meant", () => {

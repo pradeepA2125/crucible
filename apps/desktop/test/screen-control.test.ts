@@ -15,7 +15,7 @@ function harness() {
   /** Everything sent, to the helper and to the backend, in order. */
   const calls: string[] = [];
   const strips: StripView[] = [], cards: Array<CardView | null> = [], countdowns: Array<Countdown | null> = [];
-  const state = { running: true, installed: true, voiceApproval: false, isPainting: true };
+  const state = { running: true, installed: true, voiceApproval: false, isHoldToTalk: false, isPainting: true };
   const replies: Partial<Record<string, Reply | Promise<Reply>>> = {}, answers: Partial<Record<string, Error | Promise<Record<string, unknown>>>> = {};
   const request = vi.fn(async (type: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
     calls.push(type === "drive" ? `drive ${String(args.state)}` : type);
@@ -33,9 +33,9 @@ function harness() {
   });
   const log = vi.fn();
   const surface = { status: vi.fn((view: StripView) => { strips.push(view); }),
-    card: vi.fn((view: CardView | null, countdown: Countdown | null, _voice: boolean) => { cards.push(view); countdowns.push(countdown);
+    card: vi.fn((view: CardView | null, countdown: Countdown | null, _voice: boolean, _isHoldToTalk: boolean) => { cards.push(view); countdowns.push(countdown);
       if (view && countdown && state.isPainting) control.countdownPainted(view.id); }) };
-  const control: ScreenControl = new ScreenControl({ post, helper: () => state.installed ? helper : null, surface, log, voiceApproval: () => state.voiceApproval });
+  const control: ScreenControl = new ScreenControl({ post, helper: () => state.installed ? helper : null, surface, log, voiceApproval: () => state.voiceApproval, isHoldToTalk: () => state.isHoldToTalk });
   const drive = async () => {
     expect(await control.handle("screen.drive", { state: "on" })).toMatchObject({ ok: true });
     await control.handle("screen.status", { state: "driving", title: "Crucible is driving", detail: "Slack" });
@@ -601,10 +601,10 @@ describe("approving by voice", () => {
 
   it("switching the setting off ends it at once, also when it is on again right after; the hint follows", async () => {
     const h = await asked(); h.control.hear("card-1", "send it"); await later(1_100);
-    h.state.voiceApproval = false; h.control.voiceApprovalChanged();
-    expect(h.countdown()).toBeNull(); expect(h.surface.card).toHaveBeenLastCalledWith(card, null, false);
-    h.state.voiceApproval = true; h.control.voiceApprovalChanged();
-    expect(h.surface.card).toHaveBeenLastCalledWith(card, null, true);
+    h.state.voiceApproval = false; h.control.voiceChoicesChanged();
+    expect(h.countdown()).toBeNull(); expect(h.surface.card).toHaveBeenLastCalledWith(card, null, false, false);
+    h.state.voiceApproval = true; h.control.voiceChoicesChanged();
+    expect(h.surface.card).toHaveBeenLastCalledWith(card, null, true, false);
     await later(10_000); expect(h.calls).toEqual([]);
   });
 
@@ -620,10 +620,24 @@ describe("approving by voice", () => {
     await h.control.stop(); await h.drive(); await h.show(); expect(isNamed()).toBe(true); // the session outlives a task
   });
 
+  it("the hint follows the talk key being switched on and off while the card is open", async () => {
+    const h = harness(); await h.drive(); h.state.voiceApproval = true; h.control.listeningStarted(); await h.show();
+    const said = () => h.surface.card.mock.lastCall!.slice(2);
+    expect(said()).toEqual([true, false]);
+    h.state.isHoldToTalk = true; h.control.voiceChoicesChanged(); expect(said()).toEqual([true, true]);
+    h.state.isHoldToTalk = false; h.control.voiceChoicesChanged(); expect(said()).toEqual([true, false]);
+  });
+
+  it("talking to god mode is no reason for the task to pause", async () => {
+    const h = harness(); await h.drive(); const calls = h.calls.length;
+    for (const event of ["talk_down", "talk_up", "talk_cancelled"] as const) h.control.onHelperEvent(event);
+    await settle(); expect(h.calls).toHaveLength(calls);
+  });
+
   it("muting ends a countdown and takes voice out of the hint in one step", async () => {
     const h = await asked(); h.control.hear("card-1", "send it"); const shown = h.surface.card.mock.calls.length;
     h.control.listeningEnded();
-    expect(h.surface.card).toHaveBeenCalledTimes(shown + 1); expect(h.surface.card).toHaveBeenLastCalledWith(card, null, false);
+    expect(h.surface.card).toHaveBeenCalledTimes(shown + 1); expect(h.surface.card).toHaveBeenLastCalledWith(card, null, false, false);
   });
 
   it("listening that starts or ends with no task shows nothing", () => {
@@ -646,7 +660,7 @@ describe("approving by voice", () => {
     for (const text of ["approve it", "go ahead", "yes"]) expect(h.control.hear("card-1", text)).toBe("pay");
     await later(10_000);
     expect(h.calls).toEqual([]); expect(h.countdown()).toBeNull();
-    expect(h.surface.card).toHaveBeenLastCalledWith(expect.anything(), null, false); // nor does it offer to
+    expect(h.surface.card).toHaveBeenLastCalledWith(expect.anything(), null, false, false); // nor does it offer to
     expect(h.control.hear("card-1", "don't buy it")).toBe("rejected");
   });
 

@@ -16,7 +16,7 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
   const client = useGodModeClient(send);
   const { state, history } = client;
   // Voice starts once god mode's conversation is known and its backend can answer.
-  const voice = useGodModeVoice({ bridge, threadId: state && !state.unavailable ? state.driverThreadId : null });
+  const voice = useGodModeVoice({ bridge, threadId: state && !state.unavailable ? state.driverThreadId : null, microphone: state?.microphone ?? "open" });
   const lines = useMemo<HistoryLine[]>(() => history.map(message => ({
     id: message.id, speaker: message.role === "user" ? "you" : "crucible", text: message.text })), [history]);
 
@@ -26,7 +26,8 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
   const awaiting = !!state?.busy && voice?.said.at(-1)?.speaker === "you";
   // Until the session can hear, saying Listening loses the user's first words.
   const muted = !!voice?.active && session.microphone === "off";
-  const stageVoice: StageVoice = voice?.active ? (muted ? "muted" : "on")
+  const isHold = state?.microphone === "hold";
+  const stageVoice: StageVoice = voice?.active ? (muted ? "muted" : !isHold ? "on" : session.microphone === "on" ? "hold" : "starting")
     : voice && !voice.error && voice.status?.available !== false ? "starting" : "off";
   const phase = stagePhase(session, client.typing || awaiting, stageVoice);
   const live: WaveMode | null = session.capturing ? "you" : phase === "Speaking" ? "crucible" : phase === "Thinking" ? "thinking" : null;
@@ -67,15 +68,17 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
     || (voice?.download ? `Downloading ${voice.download.label}…` : "")
     || (voiceEnded ? "Voice stopped. Leave God mode and enter again to listen; typing still works." : voice?.error || "");
   const mute = voice?.active ? { muted, toggle: voice.toggleMicrophone } : null;
+  const talk = voice?.active && isHold ? { isReady: session.microphone === "on", isHeld: session.holding,
+    begin: voice.beginHold, send: voice.sendNow, cancel: voice.cancelHold } : null;
   const onType = (text: string) => (voice?.active ? voice.submitText(text) : client.type(text));
 
   return <div className="G-root">
     {state.mode === "bar"
-      ? <GodModeBar speaker={shown.speaker} line={shown.line} tiles={tiles} discussed={discussed} waveMode={waveMode} mute={mute}
+      ? <GodModeBar speaker={shown.speaker} line={shown.line} tiles={tiles} discussed={discussed} waveMode={waveMode} mute={mute} talk={talk}
           onExpand={() => send({ type: "godMode/expand" })} />
       : <GodModeStage phase={phase} speaker={shown.speaker} line={shown.line} previous={shown.previous} tiles={tiles}
           discussed={discussed} waveMode={waveMode} history={earlier} canLoadMore={client.canLoadMore} notice={notice} step={state.step ?? ""}
-          empty={state.projects !== null && state.projects.length === 0} announcementsOff={state.announcements === false} mute={mute}
+          empty={state.projects !== null && state.projects.length === 0} announcementsOff={state.announcements === false} mute={mute} talk={talk}
           onLoadMore={client.loadMore} onType={onType}
           onOpenTile={projectId => send({ type: "godMode/openTile", projectId })}
           onOpenProject={() => send({ type: "godMode/openProjectPicker" })}

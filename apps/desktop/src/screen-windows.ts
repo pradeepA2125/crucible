@@ -125,8 +125,10 @@ export class ScreenWindows implements ScreenSurface {
   private cardCountdown: Countdown | null = null;
   /** The card on screen can be approved by voice. */
   private canApproveByVoice = false;
-  /** What its document was last told about that. */
-  private toldVoice = false;
+  /** That needs the talk key. */
+  private isHoldToTalk = false;
+  /** What its document was last told about both. */
+  private toldVoice = "";
   /** The card whose countdown ended, which takes no approving click until `until`; null before its
    *  own buttons are painted again. */
   private hold: { cardId: string; until: number | null } | undefined;
@@ -171,23 +173,29 @@ export class ScreenWindows implements ScreenSurface {
     this.present(this.open("strip"));
   }
 
-  card(view: CardView | null, countdown: Countdown | null = null, voice = false): void {
-    const change = countdownChange(this.cardCountdown, countdown), isOtherVoice = voice !== this.canApproveByVoice;
+  /** What the card's hint says about voice, to be compared. */
+  private get voiceHint(): string { return `${this.canApproveByVoice} ${this.isHoldToTalk}`; }
+
+  card(view: CardView | null, countdown: Countdown | null = null, voice = false, isHoldToTalk = false): void {
+    const change = countdownChange(this.cardCountdown, countdown), voiceHint = this.voiceHint;
     const panel = this.panels.get("card");
     if (countdown) this.hold = undefined;
     // Also when the card goes with it: it comes back if the approval didn't reach the backend.
     else if (this.cardCountdown && this.cardView) this.hold = { cardId: this.cardView.id, until: null };
     this.cardCountdown = countdown;
     this.canApproveByVoice = voice;
+    this.isHoldToTalk = isHoldToTalk;
     if (view === this.cardView) {
       if (!view) return;
       if (change === "tick") this.tick("card", countdown);
       // In place: a click on its way to the buttons must not land in the app underneath.
-      else if ((change === "content" || isOtherVoice) && panel && !panel.lingerTimer && !this.isEditing) this.present(panel);
+      else if ((change === "content" || voiceHint !== this.voiceHint) && panel && !panel.lingerTimer && !this.isEditing) this.present(panel);
       return;
     }
+    // The user may be about to click Cancel on the one before, where this one's Send will be.
+    const isInItsPlace = this.hold?.until === null && (this.cardView !== null || panel?.lingerTimer !== undefined);
     this.cardView = view;
-    if (view && view.id !== this.hold?.cardId) this.hold = undefined;
+    if (view && view.id !== this.hold?.cardId) this.hold = isInItsPlace ? { cardId: view.id, until: null } : undefined;
     this.cardSince = undefined;
     if (view === null) this.answered = null;
     // It went by itself, and the user may just be clicking Cancel.
@@ -389,7 +397,7 @@ export class ScreenWindows implements ScreenSurface {
     clearTimeout(panel.paintTimer);
     if (panel.kind === "card") {
       this.isEditing = false; // the document starts afresh
-      this.toldVoice = this.canApproveByVoice;
+      this.toldVoice = this.voiceHint;
     }
     if (shows) panel.paintTimer = setTimeout(() => { this.failed(panel); }, PAINT_LIMIT_MS);
     panel.revision++;
@@ -397,7 +405,7 @@ export class ScreenWindows implements ScreenSurface {
     const zoom = panel.native.contents.zoomFactor(), max = this.room(panel.kind);
     const common = { revision: panel.revision, max: { width: Math.floor(max.width / zoom), height: Math.floor(max.height / zoom) } };
     this.post(panel, panel.kind === "strip" ? { type: "screen/strip", ...common, strip: this.strip, countdown: this.stripCountdown }
-      : { type: "screen/card", ...common, card: this.cardView, countdown: this.cardCountdown, voice: this.canApproveByVoice, approveInMs: this.approveInMs });
+      : { type: "screen/card", ...common, card: this.cardView, countdown: this.cardCountdown, voice: this.canApproveByVoice, isHoldToTalk: this.isHoldToTalk, approveInMs: this.approveInMs });
   }
 
   private get approveInMs(): number {
@@ -457,7 +465,7 @@ export class ScreenWindows implements ScreenSurface {
     this.hide(panel);
     this.show(panel);
     // The setting changed meanwhile, which a card being changed is not disturbed for.
-    if (this.toldVoice !== this.canApproveByVoice) this.present(panel);
+    if (this.toldVoice !== this.voiceHint) this.present(panel);
   }
 
   private get anchor(): Rect | null {

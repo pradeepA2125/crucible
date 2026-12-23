@@ -257,6 +257,8 @@ export class VoiceHost {
         return {};
       }
     }
+    // One that has ended is as muted as can be: the user must not be shown an error for it.
+    if (request.type === "muted" && this.session?.id !== request.sessionId) return {};
     const session = this.requireSession(request.sessionId);
     switch (request.type) {
       case "interrupt": this.interrupt(session); return {};

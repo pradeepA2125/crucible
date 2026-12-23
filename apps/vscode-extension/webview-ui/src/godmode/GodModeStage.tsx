@@ -5,6 +5,7 @@ import { AnimatedWords } from "./AnimatedWords";
 import { GodModeTile } from "./GodModeTile";
 import { MuteButton, type Mute } from "./MuteButton";
 import type { StagePhase } from "./stageText";
+import { TalkButton, type Talk } from "./TalkButton";
 import type { Tile } from "./tiles";
 import { useWave } from "./useWave";
 import type { WaveMode } from "./wave";
@@ -24,6 +25,8 @@ export interface StageProps {
   announcementsOff: boolean;
   /** Null while there is no voice session to mute. */
   mute: Mute | null;
+  /** Null unless god mode hears only while the talk key or this button is held. */
+  talk: Talk | null;
   onLoadMore(): void; onType(text: string): Promise<void>; onOpenTile(id: string): void; onOpenProject(): void; onLeave(): void;
 }
 export const speakerName = (speaker: Speaker | null): string => (speaker === "crucible" ? "Crucible" : "You");
@@ -45,7 +48,7 @@ const PREVIOUS_ID = "previous";
 const HISTORY_ID = "god-mode-history";
 
 export function GodModeStage(props: StageProps) {
-  const { phase, speaker, line, previous, tiles, discussed, waveMode, history, canLoadMore, notice, step, empty, announcementsOff, mute,
+  const { phase, speaker, line, previous, tiles, discussed, waveMode, history, canLoadMore, notice, step, empty, announcementsOff, mute, talk,
     onLoadMore, onType, onOpenTile, onOpenProject, onLeave } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
   useWave(canvas, 5, waveMode);
@@ -54,7 +57,7 @@ export function GodModeStage(props: StageProps) {
   // Typing is folded into a button until wanted; voice is the main way in.
   const [typing, setTyping] = useState(false);
   const field = useRef<HTMLInputElement>(null), opener = useRef<HTMLButtonElement>(null), refocus = useRef(false);
-  const muteButton = useRef<HTMLButtonElement>(null);
+  const muteButton = useRef<HTMLButtonElement>(null), talkButton = useRef<HTMLButtonElement>(null);
   const typingNow = useRef(typing);
   typingNow.current = typing;
   const fold = (focusButton: boolean) => { refocus.current = focusButton; setTyping(false); setError(""); };
@@ -84,8 +87,9 @@ export function GodModeStage(props: StageProps) {
       const target = event.target as HTMLElement | null;
       // The keyboard button counts as the Stage: focus returns there after a send, and the
       // follow-up question must not be dropped. So does the mute button, since typing is what
-      // follows muting; Space still presses it.
-      const isStage = target === opener.current || (target === muteButton.current && event.key !== " ");
+      // follows muting, and the talk button; Space still presses those two.
+      const isStage = target === opener.current
+        || ((target === muteButton.current || target === talkButton.current) && event.key !== " ");
       if (target && target !== document.body && !isStage
         && target.closest("button, a, input, textarea, select, [contenteditable]")) return;
       event.preventDefault();
@@ -168,6 +172,7 @@ export function GodModeStage(props: StageProps) {
     </div>
     <div className={`G-type${typing ? " is-open" : ""}`}>
       <div className="G-controls">
+        {talk && <TalkButton ref={talkButton} {...talk} isCompact={typing} />}
         {mute && <MuteButton ref={muteButton} {...mute} />}
         {hasEarlier && <button ref={historyButton} type="button" className={`G-round${showHistory ? " is-on" : ""}`}
           aria-expanded={showHistory} aria-controls={HISTORY_ID}

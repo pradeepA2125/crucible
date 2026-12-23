@@ -54,6 +54,7 @@ import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
 import { driverHandlerFor, driverProjects, enableGodMode, voiceCardFor } from "./driver/wiring.js";
 import { ScreenWindows, panelNative, panelOptions } from "./screen-windows.js";
 import { ScreenHelper, screenHelperPath, type ScreenHelperEvent } from "./screen/helper.js";
+import { TalkKey } from "./screen/talk-key.js";
 import { LineWorker } from "./voice/workers.js";
 import { GodModeFeed } from "./driver/feed.js";
 import { GodModeView, type OverlayNative } from "./god-mode-view.js";
@@ -78,6 +79,12 @@ let voice: VoiceHost | undefined;
 // main window's document. Everything here stays undefined unless god mode is enabled.
 let godModeView: GodModeView | undefined;
 let godMode: GodModeSession | undefined;
+/** Holding right ⌥ to talk to god mode; watched only while god mode is on and set to that. */
+const talkKey = new TalkKey({
+  watch: async on => { await (driverId ? pool.get(driverId) : undefined)?.watchTalkKey(on); },
+  post: phase => { godModeView?.post({ type: "godMode/talk", phase }); },
+  log: text => { console.error(text.trimEnd()); },
+});
 /** The strip and the approval card, while god mode operates an app. */
 let screenWindows: ScreenWindows | undefined;
 let driverId: string | undefined, driverPath: string | undefined, beforeDriver: string | undefined;
@@ -348,8 +355,8 @@ function loadHost(id:string,root:string,profile:string,log:(text:string)=>void):
         takeThreadTarget:()=>{if(!selectedCurrent())return undefined;const target=slot.threadTarget;delete slot.threadTarget;return target;},
         ...(!app.isPackaged && process.env.CRUCIBLE_DEV_RUNTIME && isAbsolute(process.env.CRUCIBLE_DEV_RUNTIME)?{runtimeDir:process.env.CRUCIBLE_DEV_RUNTIME}:{}),
         ...(app.isPackaged?{runtimeDir:join(app.getPath("userData"),"runtime"),provisionRuntime:async(deps,progress)=>{await pool.pauseIdleForInstall(id=>registry.get(id).name);return provisioner.install(deps,progress);}}:{}),
-        screenHelper:onEvent=>openScreenHelper(onEvent),
-        ...(id===driverId&&screenWindows?{screenSurface:screenWindows,voiceApproval:()=>godModePreferences.read().voiceApproval}:{}),
+        screenHelper:onEvent=>openScreenHelper(id===driverId?event=>{talkKey.helperEvent(event);onEvent(event);}:onEvent),
+        ...(id===driverId&&screenWindows?{screenSurface:screenWindows,voiceApproval:()=>godModePreferences.read().voiceApproval,isHoldToTalk:()=>godModePreferences.read().microphone==="hold"}:{}),
         canStartRuntime:()=>{if(provisioner.busy || closing)throw new Error("Wait for runtime installation or shutdown to finish before starting a backend.");},
         resources:__dirname,encryption:safeStorage,
         post:message=>{if(projectReplyAllowed(pool.isSelected(id) && host===selectedHost,closing,message.type))post(message);},viewIdentity:()=>slot.viewId,
@@ -538,8 +545,10 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
       if(payload.type==="desktop/godModeSettingsChange"){
         try{await godModePreferences.change({voiceApproval:payload.voiceApproval as boolean|undefined,microphone:payload.microphone as GodModeChoices["microphone"]|undefined});}
         catch(failure){console.error("[god mode] a setting could not be saved:",failure);}
-        // Also after a failure: "off" counts without being saved, and must end a countdown.
-        driver?.screenControl.voiceApprovalChanged();
+        // Also after a failure: "off" and "hold" count without being saved, and must end a countdown
+        // and close the microphone.
+        if(payload.microphone!==undefined)godMode?.microphoneChanged();
+        driver?.screenControl.voiceChoicesChanged();
         // Answered here, because the reads below can take seconds and the switch waits for this.
         if(requestCurrent())post({type:"desktop/godModeChoices",...godModePreferences.read()});
         return{};
@@ -700,6 +709,9 @@ app.on("before-quit", event => {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", restoreMainWindow);
+  // Every window of ours, the approval card too: without Accessibility only they see the talk key.
+  app.on("web-contents-created", (_event, contents) => { contents.on("before-input-event", (_input, input) => { talkKey.windowInput(input); }); });
+  app.on("browser-window-blur", () => { talkKey.windowBlurred(); });
   void app.whenReady().then(async () => {
     // Electron 45 declarations omit the documented shutdown Event argument.
     (powerMonitor as import("node:events").EventEmitter).on("shutdown", (event?:Electron.Event) => {
@@ -710,6 +722,8 @@ else {
       void finishQuit();
     });
     powerMonitor.on("suspend",()=>{voice?.end("The Mac went to sleep.");suspended=true;transitions.reset();releaseAwake();});
+    // The key-up of a key held now may never be seen.
+    for(const event of ["suspend","lock-screen","user-did-resign-active"] as const)(powerMonitor as import("node:events").EventEmitter).on(event,()=>{talkKey.letGo();});
     powerMonitor.on("resume",()=>{suspended=true;transitions.reset();void pool.refresh().then(values=>{suspended=false;updateLifecycle(values);});});
     meta = new JsonState(join(app.getPath("userData"), "preferences.json"));
     godModePreferences = new GodModePreferences(meta);
@@ -788,6 +802,8 @@ else {
         replying:()=>voiceOwner.owner()?.scope==="godMode"&&!!voice?.replying(),
         onScreen:()=>context.projectId?{projectId:context.projectId,threadId:context.threadId}:null,
         now:Date.now,
+        microphone:()=>godModePreferences.read().microphone,
+        followTalkKey:isWanted=>{talkKey.follow(isWanted);},
       });
       // Listed once: adding it on every launch would put it first in Recents each time.
       if(!registry.list().some(entry=>entry.root===driverPath)){

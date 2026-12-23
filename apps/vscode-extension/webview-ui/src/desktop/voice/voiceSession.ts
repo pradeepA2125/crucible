@@ -17,6 +17,8 @@ export interface VoiceSessionState {
   connected: boolean;
   microphone: "off" | "starting" | "on";
   capturing: boolean;
+  /** Push to talk: the key or the button is held, so the microphone is open. */
+  holding: boolean;
   checking: boolean;
   /** The voice agent heard an unfinished thought and is waiting for more. */
   waiting: boolean;
@@ -32,7 +34,7 @@ export interface VoiceSessionState {
 }
 
 export const INITIAL_VOICE_STATE: VoiceSessionState = {
-  connected: false, microphone: "off", capturing: false, checking: false, waiting: false, deciding: false,
+  connected: false, microphone: "off", capturing: false, holding: false, checking: false, waiting: false, deciding: false,
   slowDecision: false, speaking: false, pending: 0, partial: "", reviews: [],
 };
 
@@ -160,6 +162,8 @@ export class VoiceSession {
   private lastPlaybackAt = -Infinity;
   private pushToTalk = false;
   private holding = false;
+  /** The microphone stream is there, so a hold can be heard. */
+  private isMicrophoneOpen = false;
   private queue: Promise<void> = Promise.resolve();
   private pending = 0;
   /** Pauses after which this speaker kept talking; they set how long to wait (turnTiming). */
@@ -228,6 +232,8 @@ export class VoiceSession {
     if (!this.sessionId || this.closed) return;
     const generation = ++this.captureGeneration;
     this.segments.reset();
+    this.isMicrophoneOpen = false;
+    this.setHolding(false);
     this.events.state({ microphone: "starting" });
     try {
       await this.audio.resume();
@@ -259,10 +265,10 @@ export class VoiceSession {
         },
       });
       if (opened && this.isCaptureCurrent(generation)) {
-        if (this.pushToTalk) this.audio.setMicrophoneEnabled(false);
+        this.isMicrophoneOpen = true;
         this.events.state({ microphone: "on" });
-        // With push to talk nothing is heard until the key is held.
-        if (!this.pushToTalk) this.tellHost("listening", "Could not tell the app that the microphone is on.");
+        // With push to talk too: a hold is heard from now on.
+        this.tellHost("listening", "Could not tell the app that the microphone is on.");
       }
     } catch (error) {
       if (!this.isCaptureCurrent(generation)) return;
@@ -277,7 +283,8 @@ export class VoiceSession {
     const turn = this.spoken;
     if (turn && turn.playback !== undefined) this.keepForReview(turn, turn.text || turn.partialText || "");
     this.captureGeneration += 1;
-    this.holding = false;
+    this.isMicrophoneOpen = false;
+    this.setHolding(false);
     this.clearCapture();
     this.audio.closeMicrophone();
     this.events.state({ microphone: "off" });
@@ -306,19 +313,23 @@ export class VoiceSession {
     this.audio.setMicrophoneEnabled(!enabled);
   }
 
+  /** The microphone is open exactly while this is true, with push to talk. */
+  private setHolding(isHolding: boolean) {
+    if (this.pushToTalk) this.audio.setMicrophoneEnabled(isHolding);
+    if (this.holding === isHolding) return;
+    this.holding = isHolding;
+    this.events.state({ holding: isHolding });
+  }
+
   beginHold() {
-    if (!this.pushToTalk || this.holding || !this.sessionId || this.closed) return;
-    this.holding = true;
-    this.audio.setMicrophoneEnabled(true);
+    if (!this.pushToTalk || this.holding || !this.isMicrophoneOpen || this.closed) return;
+    this.setHolding(true);
     if (this.audio.playing) this.stopSpeaking();
   }
 
   sendNow() {
     if (this.pushToTalk && !this.holding) return;
-    if (this.holding) {
-      this.holding = false;
-      this.audio.setMicrophoneEnabled(false);
-    }
+    this.setHolding(false);
     // The last ~100 ms may still wait for the detector: include it, and keep the stream aligned.
     this.sendToDetector(true);
     this.flushAligned();
@@ -327,8 +338,7 @@ export class VoiceSession {
 
   cancelHold() {
     if (!this.holding) return;
-    this.holding = false;
-    this.audio.setMicrophoneEnabled(false);
+    this.setHolding(false);
     this.clearCapture();
   }
 
@@ -851,6 +861,8 @@ export class VoiceSession {
       if (!this.isCaptureCurrent(turn.captureGeneration)) return;
       await turn.snapshot;
       const decided = await this.decideFinal(sessionId, turn, text);
+      // Muted meanwhile: what was said before it must not act any more.
+      if (!this.isCaptureCurrent(turn.captureGeneration)) return;
       if (!decided) {
         this.keepForReview(turn, text);
         this.events.error(UNAVAILABLE);

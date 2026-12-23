@@ -691,7 +691,7 @@ describe("answering god mode's approval card by voice", () => {
           countdowns.push(countdown);
           if (posted.length) since = Date.now(); // it went with the answer, so it can only come back
         } },
-      log: () => {}, voiceApproval: () => true });
+      log: () => {}, voiceApproval: () => true, isHoldToTalk: () => false });
     await control.handle("screen.drive", { state: "on" });
     await control.handle("screen.card", { card: view });
     return { control, countdowns, posted, state };
@@ -934,6 +934,12 @@ describe("answering god mode's approval card by voice", () => {
     if (how === "the session ends") await voice.host.end();
     else expect(await voice.host.request(voiceRequest.parse({ type: "muted", sessionId: voice.sessionId }))).toEqual({});
     expect(calls).toEqual(["listeningEnded"]);
+  });
+
+  it("muting a session that has already ended is no error", async () => {
+    const voice = await listening(undefined); await voice.host.end();
+    expect(await voice.host.request(voiceRequest.parse({ type: "muted", sessionId: voice.sessionId }))).toEqual({});
+    await expect(voice.host.request(voiceRequest.parse({ type: "listening", sessionId: voice.sessionId }))).rejects.toThrow("This voice session has ended.");
   });
 
   it("the card hears when the microphone opens, and not before", async () => {

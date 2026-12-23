@@ -2,14 +2,15 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GodModeState, ProjectFeed } from "../../../../desktop/src/god-mode-protocol";
 import type { VoiceBridge, VoiceCommand, VoiceEvent } from "../desktop/voice/voiceBridge";
+import { CAPTURE_FRAME_BYTES } from "../desktop/voice/speechSegments";
 import { GodModeApp } from "./GodModeApp";
 
 vi.mock("../vscodeApi", () => ({ vscode: { postMessage: vi.fn() } }));
-const microphone = vi.hoisted(() => ({ open: vi.fn(async () => true), close: vi.fn() }));
+const microphone = vi.hoisted(() => ({ open: vi.fn(async (_options: { onFrame(frame: { pcm: ArrayBuffer; rms: number }): void }) => true), close: vi.fn(), enable: vi.fn() }));
 vi.mock("../desktop/voice/voiceAudio", () => ({
   VoiceAudio: class {
     playing = false; paused = false;
-    play = vi.fn(); stopPlayback = vi.fn(); close = vi.fn(); closeMicrophone = microphone.close; setMicrophoneEnabled = vi.fn();
+    play = vi.fn(); stopPlayback = vi.fn(); close = vi.fn(); closeMicrophone = microphone.close; setMicrophoneEnabled = microphone.enable;
     cue = vi.fn(() => 400); pausePlayback = vi.fn(); resumePlayback = vi.fn(); outputLevel = vi.fn(() => 0);
     openMicrophone = microphone.open; resume = vi.fn(async () => {});
   },
@@ -18,22 +19,24 @@ vi.mock("../desktop/voice/voiceAudio", () => ({
 const feed = (id: string, name: string): ProjectFeed => ({ id, name, paused: false, readOnly: "", threads: [] });
 const A = "a".repeat(64), B = "b".repeat(64);
 const state = (patch: Partial<GodModeState> = {}) => ({ type: "godMode/state", mode: "stage", driverThreadId: "chat-00000000aaaa",
-  unavailable: "", projects: [feed(A, "pradeep-site"), feed(B, "crucible")], discussed: null, notice: "", busy: false, step: "", announcements: true, ...patch });
+  unavailable: "", projects: [feed(A, "pradeep-site"), feed(B, "crucible")], discussed: null, notice: "", busy: false, step: "", announcements: true, microphone: "open", ...patch });
 const receive = (data: unknown) => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
 const READY = { available: true, installed: ["whisper-small"], tts: ["system"], pocketAvailable: false, pocketDownloadBytes: 0, pocketEngine: null };
 
 function bridgeOf(status: Record<string, unknown> = READY) {
   let listener: ((event: VoiceEvent) => void) | undefined;
   const bridge: VoiceBridge = {
-    request: vi.fn(async (command: VoiceCommand) => command.type === "status" ? status : command.type === "start" ? { sessionId: "s1" } : {}),
+    request: vi.fn(async (command: VoiceCommand) => command.type === "status" ? status : command.type === "start" ? { sessionId: "s1" }
+      : command.type === "decode" ? { text: "open Slack" } : command.type === "commit" ? { action: "reply" }
+      : command.type === "decide" ? { turn: "complete", action: "reply", say: "Sure.", request: "", decisionId: "d1" } : {}),
     subscribe: next => { listener = next; return () => { listener = undefined; }; },
   };
   return { bridge, emit: (event: VoiceEvent) => act(() => { listener?.(event); }),
     sent: (type: VoiceCommand["type"]) => (bridge.request as ReturnType<typeof vi.fn>).mock.calls.map(([command]) => command as VoiceCommand).filter(command => command.type === type) };
 }
-async function listening(h: ReturnType<typeof bridgeOf>, send = vi.fn()) {
+async function listening(h: ReturnType<typeof bridgeOf>, send = vi.fn(), patch: Partial<GodModeState> = {}) {
   render(<GodModeApp send={send} bridge={h.bridge} />);
-  receive(state());
+  receive(state(patch));
   await waitFor(() => expect(h.sent("start")).toHaveLength(1));
   await act(async () => {});
   return send;
@@ -211,5 +214,111 @@ describe("GodModeApp with voice", () => {
     await h.emit({ type: "speaking", sessionId: "s1", utteranceId: "u1", text: "Nothing is running." });
     receive(state({ busy: false }));
     expect(document.querySelector(".G-phase")).toHaveTextContent("Listening");
+  });
+});
+
+describe("holding a key or a button to talk to god mode", () => {
+  /** jsdom has no pointer events. */
+  class TestPointer extends MouseEvent {
+    readonly pointerId: number; readonly isPrimary: boolean;
+    constructor(type: string, init: PointerEventInit = {}) { super(type, init); this.pointerId = init.pointerId ?? 0; this.isPrimary = init.isPrimary ?? false; }
+  }
+  beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("PointerEvent", TestPointer); });
+  afterEach(() => { vi.useRealTimers(); });
+  const talk = (phase: string) => receive({ type: "godMode/talk", phase });
+  const speak = (count = 20) => act(() => {
+    const { onFrame } = microphone.open.mock.lastCall![0];
+    for (let index = 0; index < count; index++) onFrame({ pcm: new ArrayBuffer(CAPTURE_FRAME_BYTES), rms: 0.03 });
+  });
+  const isOpen = () => microphone.enable.mock.lastCall?.[0];
+  const phase = () => document.querySelector(".G-phase")?.textContent;
+  const button = () => screen.getByRole("button", { name: "Hold to talk" });
+  const holding = async (patch: Partial<GodModeState> = {}) => {
+    const h = bridgeOf(), send = await listening(h, vi.fn(), { microphone: "hold", ...patch });
+    await waitFor(() => expect(button()).toBeEnabled());
+    return { ...h, isQuiet: () => send.mock.calls.map(([message]) => message).filter(message => message.type === "godMode/quiet").at(-1).quiet };
+  };
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+
+  it("nothing is heard until the key is held; letting go sends", async () => {
+    const h = await holding();
+    expect(microphone.enable.mock.calls.every(([isEnabled]) => isEnabled === false)).toBe(true); expect(phase()).toBe("Hold ⌥ to talk");
+    speak(); expect(h.sent("snapshot")).toEqual([]);
+    talk("down"); expect(isOpen()).toBe(true); expect(phase()).toBe("Listening"); expect(h.isQuiet()).toBe(false);
+    speak(); expect(h.sent("decide")).toEqual([]);
+    talk("up"); expect(isOpen()).toBe(false);
+    await waitFor(() => expect(h.sent("commit")).toHaveLength(1));
+    // Letting go ends what was said: nothing waits for a pause.
+    expect(h.sent("decide")).toEqual([expect.objectContaining({ text: "open Slack", finalCall: true })]);
+    speak(); expect(h.sent("snapshot")).toHaveLength(1);
+    await waitFor(() => expect(phase()).toBe("Hold ⌥ to talk"));
+  });
+
+  it("a hold in which nothing is said, and a cancelled one, send nothing", async () => {
+    const h = await holding();
+    talk("down"); talk("up"); await settle(); expect(h.sent("decode")).toEqual([]);
+    talk("down"); speak(); talk("cancelled"); expect(isOpen()).toBe(false); talk("up"); await settle();
+    expect(h.sent("decode")).toEqual([]); expect(h.sent("commit")).toEqual([]);
+  });
+
+  it("a lost talk_up ends the hold after 60 s without sending", async () => {
+    const h = await holding(); vi.useFakeTimers();
+    talk("down"); speak(); act(() => { vi.advanceTimersByTime(59_999); }); expect(isOpen()).toBe(true);
+    act(() => { vi.advanceTimersByTime(1); }); expect(isOpen()).toBe(false);
+    talk("up"); vi.useRealTimers(); await settle(); expect(h.sent("decode")).toEqual([]);
+    // The next hold has its whole time again.
+    vi.useFakeTimers(); talk("down"); act(() => { vi.advanceTimersByTime(59_000); }); expect(isOpen()).toBe(true);
+    talk("up"); talk("down"); act(() => { vi.advanceTimersByTime(59_000); }); expect(isOpen()).toBe(true);
+  });
+
+  it.each(["stage", "bar"] as const)("the button on the Stage and the Bar does the same as the key (%s)", async mode => {
+    const h = await holding({ mode });
+    const press = { button: 0, isPrimary: true, pointerId: 1 };
+    fireEvent.pointerDown(button(), press); expect(isOpen()).toBe(true); speak();
+    fireEvent.pointerUp(button(), press); expect(isOpen()).toBe(false);
+    await waitFor(() => expect(h.sent("commit")).toHaveLength(1));
+    fireEvent.pointerDown(button(), press); speak(); fireEvent.pointerCancel(button(), press); expect(isOpen()).toBe(false);
+    for (const [index, key] of [" ", "Enter"].entries()) {
+      fireEvent.keyDown(button(), { key }); expect(isOpen()).toBe(true); fireEvent.keyDown(button(), { key, repeat: true }); speak();
+      fireEvent.keyUp(button(), { key }); expect(isOpen()).toBe(false);
+      await waitFor(() => expect(h.sent("commit")).toHaveLength(index + 2));
+    }
+    fireEvent.keyDown(button(), { key: " " }); speak(); fireEvent.blur(button()); expect(isOpen()).toBe(false);
+    fireEvent.pointerDown(button(), { ...press, button: 2 }); expect(isOpen()).toBe(false);
+    await settle(); expect(h.sent("commit")).toHaveLength(3);
+  });
+
+  it("the button going away under the finger cancels its hold, never the key's", async () => {
+    const h = await holding();
+    fireEvent.pointerDown(button(), { button: 0, isPrimary: true, pointerId: 1 }); expect(isOpen()).toBe(true); speak();
+    receive(state({ microphone: "hold", mode: "bar" })); expect(isOpen()).toBe(false);
+    talk("down"); speak(); receive(state({ microphone: "hold", mode: "stage" })); fireEvent.blur(button()); expect(isOpen()).toBe(true);
+    talk("up"); await waitFor(() => expect(h.sent("commit")).toHaveLength(1));
+  });
+
+  it("muted wins: holding the key does nothing until unmuted", async () => {
+    const h = await holding();
+    talk("down"); speak(); fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
+    expect(phase()).toBe("Muted"); expect(button()).toBeDisabled(); microphone.enable.mockClear();
+    talk("up"); talk("down"); expect(microphone.enable).not.toHaveBeenCalledWith(true); expect(phase()).toBe("Muted"); talk("up");
+    await settle(); expect(h.sent("commit")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Turn microphone on" })); await waitFor(() => expect(button()).toBeEnabled());
+    expect(phase()).toBe("Hold ⌥ to talk"); talk("down"); expect(isOpen()).toBe(true);
+  });
+
+  it("changing the setting applies to the running session", async () => {
+    const h = bridgeOf(); await listening(h);
+    await waitFor(() => expect(phase()).toBe("Listening")); expect(screen.queryByRole("button", { name: "Hold to talk" })).toBeNull();
+    talk("down"); expect(microphone.enable).not.toHaveBeenCalledWith(false); talk("up"); // means nothing while it always listens
+    receive(state({ microphone: "hold" })); expect(isOpen()).toBe(false); expect(phase()).toBe("Hold ⌥ to talk");
+    talk("down"); expect(isOpen()).toBe(true); talk("cancelled");
+    receive(state({ microphone: "open" })); expect(isOpen()).toBe(true); expect(phase()).toBe("Listening");
+    expect(h.sent("start")).toHaveLength(1); expect(h.sent("stop")).toEqual([]);
+  });
+
+  it("a letter typed with the talk button focused opens the field; Space talks", async () => {
+    await holding(); button().focus();
+    fireEvent.keyDown(button(), { key: " " }); expect(screen.queryByLabelText("Type instead")).toBeNull(); fireEvent.keyUp(button(), { key: " " });
+    fireEvent.keyDown(button(), { key: "w" }); expect(screen.getByLabelText("Type instead")).toHaveValue("w");
   });
 });

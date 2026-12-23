@@ -12,6 +12,13 @@ describe("stagePhase", () => {
     expect(stagePhase(INITIAL_VOICE_STATE, false, "starting")).toBe("Starting");
     expect(stagePhase(INITIAL_VOICE_STATE, false, "off")).toBe("Not listening");
   });
+  it("asks for the key while it has to be held, and listens while it is, over everything else", () => {
+    expect(stagePhase(INITIAL_VOICE_STATE, false, "hold")).toBe("Hold ⌥ to talk");
+    expect(stagePhase(INITIAL_VOICE_STATE, true, "hold")).toBe("Thinking");
+    expect(stagePhase({ ...INITIAL_VOICE_STATE, holding: true, speaking: true, pending: 1 }, true, "hold")).toBe("Listening");
+    expect(overlayQuiet({ ...INITIAL_VOICE_STATE, holding: true }, false)).toBe(false);
+  });
+
   it("says Muted while the microphone is closed, but still thinks and speaks", () => {
     expect(stagePhase(INITIAL_VOICE_STATE, false, "muted")).toBe("Muted");
     expect(stagePhase(INITIAL_VOICE_STATE, true, "muted")).toBe("Thinking");

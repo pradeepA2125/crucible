@@ -102,6 +102,12 @@ html.G-document, html.G-document body, html.G-document #root { height: 100%; mar
 .G-round.is-on { color: var(--gm-t1); background: var(--gm-card); border-color: color-mix(in srgb, var(--hue-violet) 65%, transparent); }
 /* Muted must be noticed at a glance, on the Stage and on the Bar. */
 .G-round.is-muted, .G-round.is-muted:hover { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, transparent); background: color-mix(in srgb, var(--danger) 12%, var(--gm-card)); }
+/* Hold to talk. Held it is filled, so the open microphone is seen from the corner of an eye. */
+.G-talk { touch-action: none; user-select: none; }
+.G-talk.has-label { width: auto; gap: 8px; padding: 0 14px; font: inherit; font-size: calc(var(--gm-px) * 13); }
+.G-talk:disabled { opacity: .45; cursor: default; }
+.G-talk.is-held, .G-talk.is-held:hover { color: var(--gm-t1); border-color: var(--hue-violet); background: color-mix(in srgb, var(--hue-violet) 32%, var(--gm-card));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--hue-violet) 30%, transparent); }
 .G-type input { width: 100%; min-width: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r-control);
   background: var(--surface-2); color: var(--text-1); font: inherit; font-size: var(--fs-body); }
 .G-type input::placeholder { color: var(--input-placeholder); }
@@ -141,7 +147,7 @@ html.G-document, html.G-document body, html.G-document #root { height: 100%; mar
 .G-bar { width: 100%; display: flex; align-items: center; gap: 12px; padding: 9px 9px 9px 10px; border-radius: 999px;
   background: color-mix(in srgb, var(--gm-card) 78%, transparent); backdrop-filter: blur(18px) saturate(1.3);
   border: 1px solid var(--gm-border2); box-shadow: var(--gm-shadow), inset 0 1px 0 rgba(255, 255, 255, .07); }
-/* Everything but the mute button opens the Stage. */
+/* Everything but the talk and mute buttons opens the Stage. */
 .G-bar-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 0; border: 0; border-radius: 999px; background: none;
   font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .G-bar .G-round { backdrop-filter: none; }

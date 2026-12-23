@@ -2,39 +2,51 @@ import type { GodModeChoices } from "./god-mode-protocol.js";
 import type { JsonState } from "./store.js";
 
 const KEYS = { voiceApproval: "godMode.voiceApproval", microphone: "godMode.microphone" } as const;
-type Change = { [K in keyof typeof KEYS]?: GodModeChoices[K] | undefined };
+type Choice = keyof typeof KEYS;
+type Change = { [K in Choice]?: GodModeChoices[K] | undefined };
+/** The choice that gives god mode less: it counts at once, saved or not. */
+const SAFER = { voiceApproval: false, microphone: "hold" } as const;
+const ERRORS = { voiceApproval: "voiceApprovalError", microphone: "microphoneError" } as const;
+const UNTIL_RESTART = { voiceApproval: "Off until Crucible restarts.", microphone: "Counts until Crucible restarts." } as const;
+const NOT_SAVED = "The change could not be saved.";
 
-/** What the user chose under Settings › God mode. Anything unreadable is the safer choice. */
+/** What the user chose under Settings › God mode. Anything unreadable is the default. */
 export class GodModePreferences {
-  private choices: GodModeChoices;
+  private readonly choices: GodModeChoices;
   constructor(private readonly state: JsonState) {
-    this.choices = { voiceApproval: this.savedVoiceApproval,
-      microphone: state.get<unknown>(KEYS.microphone) === "hold" ? "hold" : "open", voiceApprovalError: "" };
+    this.choices = { ...this.saved(), voiceApprovalError: "", microphoneError: "" };
   }
 
   read(): GodModeChoices { return { ...this.choices }; }
 
-  /** Throws when something could not be saved; `voiceApprovalError` then says what that means. */
+  /** Throws when something could not be saved; its error then says what that means. */
   async change({ voiceApproval, microphone }: Change): Promise<void> {
-    // Off counts at once, saved or not, and is tried again with every later change. On has to be saved first.
-    const voice = voiceApproval ?? (this.isOffUnsaved ? false : undefined);
-    if (voice === false) this.choices.voiceApproval = false;
+    const failures: unknown[] = [];
+    for (const attempt of [() => this.save("voiceApproval", voiceApproval), () => this.save("microphone", microphone)])
+      try { await attempt(); } catch (error) { failures.push(error); }
+    if (failures.length) throw failures[0];
+    this.choices.voiceApprovalError = this.choices.microphoneError = "";
+  }
+
+  /** The safer choice counts at once and is tried again with every later change; the other has to be
+   *  saved first. */
+  private async save<K extends Choice>(name: K, wanted: GodModeChoices[K] | undefined): Promise<void> {
+    const value = wanted ?? (this.isUnsaved(name) ? this.choices[name] : undefined);
+    if (value === undefined) return;
+    if (value === SAFER[name]) this.choices[name] = value;
     try {
-      if (voice !== undefined) {
-        await this.state.update(KEYS.voiceApproval, voice);
-        this.choices.voiceApproval = voice;
-      }
-      if (microphone !== undefined) {
-        await this.state.update(KEYS.microphone, microphone);
-        this.choices.microphone = microphone;
-      }
-      this.choices.voiceApprovalError = "";
+      await this.state.update(KEYS[name], value);
+      this.choices[name] = value;
+      this.choices[ERRORS[name]] = "";
     } catch (error) {
-      this.choices.voiceApprovalError = `${this.isOffUnsaved ? "Off until Crucible restarts. " : ""}The change could not be saved.`;
+      this.choices[ERRORS[name]] = this.isUnsaved(name) ? `${UNTIL_RESTART[name]} ${NOT_SAVED}` : NOT_SAVED;
       throw error;
     }
   }
 
-  private get savedVoiceApproval(): boolean { return this.state.get<unknown>(KEYS.voiceApproval) === true; }
-  private get isOffUnsaved(): boolean { return this.savedVoiceApproval && !this.choices.voiceApproval; }
+  private isUnsaved(name: Choice): boolean { return this.choices[name] !== this.saved()[name]; }
+  private saved(): Pick<GodModeChoices, Choice> {
+    return { voiceApproval: this.state.get<unknown>(KEYS.voiceApproval) === true,
+      microphone: this.state.get<unknown>(KEYS.microphone) === "hold" ? "hold" : "open" };
+  }
 }

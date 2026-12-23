@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { GodModeState, GodModeTalk } from "../../../../desktop/src/god-mode-protocol";
 import type { ChatMsg } from "../types";
 import type { VoiceComposerModel } from "../components/voice/VoiceContext";
 import { useVoiceSession } from "../desktop/voice/useVoiceSession";
@@ -8,6 +9,8 @@ import type { Said } from "./stageText";
 
 const NO_MESSAGES: ChatMsg[] = [];
 const KEPT = 50;
+/** Nobody talks this long in one go: the release was lost, and the microphone must not stay open. */
+const HOLD_LIMIT_MS = 60_000;
 export type GodModeVoice = VoiceComposerModel & {
   /** The sentence Crucible is saying now. */
   spoken: { id: string; text: string } | null;
@@ -16,8 +19,11 @@ export type GodModeVoice = VoiceComposerModel & {
 };
 
 /** The voice session for god mode's own conversation. It belongs to no project view: it
- *  starts by itself, hands-free, and nothing the main window shows ends it. */
-export function useGodModeVoice({ bridge, threadId }: { bridge: VoiceBridge | undefined; threadId: string | null }): GodModeVoice | undefined {
+ *  starts by itself, and nothing the main window shows ends it. `microphone`: always open, or
+ *  only while the talk key or the button is held. */
+export function useGodModeVoice({ bridge, threadId, microphone }: {
+  bridge: VoiceBridge | undefined; threadId: string | null; microphone: GodModeState["microphone"];
+}): GodModeVoice | undefined {
   const [spoken, setSpoken] = useState<{ id: string; text: string } | null>(null);
   const [said, setSaid] = useState<Said[]>([]);
   // A text-only session never speaks, so its finished reply is the line.
@@ -31,7 +37,7 @@ export function useGodModeVoice({ bridge, threadId }: { bridge: VoiceBridge | un
     };
   }, []);
   const voice = useVoiceSession({ bridge, threadId: threadId ?? "", identity: "god-mode", ready: !!threadId, messages: NO_MESSAGES,
-    handsFree: true, catalog: false, observe });
+    microphoneMode: microphone === "hold" ? "push-to-talk" : "hands-free", catalog: false, observe });
 
   // One start per conversation. A session that ends (the driver restarted, the Mac slept)
   // is not restarted behind the user's back: the Stage says why and typing still works.
@@ -44,5 +50,31 @@ export function useGodModeVoice({ bridge, threadId }: { bridge: VoiceBridge | un
     voice.start();
   }, [voice, threadId, available]);
 
-  return useMemo(() => (voice ? { ...voice, spoken, said } : undefined), [voice, spoken, said]);
+  const latest = useRef(voice);
+  latest.current = voice;
+  const holdLimit = useRef<ReturnType<typeof setTimeout>>();
+  const hold = useMemo(() => ({
+    beginHold: () => {
+      latest.current?.beginHold();
+      clearTimeout(holdLimit.current);
+      holdLimit.current = setTimeout(() => latest.current?.cancelHold(), HOLD_LIMIT_MS);
+    },
+    sendNow: () => { clearTimeout(holdLimit.current); latest.current?.sendNow(); },
+    cancelHold: () => { clearTimeout(holdLimit.current); latest.current?.cancelHold(); },
+  }), []);
+  useEffect(() => () => clearTimeout(holdLimit.current), []);
+  useEffect(() => {
+    if (microphone !== "hold") return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type !== "godMode/talk") return;
+      const { phase } = event.data as GodModeTalk;
+      if (phase === "down") hold.beginHold();
+      else if (phase === "up") hold.sendNow();
+      else hold.cancelHold();
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [microphone, hold]);
+
+  return useMemo(() => (voice ? { ...voice, ...hold, spoken, said } : undefined), [voice, hold, spoken, said]);
 }

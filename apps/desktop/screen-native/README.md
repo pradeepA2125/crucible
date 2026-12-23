@@ -22,6 +22,7 @@ Build: `bash build.sh <output-dir>` (or `npm run build:screen` in `apps/desktop`
 | `{"type":"act","id":"…","observation":1,"action":"press","element":"e3"}` | `{"type":"acted","id":"…","ok":true}` or `{"type":"acted","id":"…","ok":false,"reason":"window_changed","sentence":"…"}` |
 | `{"type":"resume","id":"…"}` | `{"type":"resumed","id":"…"}` |
 | `{"type":"halt","id":"…"}` | `{"type":"halted","id":"…"}` |
+| `{"type":"talk_key","id":"…","on":true}` (or `false`) | `{"type":"talk_key","id":"…","on":true}` |
 
 `hello` comes first: `apps`, `observe` and `point` answer an error before it.
 `apps` lists apps front to back by their windows, then the ones without a window; `frontmost` marks
@@ -95,7 +96,7 @@ Everything but `open` names the `observation` it was chosen from. `reason` is on
 ## Taking over
 
 `drive` says what the user's input means. `on`: Crucible is acting. `resting`: a card waits or the task
-is paused; nothing is acted on, but Esc is watched, so it needs the permission as `on` does. `off`: the task is over and nothing is watched. A `drive` answered with an error stops acting until `off`. Send `off` at the end of every
+is paused; nothing is acted on, but Esc is watched, so it needs the permission as `on` does. `off`: the task is over and nothing is watched, except the keyboard while the talk key is on. A `drive` answered with an error stops acting until `off`. Send `off` at the end of every
 task: it also clears a stop. Between `on` and `off` these lines can come at any time:
 
 | Line | When |
@@ -111,6 +112,25 @@ task: it also clears a stop. Between `on` and `off` these lines can come at any 
 - Clicks on Crucible's own windows don't count, nor do held keys, a list still coasting, and the
   helper's own events, which carry a tag.
 - While secure input is on macOS shows the helper no keys, so Esc isn't seen; nothing is acted on then.
+
+## The talk key
+
+With `talk_key` on, holding right ⌥ by itself means talking. It is off when the helper starts, needs the
+Accessibility permission, and is apart from driving: a task neither starts nor ends it. While it is on
+and no task drives, only the keyboard is watched, not the mouse.
+
+| Line | When |
+|---|---|
+| `{"type":"event","event":"talk_down"}` | Right ⌥ alone has been down for 0.2 seconds |
+| `{"type":"event","event":"talk_up"}` | It was let go after that |
+| `{"type":"event","event":"talk_cancelled"}` | After `talk_down`, instead of `talk_up`: another key or modifier was pressed, a password is being entered, `talk_key` was turned off, or the key turned out to be up without its key-up having come (noticed within a second) |
+
+- These three lines are all that is ever said about the keyboard besides taking over: never which other
+  key it was.
+- While `talk_key` is on, right ⌥ alone is no take-over; a letter or another modifier with it still is.
+  With it off nothing changes.
+- The keys that go to Crucible's own windows are seen here too. The app also reads them itself, with the
+  same rules (`src/screen/talk-key.ts`), and counts a press both have seen once.
 
 ## Electron and Chromium apps
 

@@ -10,6 +10,8 @@ interface Props {
   card: Card; countdown: CardMessage["countdown"];
   /** Spoken words can approve this card now. */
   voice: boolean;
+  /** Words are heard only while the talk key is held. */
+  isHoldToTalk: boolean;
   /** How long the approving button is disabled, from when the card is visible. */
   approveInMs: number;
   revision: number; max: CardMessage["max"];
@@ -22,11 +24,14 @@ interface Props {
 const iconFor = (kind: Card["kind"]): IconName => kind === "send" ? "send" : kind === "delete" ? "trash" : "warn";
 /** The click that doesn't wait for the countdown, which there never is for buying. */
 const NOW: Record<Card["kind"], string> = { send: "Send now", delete: "Delete now", share: "Share now", other: "Go on now", buy: "" };
-function hintFor(kind: Card["kind"], voice: boolean): string {
-  if (kind === "send") return voice ? "Click Send, or say “send it”, “approve it” or “go for it”. You can also say what to change."
-    : "Only a click sends it. You can still say “stop”, or use Change…";
-  return voice && kind !== "buy" ? "Click, or say “approve it” or “go for it”." : "Only a click approves this. You can still say “stop”.";
+function hintFor(kind: Card["kind"], voice: boolean, isHoldToTalk: boolean): string {
+  const say = isHoldToTalk ? "hold ⌥ and say" : "say";
+  if (kind === "send") return voice ? `Click Send, or ${say} “send it”, “approve it” or “go for it”. You can also say what to change.`
+    : `Only a click sends it. You can still ${say} “stop”, or use Change…`;
+  return voice && kind !== "buy" ? `Click, or ${say} “approve it” or “go for it”.` : `Only a click approves this. You can still ${say} “stop”.`;
 }
+const countdownHint = (phrase: string, isHoldToTalk: boolean) =>
+  `Heard “${phrase}”. ${isHoldToTalk ? "Hold ⌥ and say “stop”, or click Cancel," : "Say “stop” or click Cancel"} if that wasn’t you.`;
 const isPressKey = (event: KeyboardEvent) => event.key === "Enter" || event.key === " ";
 /** Only a click may answer the question, never a key pressed for the app underneath. */
 const ignorePressKeys = (event: KeyboardEvent) => { if (isPressKey(event)) event.preventDefault(); };
@@ -35,7 +40,7 @@ const ignorePressKeys = (event: KeyboardEvent) => { if (isPressKey(event)) event
 const either = (label: string, other: string) => <span className="C-swap"><span data-was aria-hidden="true">{other}</span><span>{label}</span></span>;
 
 /** The question before something that can't be taken back. All its text comes from other apps. */
-export function ScreenCard({ card, countdown, voice, approveInMs, revision, max, visibleSince, painted, send }: Props) {
+export function ScreenCard({ card, countdown, voice, isHoldToTalk, approveInMs, revision, max, visibleSince, painted, send }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const [isEditing, setEditing] = useState(false);
   const [text, setText] = useState("");
@@ -123,7 +128,7 @@ export function ScreenCard({ card, countdown, voice, approveInMs, revision, max,
               {card.kind === "send" && <BtnGhost disabled={isSent} className="C-change" onClick={() => { if (canClick()) edit(true); }}>Change…</BtnGhost>}
             </>}
           </div>
-          <p className={`C-hint${voice ? " is-voice" : ""}`}>{countdown ? `Heard “${countdown.phrase}”. Say “stop” or click Cancel if that wasn’t you.` : hintFor(card.kind, voice)}</p>
+          <p className={`C-hint${voice ? " is-voice" : ""}`}>{countdown ? countdownHint(countdown.phrase, isHoldToTalk) : hintFor(card.kind, voice, isHoldToTalk)}</p>
         </>}
     </div>
   );

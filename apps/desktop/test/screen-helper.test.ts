@@ -42,6 +42,17 @@ describe("screen helper client", () => {
     await helper.close();
   });
 
+  it("passes on what it says about the talk key", async () => {
+    const { helper, channels, events } = fakeHelper();
+    const answer = helper.request("talk_key", { on: true });
+    channels[0]!.line(ready);
+    expect(requests(channels[0]!)).toEqual([{ on: true, type: "talk_key", id: "s1" }]);
+    channels[0]!.line({ type: "talk_key", id: "s1", on: true }); await answer;
+    for (const event of ["talk_down", "talk_up", "talk_cancelled", "key_e"]) channels[0]!.line({ type: "event", event });
+    expect(events).toEqual(["talk_down", "talk_up", "talk_cancelled"]);
+    await helper.close();
+  });
+
   it("matches answers by id", async () => {
     const { helper, channels } = fakeHelper();
     const first = helper.request("permissions", {});

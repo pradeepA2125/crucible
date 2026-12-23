@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 @testable import ScreenCore
 
@@ -91,6 +92,26 @@ final class TakeoverTests: XCTestCase {
         var paused = driving()
         XCTAssertEqual(paused.note(escape, at: 5), .userInput)
         XCTAssertEqual(paused.note(escape, at: 5.3), .stop)
+    }
+
+    func testTalkKeyIsNotTakeoverOnlyWhileItIsOn() {
+        func press(_ code: UInt16, _ flags: CGEventFlags, device: UInt64 = 0, isModifier: Bool = true, isRepeat: Bool = false) -> KeyPress {
+            KeyPress(code: code, isModifier: isModifier, isRepeat: isRepeat, flags: CGEventFlags(rawValue: flags.rawValue | device))
+        }
+        let talk = press(61, .maskAlternate, device: 0x40)
+        XCTAssertNil(talk.userInput(isTalkKeyOn: true))
+        XCTAssertEqual(talk.userInput(isTalkKeyOn: false), letter)
+        // Everything else is the same with the key on: left ⌥, ⌥ with another modifier, and what is typed with it.
+        for isOn in [true, false] {
+            XCTAssertEqual(press(58, .maskAlternate, device: 0x20).userInput(isTalkKeyOn: isOn), letter)
+            XCTAssertEqual(press(61, [.maskAlternate, .maskCommand], device: 0x40).userInput(isTalkKeyOn: isOn), letter)
+            XCTAssertEqual(press(56, [.maskAlternate, .maskShift], device: 0x40).userInput(isTalkKeyOn: isOn), letter)
+            XCTAssertEqual(press(14, .maskAlternate, isModifier: false).userInput(isTalkKeyOn: isOn), letter)
+            XCTAssertEqual(press(53, [], isModifier: false).userInput(isTalkKeyOn: isOn), escape)
+            XCTAssertNil(press(53, [], isModifier: false, isRepeat: true).userInput(isTalkKeyOn: isOn))
+            XCTAssertNil(press(61, []).userInput(isTalkKeyOn: isOn), "letting go")
+            XCTAssertNil(press(57, .maskAlphaShift).userInput(isTalkKeyOn: isOn), "Caps Lock")
+        }
     }
 
     func testEventNames() {

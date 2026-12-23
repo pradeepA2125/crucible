@@ -129,6 +129,16 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(decodeRequest(#"{"type":"halt","id":"h"}"#), .halt(id: "h"))
     }
 
+    func testTheTalkKeyIsTurnedOnAndOff() throws {
+        for isOn in [true, false] {
+            XCTAssertEqual(decodeRequest(#"{"type":"talk_key","id":"t","on":\#(isOn)}"#), .talkKey(id: "t", isOn: isOn))
+            XCTAssertEqual(try object(.talkKey(id: "t", isOn: isOn)), ["type": "talk_key", "id": "t", "on": isOn])
+        }
+        XCTAssertEqual(decodeRequest(#"{"type":"talk_key","id":"t"}"#),
+                       .invalid(id: "t", error: "The talk_key request doesn't say on or off."))
+        XCTAssertEqual(try object(.event(.talkCancelled)), ["type": "event", "event": "talk_cancelled"])
+    }
+
     func testActingAnswersAndEvents() throws {
         XCTAssertEqual(try object(.acted(id: "a1", refusal: nil)), ["type": "acted", "id": "a1", "ok": true])
         let refusal = ActionRefusal(reason: .windowChanged, sentence: "No.")

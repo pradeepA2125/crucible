@@ -1,14 +1,16 @@
 import type { VoiceSessionState } from "../desktop/voice/voiceSession";
 
-export type StagePhase = "Starting" | "Listening" | "Muted" | "Not listening" | "Thinking" | "Speaking";
-/** Whether the voice session can hear: it says Listening only once it can. "muted": it runs, with the microphone closed. */
-export type StageVoice = "starting" | "on" | "muted" | "off";
+export type StagePhase = "Starting" | "Listening" | "Hold ⌥ to talk" | "Muted" | "Not listening" | "Thinking" | "Speaking";
+/** Whether the voice session can hear: it says Listening only once it can. "hold": it will, while the talk
+ *  key or the button is held. "muted": it runs, with the microphone closed. */
+export type StageVoice = "starting" | "on" | "hold" | "muted" | "off";
 
 /** What the pill says. `replying`: a typed request is waiting for its answer. */
 export function stagePhase(state: VoiceSessionState, replying: boolean, voice: StageVoice): StagePhase {
+  if (state.holding) return "Listening";
   if (state.speaking) return "Speaking";
   if (state.deciding || state.pending > 0 || replying) return "Thinking";
-  return voice === "on" ? "Listening" : voice === "muted" ? "Muted" : voice === "starting" ? "Starting" : "Not listening";
+  return voice === "on" ? "Listening" : voice === "hold" ? "Hold ⌥ to talk" : voice === "muted" ? "Muted" : voice === "starting" ? "Starting" : "Not listening";
 }
 
 /** A typed request waits for its answer and the newest line is still the user's: the Stage
@@ -21,7 +23,7 @@ export function typedAcknowledgement(waiting: boolean, latest: { speaker: "you" 
  *  not being decided or answered, no typed request is waiting, and nothing is still playing
  *  (the host finishes synthesising before the renderer finishes playing). */
 export function overlayQuiet(state: VoiceSessionState, typing: boolean): boolean {
-  return !state.capturing && !state.partial.trim() && !state.deciding && state.pending === 0 && !state.speaking && !typing;
+  return !state.capturing && !state.holding && !state.partial.trim() && !state.deciding && state.pending === 0 && !state.speaking && !typing;
 }
 
 /** Sentences in order; text after the last stop is kept as its own piece. */

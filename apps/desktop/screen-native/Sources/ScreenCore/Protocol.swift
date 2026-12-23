@@ -12,6 +12,7 @@ public enum Request: Equatable {
     case drive(id: String, state: DriveState)
     case resume(id: String)
     case halt(id: String)
+    case talkKey(id: String, isOn: Bool)
     case invalid(id: String?, error: String)
 }
 
@@ -21,7 +22,8 @@ public enum DriveState: String, Equatable { case on, resting, off }
 /// What the helper says without being asked.
 public enum HelperEvent: String, Equatable {
     case userInput = "user_input", escTwice = "esc_twice", secureInput = "secure_input",
-         secureInputEnded = "secure_input_ended"
+         secureInputEnded = "secure_input_ended",
+         talkDown = "talk_down", talkUp = "talk_up", talkCancelled = "talk_cancelled"
 }
 
 extension TakeoverEvent {
@@ -51,7 +53,7 @@ public func decodeRequest(_ line: String) -> Request {
             return .invalid(id: id, error: "The hello request has no usable ownPid.")
         }
         return .hello(ownPid: pid)
-    case "permissions", "apps", "observe", "point", "clear", "act", "drive", "resume", "halt":
+    case "permissions", "apps", "observe", "point", "clear", "act", "drive", "resume", "halt", "talk_key":
         guard let id = requireId() else {
             return .invalid(id: nil, error: "The \(type) request has no id.")
         }
@@ -61,6 +63,12 @@ public func decodeRequest(_ line: String) -> Request {
         if type == "resume" { return .resume(id: id) }
         if type == "halt" { return .halt(id: id) }
         if type == "act" { return decodeAct(object, id: id) }
+        if type == "talk_key" {
+            guard let isOn = object["on"] as? Bool else {
+                return .invalid(id: id, error: "The talk_key request doesn't say on or off.")
+            }
+            return .talkKey(id: id, isOn: isOn)
+        }
         if type == "drive" {
             guard let state = (object["state"] as? String).flatMap(DriveState.init(rawValue:)) else {
                 return .invalid(id: id, error: "The drive request has no usable state.")
@@ -157,10 +165,11 @@ public enum Response: Encodable {
     case driving(id: String)
     case resumed(id: String)
     case halted(id: String)
+    case talkKey(id: String, isOn: Bool)
     case event(HelperEvent)
     case error(id: String?, error: String)
 
-    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, groups, truncated, focused, observation, ok, reason, sentence, event, error }
+    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, groups, truncated, focused, observation, ok, reason, sentence, event, on, error }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
@@ -192,6 +201,8 @@ public enum Response: Encodable {
             try c.encode("resumed", forKey: .type); try c.encode(id, forKey: .id)
         case let .halted(id):
             try c.encode("halted", forKey: .type); try c.encode(id, forKey: .id)
+        case let .talkKey(id, isOn):
+            try c.encode("talk_key", forKey: .type); try c.encode(id, forKey: .id); try c.encode(isOn, forKey: .on)
         case let .event(event):
             try c.encode("event", forKey: .type); try c.encode(event.rawValue, forKey: .event)
         case let .error(id, error):
@@ -205,7 +216,7 @@ public enum Response: Encodable {
         case .ready, .event: return nil
         case let .permissions(id, _), let .apps(id, _), let .observation(id, _, _, _, _, _, _, _),
              let .pointed(id), let .cleared(id), let .acted(id, _), let .driving(id), let .resumed(id),
-             let .halted(id): return id
+             let .halted(id), let .talkKey(id, _): return id
         case let .error(id, _): return id
         }
     }

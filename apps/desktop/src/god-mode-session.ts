@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { VoiceThread } from "./voice/host.js";
 import type { BackendReply, RequestOptions } from "./driver/bridge.js";
 import { stepText, type DriverStep } from "./driver/steps.js";
-import { pickTileThread, type GodModeHistoryMessage, type ProjectFeed } from "./god-mode-protocol.js";
+import { pickTileThread, type GodModeChoices, type GodModeHistoryMessage, type ProjectFeed } from "./god-mode-protocol.js";
 import { ANNOUNCE_BATCH_MS, ANNOUNCE_MAX_AGE_MS, AnnouncementDetector, announcementText, stillTrue,
   type AnnouncementEvent } from "./driver/announcements.js";
 
@@ -47,6 +47,11 @@ export interface GodModeSessionPorts {
   /** The project and chat the main window shows (only consulted while the Bar is up). */
   onScreen(): { projectId: string; threadId: string | null } | null;
   now(): number;
+  /** The user's setting: always listening, or only while the talk key is held. */
+  microphone(): GodModeChoices["microphone"];
+  /** Whether the talk key means talking now. Told again and again, so a helper that stopped is asked
+   *  once more; off ends a hold. */
+  followTalkKey(isWanted: boolean): void;
 }
 
 const STARTING = "God mode is starting.";
@@ -149,9 +154,13 @@ export class GodModeSession {
     await this.refresh();
   }
 
+  /** The setting was changed; the running session goes by it at once. */
+  microphoneChanged(): void { this.publish(); }
+
   leave(): void {
     if (this.mode() === "off") return;
     ++this.epoch;
+    this.ports.followTalkKey(false);
     this.stopFeed?.(); this.stopFeed = undefined;
     this.ports.endVoice();
     // A screen task outlives the turn that started it: otherwise it goes on in the user's apps after
@@ -259,7 +268,10 @@ export class GodModeSession {
   private publish(): void {
     const mode = this.mode();
     if (mode === "off") return;
-    this.ports.view.post({ type: "godMode/state", mode, driverThreadId: this.driverThreadId, unavailable: this.unavailable,
+    const microphone = this.ports.microphone();
+    // Before the state, so that a hold ends as a hold and not as something said to an open microphone.
+    this.ports.followTalkKey(microphone === "hold");
+    this.ports.view.post({ type: "godMode/state", microphone, mode, driverThreadId: this.driverThreadId, unavailable: this.unavailable,
       projects: this.projects, discussed: this.ports.feed.discussed(), notice: this.notice, busy: this.busy, step: this.step,
       announcements: this.announcing });
   }

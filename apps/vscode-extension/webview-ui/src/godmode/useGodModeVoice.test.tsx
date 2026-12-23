@@ -27,8 +27,8 @@ function bridgeOf(status: Record<string, unknown> = READY) {
   return { bridge, emit: (event: VoiceEvent) => act(() => { listener?.(event); }),
     sent: (type: VoiceCommand["type"]) => (bridge.request as ReturnType<typeof vi.fn>).mock.calls.map(([command]) => command as VoiceCommand).filter(command => command.type === type) };
 }
-function Host({ bridge, threadId, project }: { bridge: VoiceBridge; threadId: string | null; project: string }) {
-  const voice = useGodModeVoice({ bridge, threadId });
+function Host({ bridge, threadId, project, microphone = "open" }: { bridge: VoiceBridge; threadId: string | null; project: string; microphone?: "open" | "hold" }) {
+  const voice = useGodModeVoice({ bridge, threadId, microphone });
   return <div data-project={project}>
     <span data-testid="active">{String(voice?.active ?? false)}</span>
     <span data-testid="spoken">{voice?.spoken?.text ?? ""}</span>
@@ -73,6 +73,14 @@ describe("useGodModeVoice", () => {
     await waitFor(() => expect(screen.getByTestId("active")).toHaveTextContent("true"));
     // Push-to-talk closes the microphone until a key is held; hands-free never does.
     expect(audio.microphone).not.toContain(false);
+  });
+
+  it("set to hold, it is closed from the start, whatever a conversation's microphone does", async () => {
+    writeMicrophoneMode("hands-free");
+    const h = bridgeOf(); render(<Host bridge={h.bridge} threadId="chat-00000000aaaa" project="a" microphone="hold" />);
+    await waitFor(() => expect(h.sent("listening")).toHaveLength(1)); // the card's hint: ready to be talked to
+    act(() => { writeMicrophoneMode("push-to-talk"); writeMicrophoneMode("hands-free"); });
+    expect(audio.microphone).toContain(false); expect(audio.microphone).not.toContain(true);
   });
 
   it("follows what Crucible is saying, sentence by sentence", async () => {

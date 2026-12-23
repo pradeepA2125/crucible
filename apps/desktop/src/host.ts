@@ -61,6 +61,8 @@ export interface HostPorts {
   screenSurface?: ScreenSurface;
   /** The user's setting: spoken words may approve a card. Off without it. */
   voiceApproval?(): boolean;
+  /** The user's setting: god mode hears only while the talk key is held. */
+  isHoldToTalk?(): boolean;
 }
 /** Until the app gives a surface nothing is shown, and a task must not wait for a card nobody sees. */
 const NO_SURFACE: ScreenSurface = { status: () => {}, card: view => { if(view)throw new Error("There is nothing to show the card with."); } };
@@ -149,7 +151,7 @@ export function createProjectHost(ports: HostPorts) {
   let screenHelper: ScreenHelper | null = null;
   const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.(event => screenControl.onHelperEvent(event)) ?? null;
   const screenControl = new ScreenControl({ helper: openScreen, log: ports.log, surface: ports.screenSurface ?? NO_SURFACE,
-    voiceApproval: () => ports.voiceApproval?.() ?? false,
+    voiceApproval: () => ports.voiceApproval?.() ?? false, isHoldToTalk: () => ports.isHoldToTalk?.() ?? false,
     post: (path, body) => driverPort().request("POST", path, { body }) });
   const screenPoller = driver ? new DriverPoller({ ...pollerPorts((op, args) => screenControl.handle(op, args)),
     overtakes,
@@ -491,6 +493,13 @@ export function createProjectHost(ports: HostPorts) {
     providerSetup, adoptProvider, runtimeReady: () => runtime.isInstalled() && !runtimeUpdate(),
     driverPort, godModePolling: () => poller?.running ?? false,
     screenAccess: () => readScreenAccess(openScreen()), screenControl,
+    /** Have the screen helper watch the talk key, or stop. Rejects when it can't. */
+    watchTalkKey: async (on: boolean) => {
+      if(!on && !screenHelper?.running)return;
+      const helper=openScreen();
+      if(!helper)throw new Error("This build has no screen helper.");
+      await helper.request("talk_key",{on});
+    },
     /** The user left god mode. A driver that isn't running has no task to stop. */
     stopScreen: async () => { if(backendURL)await screenControl.stop(); else screenControl.end(); },
     voiceThread, driverThreadId, driverVoiceThread,

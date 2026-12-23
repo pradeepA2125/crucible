@@ -38,7 +38,11 @@ export interface GodModeState {
   step: string;
   /** God mode speaks up when chats finish or wait; false after "be quiet" (plan 6). */
   announcements: boolean;
+  /** Always listening, or only while the talk key or the button is held. */
+  microphone: GodModeChoices["microphone"];
 }
+/** The talk key. Sent only while `microphone` is "hold". */
+export interface GodModeTalk { phase: "down" | "up" | "cancelled" }
 export interface GodModeHistoryMessage { id: string; role: "user" | "agent"; text: string }
 /** `newest` and `older` answer the overlay's requests for the saved exchange (`nextBefore` is
  *  the cursor for the page before it, null at the start); `live` is a typed request and its
@@ -113,9 +117,9 @@ export function godModeBounds(mode: "stage" | "bar", frame: GodModeFrame, window
  *  as in a build without the screen helper. */
 export type ScreenAccess = "granted" | "missing" | "unavailable";
 /** `voiceApproval`: spoken words may approve a card. `microphone`: always listening, or only while
- *  the talk key is held. `voiceApprovalError`: why the last change will not last; else empty.
+ *  the talk key is held. The errors: why the last change of each will not last; else empty.
  *  Also sent by itself as `desktop/godModeChoices`, the answer to a change. */
-export interface GodModeChoices { voiceApproval: boolean; microphone: "open" | "hold"; voiceApprovalError: string }
+export interface GodModeChoices { voiceApproval: boolean; microphone: "open" | "hold"; voiceApprovalError: string; microphoneError: string }
 /** Settings › God mode. `copyFrom` is the open project whose provider god mode may use. */
 export interface GodModeSettings extends GodModeChoices {
   enabled: boolean; runtime: boolean; provider: { backend: string; model: string } | null;

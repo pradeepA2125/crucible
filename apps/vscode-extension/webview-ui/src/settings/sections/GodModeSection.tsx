@@ -5,6 +5,7 @@ import { CardShell } from "../../components/shared/CardShell";
 import { Switch } from "../../components/shared/Switch";
 import { vscode } from "../../vscodeApi";
 import { SectionHeader } from "../SectionHeader";
+import { FIELD } from "../ui";
 import { VoiceApprovalDialog } from "./VoiceApprovalDialog";
 
 const post = (message: Record<string, unknown>) => vscode.postMessage(message as never);
@@ -75,6 +76,20 @@ export function GodModeSection() {
         <div className="grid gap-3 p-3 text-meta text-text-2">
           <p>If Crucible is already listed and switched on, select it, remove it with −, add it again, then reopen Crucible.</p>
           <div className="flex flex-wrap gap-2"><BtnPrimary onClick={() => post({ type: "desktop/godModeOpenScreenAccess" })}>Open Accessibility settings</BtnPrimary></div>
+        </div>
+      </CardShell>
+    </div>}
+    {settings && <div className="mt-3">
+      <CardShell icon="waveform" title="Microphone">
+        <div className="grid gap-2 px-3 pb-3 text-meta text-text-2">
+          {/* Shows what the app says is stored, as the switch below does. */}
+          <select className={FIELD} aria-label="Microphone" value={settings.microphone}
+            onChange={event => post({ type: "desktop/godModeSettingsChange", microphone: event.target.value })}>
+            <option value="open">Always listening</option>
+            <option value="hold">Only while I hold ⌥ (right Option)</option>
+          </select>
+          {settings.screenAccess === "missing" && <p>The key works only while Crucible is in front until Accessibility is on.</p>}
+          {settings.microphoneError && <p role="alert" style={{ color: "var(--danger)" }}>{settings.microphoneError}</p>}
         </div>
       </CardShell>
     </div>}

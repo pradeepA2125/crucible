@@ -11,7 +11,7 @@ const DELETE: Card = { ...SEND, kind: "delete", title: "Delete 3 items?", approv
 
 const post = (message: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: message })); });
 const show = (card: Card | null, revision = 1, more: Partial<CardMessage> = {}) =>
-  post({ type: "screen/card", revision, card, max: { width: 400, height: 480 }, countdown: null, voice: false, approveInMs: 0, ...more });
+  post({ type: "screen/card", revision, card, max: { width: 400, height: 480 }, countdown: null, voice: false, isHoldToTalk: false, approveInMs: 0, ...more });
 const visible = (revision = 1) => post({ type: "screen/visible", revision });
 const pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const button = (name: string) => screen.getByRole("button", { name });
@@ -231,6 +231,16 @@ describe("ScreenCard, approved by voice", () => {
     count(); visible(2); pass(1_000); fireEvent.click(button("Cancel"));
     show(SEND, 3, { voice: true }); visible(3); pass(599); fireEvent.click(button("Send"));
     expect(sent("screen/approve")).toHaveLength(0);
+  });
+
+  it("the hint names the key while it has to be held, a countdown's stop too", () => {
+    const hold = { isHoldToTalk: true };
+    show(SEND, 1, { voice: true, ...hold }); expect(screen.getByText("Click Send, or hold ⌥ and say “send it”, “approve it” or “go for it”. You can also say what to change.")).toBeInTheDocument();
+    show(DELETE, 2, { voice: true, ...hold }); expect(screen.getByText("Click, or hold ⌥ and say “approve it” or “go for it”.")).toBeInTheDocument();
+    show(SEND, 3, hold); expect(screen.getByText("Only a click sends it. You can still hold ⌥ and say “stop”, or use Change…")).toBeInTheDocument();
+    show(DELETE, 4, hold); expect(screen.getByText("Only a click approves this. You can still hold ⌥ and say “stop”.")).toBeInTheDocument();
+    show(SEND, 5, { voice: true, ...hold, countdown: { left: 3, phrase: "send it", doing: "Sending" } });
+    expect(screen.getByText("Heard “send it”. Hold ⌥ and say “stop”, or click Cancel, if that wasn’t you.")).toBeInTheDocument();
   });
 
   it("the hint names voice only when it is on, and never on a card that buys", () => {

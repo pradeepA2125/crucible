@@ -91,7 +91,7 @@ describe("Settings › God mode", () => {
 
 describe("Settings › God mode › Approve by voice", () => {
   const choices = (patch: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", {
-    data: { type: "desktop/godModeChoices", voiceApproval: false, microphone: "open", voiceApprovalError: "", ...patch } })); });
+    data: { type: "desktop/godModeChoices", voiceApproval: false, microphone: "open", voiceApprovalError: "", microphoneError: "", ...patch } })); });
   const changes = () => post.mock.calls.map(([message]) => message).filter(message => message.type === "desktop/godModeSettingsChange");
   const toggle = () => screen.getByRole("switch", { name: "Approve by voice" });
   const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
@@ -149,8 +149,27 @@ describe("Settings › God mode › Approve by voice", () => {
     choices({}); expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("shows no choice of microphone yet", () => {
-    render(<GodModeSection />); settings({ microphone: "hold" });
-    expect(document.body).not.toHaveTextContent(/microphone|hold/i);
+  const microphone = () => screen.getByRole("combobox", { name: "Microphone" });
+
+  it("the microphone: always listening, or only while ⌥ is held; shown as the app has it", () => {
+    render(<GodModeSection />); settings();
+    expect(microphone()).toHaveDisplayValue("Always listening");
+    expect(within(microphone()).getAllByRole("option").map(option => option.textContent)).toEqual(["Always listening", "Only while I hold ⌥ (right Option)"]);
+    fireEvent.change(microphone(), { target: { value: "hold" } });
+    expect(changes()).toEqual([{ type: "desktop/godModeSettingsChange", microphone: "hold" }]);
+    expect(microphone()).toHaveDisplayValue("Always listening"); // until the app says so
+    choices({ microphone: "hold" }); expect(microphone()).toHaveDisplayValue("Only while I hold ⌥ (right Option)");
+  });
+
+  it("says where the key works while Accessibility is off", () => {
+    const line = "The key works only while Crucible is in front until Accessibility is on.";
+    render(<GodModeSection />); settings({ screenAccess: "missing" }); expect(screen.getByText(line)).toBeInTheDocument();
+    settings({ screenAccess: "granted" }); expect(screen.queryByText(line)).toBeNull();
+  });
+
+  it("a microphone choice that could not be saved says so in its own card", () => {
+    render(<GodModeSection />); settings(); choices({ microphoneError: "The change could not be saved." });
+    expect(within(microphone().closest(".mt-3") as HTMLElement).getByRole("alert")).toHaveTextContent("The change could not be saved.");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 });
