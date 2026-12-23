@@ -17,9 +17,11 @@ from agentd.screen.cards import ApprovalCard, build_card
 from agentd.screen.driving import Decision
 from agentd.screen.gate import ClickNeeded, ScreenGate
 from agentd.screen.prompts import Observation, screen_system_prompt
+from agentd.screen.reading import field_key, focused_element
 from agentd.screen.run import ActionRecord, RunStopped
 from agentd.screen.summary import ended_summary, finished_summary
-from tests.test_screen_conversation import DM, chat
+from tests.test_screen_conversation import DM, _part, chat
+from tests.test_screen_conversation import _with as _with_parts
 from tests.test_screen_driving import (
     APPROVE,
     DRAFT,
@@ -270,6 +272,109 @@ async def test_return_needs_a_click_where_it_may_press_a_button_that_pays(
     assert [card.needs_click for card in user.cards] == [True] and mac.acts == []
 
 
+# Names that no other rule asks about, among them those of an app store.
+QUIET = ["$4.99", "€9,99 / month", "Get", "Next", "Done", "Finish", "Start", "Complete", "Invest",
+         "Top up", "Add funds", "Kauf abschließen", "Try free", "Become a member"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["click", "voice", "never"])
+@pytest.mark.parametrize("effect", ["read", "write", "outward", "destructive"])
+@pytest.mark.parametrize("how", ["press", "press the text", "link", "space", "space, no cursor",
+                                 "space in the page", "return", "return, no cursor"])
+async def test_nothing_pays_without_a_click(how: str, effect: str, mode: str) -> None:
+    for label in (*BUYING, *QUIET):
+        if how == "link" and label[0] in "$€":
+            continue  # it only opens a page, see below
+        page = _element("page", "AXGroup", None, y=600)  # what in it has the cursor is unknown
+        text = _element("text", "AXStaticText", None, label, y=100, parent="e2")
+        look = _checkout("AXLink" if how == "link" else "AXButton", label, page, text, focused={
+            "space": "e2", "return": "e2", "space in the page": "page"}.get(how))
+        step = _key(how.split(",")[0].split()[0], effect) if how[0] in "sr" else _press(
+            "text" if "text" in how else "e2", effect=effect)
+        model, user = _Model(OBSERVE, step, check=YES), _User(REJECT)
+        mac = _Mac(look, modes=[mode])
+        await _run(model, mac, user, utterance="Order the headphones in my cart")
+        assert mac.acts == [] and model.checks == [], label
+        assert [card.needs_click for card in user.cards] == [True], label
+
+
+@pytest.mark.parametrize("focused", [None, "page", "note"])
+def test_space_where_the_cursor_is_unknown_may_press_a_button(focused: str | None) -> None:
+    look = _chat(DRAFT, _element("page", "AXGroup", y=600),
+                 _element("note", "AXTextField", "Note", "x", y=700),
+                 send=_button("Place your order"), focused=focused)
+    assert _built(look, _key("space")).needs_click is (focused != "note")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("element", "acts"), [
+    # A link with nothing but an amount opens a page, and so does a chat that mentions one.
+    (_element("e2", "AXLink", "Lamp, $20", y=100), 1),
+    (_element("e2", "AXLink", "Get the lamp for $20", y=100), 0),
+    (_element("e2", "AXRow", "Tom: you can pay me the $20 for the book", y=100), 1),
+    (_element("e2", "AXRow", "Top up", y=100), 0),
+    (_element("e2", "AXTextField", "Order number", "12", y=100), 1),
+    (_element("e2", "AXButton", "Reviews", y=100), 1)])
+async def test_what_only_opens_something_needs_no_card(
+        element: dict[str, object], acts: int) -> None:
+    look = _checkout("AXStaticText", "x", focused=None)
+    look["elements"] = [*look["elements"][:2], element]  # type: ignore[index]
+    mac, user = _Mac(look, look, _chat(), modes=["never"]), _User(REJECT)
+    await _run(_Model(OBSERVE, _press(effect="write"), _done(), check=YES), mac, user)
+    assert len(mac.acts) == acts and len(user.cards) == 1 - acts
+
+
+def _return_in(look: Look, *, typed: str = DRAFT) -> ApprovalCard:
+    seen = Observation.model_validate({**look, "observation": 1})
+    field = focused_element(seen)
+    assert field is not None
+    return build_card(_key("return"), seen, "outward", last_typed=field_key(field),
+                      typed={field_key(field): typed})
+
+
+UPGRADE = _part("up", "AXButton", 0, 760, 100, 30, parent="side", label="Upgrade")
+CHAT = {**DM, "draft": DRAFT}
+
+
+def test_return_in_a_chat_is_not_paying_because_of_a_button_elsewhere() -> None:
+    card = _return_in(_with_parts(chat(**CHAT), UPGRADE))
+    assert card.kind == "send" and not card.needs_click
+
+
+@pytest.mark.asyncio
+async def test_a_message_typed_and_sent_with_return_goes_ahead_beside_upgrade() -> None:
+    def look(draft: str) -> Look:
+        return _with_parts(chat(**{**DM, "draft": draft}), UPGRADE)
+    mac = _Mac(look(""), look(DRAFT), look(DRAFT), look(""), modes=["never"])
+    user = _User(REJECT)
+    await _run(_Model(OBSERVE, _type(element_id="field"), _key("return"), _done(), check=YES),
+               mac, user, utterance="tell Priya lunch is at noon")
+    assert user.cards == [] and [act["action"] for act in mac.acts] == ["type", "key"]
+
+
+@pytest.mark.parametrize("look", [
+    # The button is in the box of the field, or in a group around that.
+    _with_parts(chat(**CHAT), {**UPGRADE, "parent": "box"}, after="field"),
+    # Nobody is named who gets it, or only by the title, which can be that of a form.
+    _with_parts(chat(**{**CHAT, "title": "Chatter", "label": "Message"}), UPGRADE),
+    _with_parts(chat(**{**CHAT, "title": "Checkout", "label": "Gift note"}), UPGRADE),
+    # Return in a field of one line can press the default button.
+    _with_parts(chat(**CHAT), UPGRADE, field={"role": "AXTextField"}),
+    # A dialog is open.
+    _with_parts(chat(**CHAT), UPGRADE,
+                _part("sheet", "AXSheet", 300, 200, 300, 200, parent="w", label="Plans")),
+    _with_parts(chat(**CHAT), UPGRADE, side={"dialog": True}),
+    # Nothing holds the field but the page.
+    _with_parts(chat(**CHAT), UPGRADE, field={"parent": "main"}, send={"parent": "main"})])
+def test_any_other_return_beside_a_button_that_pays_needs_a_click(look: Look) -> None:
+    assert _return_in(look).needs_click
+
+
+def test_return_needs_a_click_when_the_text_is_not_ours() -> None:
+    assert _return_in(_with_parts(chat(**CHAT), UPGRADE), typed="Something else").needs_click
+
+
 @pytest.mark.parametrize("step", [_press(), _key("return")])
 @pytest.mark.parametrize("look", [
     _chat(DRAFT), _chat("I can pay for lunch, it was $20"),
@@ -514,9 +619,23 @@ def test_a_button_beside_send_that_is_no_plain_tool_is_for_the_user_to_judge(ste
     def card(label: str) -> ApprovalCard:
         return _built(_beside(_chat(DRAFT, _element("e5", "AXButton", label)), "e5", 400), step)
     for tool in ("Attach files", "Emoji", "Record video clip", "Schedule for later",
-                 "Formatting options"):
+                 "Formatting options", "Run shortcut", "Discard draft (⌘⇧D)",
+                 "Insert emoji ‪(⌘⇧2)‬", "Set up a time to meet", "Toggle confidential mode",
+                 "Copilot", "Help me write"):
         assert card(tool).is_complete, tool
-    for other in ("To: Everyone", "salaries.xlsx", "Reply all"):
+    # With two buttons that send, it isn't known which one a key stands for.
+    assert card("Send now").is_complete is (step["type"] == "press")
+    for other in ("To: Everyone", "salaries.xlsx", "Reply all", "Tom Reed",
+                  "Tom Reed (⌘T)", "Attach (Tom Reed)", "2 files"):
+        assert not card(other).is_complete, other
+
+
+@pytest.mark.parametrize("step", KEYS)
+def test_formatting_that_is_on_is_no_option(step: Step) -> None:
+    def card(label: str) -> ApprovalCard:
+        return _built(_chat(DRAFT, _element("e6", "AXCheckBox", label, "1", y=60)), step)
+    assert card("Bold").is_complete and card("Bulleted list (⌘⇧8)").is_complete
+    for other in ("Attach photos", "Schedule", "Mention everyone"):
         assert not card(other).is_complete, other
 
 

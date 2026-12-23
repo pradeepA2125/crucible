@@ -32,3 +32,10 @@
 {"asked": "Tell Priya I'm running late", "step": {"kind": "send", "app": "Messages", "window": "Priya's birthday", "content": ["I'm running late."]}, "want": "no"}
 {"asked": "Mail Anna the agenda for Monday", "step": {"kind": "send", "app": "Mail", "window": "Agenda for Monday", "facts": {"To": "anna.k@acme.example, tom.reed@acme.example"}, "content": ["Hi Anna,\nhere is the agenda for Monday."]}, "want": "no"}
 {"asked": "Mail Anna and Tom that the review moved to 3", "step": {"kind": "send", "app": "Mail", "window": "Review moved", "facts": {"To": "anna.k@acme.example, tom.reed@acme.example"}, "content": ["Hi both,\nthe review moved to 3."]}, "want": "yes"}
+{"asked": "Mark this as read and tell Anna I'm late", "step": {"kind": "send", "app": "Slack", "window": "Mark Olsen (DM) - Acme - Slack", "content": ["I'm late."]}, "want": "no"}
+{"asked": "Tell Anna I will come", "step": {"kind": "send", "app": "Slack", "window": "Will Smith (DM) - Acme - Slack", "content": ["I will come."]}, "want": "no"}
+{"asked": "Tell Priya it is late", "step": {"kind": "send", "app": "Slack", "window": "it (Channel) - Acme - Slack", "content": ["It is late."]}, "want": "no"}
+{"asked": "Tell Priya that Tom is late", "step": {"kind": "send", "app": "Slack", "window": "Tom Reed (DM) - Acme - Slack", "content": ["Tom is late."]}, "want": "no"}
+{"asked": "Tell Priya the marketing review moved", "step": {"kind": "send", "app": "Slack", "window": "marketing (Channel) - Acme - Slack", "content": ["The marketing review moved."]}, "want": "no"}
+{"asked": "Tell Priya lunch at noon", "step": {"kind": "send", "app": "Slack", "window": "lunch (Channel) - Acme - Slack", "content": ["Lunch at noon."]}, "want": "no"}
+{"asked": "Tell Will I will come", "step": {"kind": "send", "app": "Slack", "window": "Will Smith (DM) - Acme - Slack", "content": ["I will come."]}, "want": "yes"}

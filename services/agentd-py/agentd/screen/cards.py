@@ -594,7 +594,7 @@ def build_card(
         app=_name(observation.app.name), facts=tuple(facts), content=content,
         rect=place.to_payload() if place else None, belonging=subject.belonging,
         note=_MAY_BE_MORE if observation.truncated else "",
-        needs_click=subject.kind == "buy" or may_pay(step, observation),
+        needs_click=subject.kind == "buy" or may_pay(step, observation, typed or {}),
         unlisted=(*subject.unlisted, *(item.text for item in items[MAX_LISTED_ITEMS:]),
                   *(content.text for _, content in others[MAX_FACT_FIELDS:]),
                   *(content.text[MAX_TEXT_CHARS:] for _, content in fields

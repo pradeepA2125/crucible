@@ -16,8 +16,9 @@ export const cardView = z.object({
   rect: screenRect.strict().nullable(),
   /** Shown above the content; empty when there is nothing to say. */
   note: z.string(),
-  /** It may pay for something: only a click counts, whatever kind it is worded as. */
-  needs_click: z.boolean(),
+  /** It may pay for something: only a click counts, whatever kind it is worded as. So it does when an
+   *  older backend doesn't say. */
+  needs_click: z.boolean().default(true),
 }).strict();
 
 export type ScreenRect = z.infer<typeof screenRect>;

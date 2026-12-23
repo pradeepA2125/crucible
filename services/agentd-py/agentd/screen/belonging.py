@@ -12,6 +12,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 
+from agentd.screen.effects import is_formatting
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     CONTROL_ROLES,
@@ -571,7 +572,7 @@ class _Search:
         name = one_line(element.label or " ".join(texts_inside(self._look, element)))
         state = "ticked" if is_ticked else "not ticked"
         return (_Text(element, f"{name or 'An option'} ({state})", is_status=False,
-                      is_ticked=is_ticked),)
+                      is_ticked=is_ticked and not (self._is_message and is_formatting(name))),)
 
     def _texts(self, elements: Iterable[Element]) -> list[_Text]:
         return [text for element in elements for text in self._text(element)]
@@ -725,6 +726,26 @@ def belongings_of(
         for id, own in found.items()}
 
 
+def groups_around(look: Observation, field: Element) -> list[list[Element]]:
+    """The groups that hold more than the field, the smallest first, each with all that is in it.
+    None that is a page or most of the window: that says nothing about the field."""
+    grouped = with_groups(look)
+    own = element_by_id(grouped, field.id)
+    if own is None:
+        return []
+    holders = elements_around(grouped, own)[::-1]
+    is_field = {own.id, *(each.id for each in (*holders, *elements_inside(grouped, own)))}
+    groups = []
+    for holder in holders:
+        inside = elements_inside(grouped, holder)
+        if all(part.id in is_field for part in inside):
+            continue
+        if holder.role in _PAGE_ROLES or _covers_half(grouped, holder):
+            break
+        groups.append([holder, *inside])
+    return groups
+
+
 def around_field(
     look: Observation, field: Element, is_command: Callable[[Element], bool],
 ) -> Belonging:
@@ -733,12 +754,9 @@ def around_field(
     grouped = with_groups(look)
     own = element_by_id(grouped, field.id)
     assert own is not None
-    control, holders = own, elements_around(grouped, own)[::-1]
-    is_field = {own.id, *(each.id for each in (*holders, *elements_inside(grouped, own)))}
-    for holder in holders:
-        if any(part.id not in is_field for part in elements_inside(grouped, holder)):
-            if holder.role in _PAGE_ROLES or _covers_half(grouped, holder):
-                break
+    control, groups = own, {group[0].id for group in groups_around(look, field)}
+    for holder in elements_around(grouped, own)[::-1]:
+        if holder.id in groups:
             return belongings_of(
                 grouped, [control], field, is_command, is_message=True)[control.id]
         control = holder

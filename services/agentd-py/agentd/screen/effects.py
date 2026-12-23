@@ -170,7 +170,16 @@ _EDITING_FILLERS = frozenset((
 _TOOL_WORDS = frozenset((
     "send schedule for later more options formatting record video audio voice clip message "
     "microphone camera sticker stickers shortcuts run using drive signature discard draft delete "
-    "cancel dictate dictation shift enter ctrl cmd").split())
+    "cancel dictate dictation shift enter ctrl cmd now run shortcut set up time meet meeting "
+    "confidential mode copilot help me write app apps loop component components workflow "
+    "workflows create compose actions delivery insert").split())
+# A tick on one of these changes how the message looks, not what it says or who gets it.
+_FORMATTING_WORDS = frozenset((
+    "bold italic underline strikethrough list lists checklist quote blockquote code font fonts "
+    "color colour highlight format formatting").split())
+_SHORTCUT = re.compile(
+    r"\((?=[^()]*(?:[⌘⇧⌥⌃↩⏎]|\b(?:ctrl|cmd|alt|shift|option|enter)\b))"
+    r"(?:[⌘⇧⌥⌃↩⏎+\s]|\b(?:ctrl|cmd|alt|shift|option|enter|return|\w)\b)*\)\s*$", re.IGNORECASE)
 
 _FILE_NAME = re.compile(r".{0,60}\S\.[a-z][a-z0-9]{1,4}", re.IGNORECASE)
 
@@ -327,10 +336,17 @@ def _only_edits(text: str) -> bool:
     return bool(words & _EDITING_WORDS) and words <= _EDITING_WORDS | _EDITING_FILLERS
 
 
+def is_formatting(name: str) -> bool:
+    words = set(_words(_SHORTCUT.sub("", _plain(name))))
+    return bool(words & _FORMATTING_WORDS) and words <= _FORMATTING_WORDS | _EDITING_FILLERS
+
+
 def is_plain_tool(name: str) -> bool:
-    """Whether a button beside Send only helps to write: it says nothing about who gets the
-    message, nor about what goes with it."""
-    return set(_words(name)) <= _EDITING_WORDS | _EDITING_FILLERS | _TOOL_WORDS
+    """Whether a button beside Send is known to be a tool. It does nothing until it is pressed, so
+    it only matters when its name can say who gets the message or what goes with it: a person, a
+    file. Whatever isn't a known tool may be that. What pressing it does is judged elsewhere."""
+    words = set(_words(_SHORTCUT.sub("", _plain(name))))
+    return words <= _EDITING_WORDS | _EDITING_FILLERS | _TOOL_WORDS
 
 
 def _is_file_name(text: str) -> bool:
@@ -481,6 +497,15 @@ def texts_pressed(observation: Observation, element: Element) -> list[str]:
                 *_holders(observation, element)]
     return [text for each in hit
             for text in (*control_names(each), *_captions(observation, each))]
+
+
+def controls_pressed(observation: Observation, element: Element) -> list[Element]:
+    """The control itself, or for anything else those that a press on it can end up on."""
+    return [element] if element.role in _CONTROL_ROLES else _controls_hit(observation, element)
+
+
+def is_row(element: Element) -> bool:
+    return element.role in _ROW_ROLES
 
 
 def _covers(element: Element, point: Point | None) -> bool:

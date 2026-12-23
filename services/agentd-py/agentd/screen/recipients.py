@@ -11,7 +11,10 @@ from collections.abc import Collection, Sequence
 
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
+    PRESSABLE_ROLES,
     SEARCH_FIELD_ROLE,
+    elements_around,
+    elements_inside,
     focused_element,
     is_address_bar,
     is_editable,
@@ -41,8 +44,18 @@ _GENERIC_WORDS = frozenset((
     "messaggio invia scrivi scrivere un canale gruppo "
     "发送给 发送 消息 发消息给 メッセージ").split())
 _MYSELF = frozenset("me myself mir mich moi mí mim io".split())
-_SEPARATORS = re.compile(r"[,;&+\n、，；]|\s(?:and|und|et|y|e)\s", re.IGNORECASE)
-_TITLE_END = re.compile(r"\s[-–—|•·]\s|\s\(")
+# A hyphen within a name ("Anne-Marie") is none of them.
+_SEPARATORS = re.compile(
+    r"[,;&+/|•·\n、，；]|\s(?:[-–—]|and|und|et|y|e|or|with|mit|avec|con|com|in)\s", re.IGNORECASE)
+_WORKSPACE = re.compile(r"\(([^()]*)\)(?:\s[-–—]\s.*)?$")
+_REPLY_WORDS = frozenset((
+    "reply comment thread antwort antworten kommentar kommentieren répondre commenter responder "
+    "comentar rispondi rispondere commenta").split())
+_MESSAGE_WORDS = _REPLY_WORDS | frozenset(
+    "message nachricht mensaje mensagem messaggio 发送给 发消息给".split())
+_RECIPIENT_TEXT = re.compile(
+    r"\s*(?:(?P<label>to|cc|bcc|an|kopie|blindkopie|à|para)\s*[:：]|(?P<bare>cc|bcc)\b(?!\s*/)"
+    r")(?P<who>[^\n]*)", re.IGNORECASE)
 _ADDRESS = re.compile(r"[^\s<>,;\"']+@[^\s<>,;\"']+")
 _ACCENTS = re.compile("[\u0300-\u036f]")
 
@@ -80,18 +93,31 @@ def _is_named(recipient: str, said: _Said) -> bool:
                for word in _names(text))
 
 
+def says_who_gets_it(look: Observation, field: Element) -> bool:
+    """Whether a field for recipients or the label of the message field ("Message Priya") names
+    somebody. The title alone can be that of a form."""
+    if any(_holds_recipients(each) for each in look.elements if is_editable(each)):
+        return bool(_recipients(look, is_message=True))
+    return bool(set(_words(field.label or "")) & _MESSAGE_WORDS
+                and _names(field.label or "") - _names(look.app.name))
+
+
 def _recipients(look: Observation, *, is_message: bool) -> list[str]:
-    """Empty when they can't be read."""
+    """Everybody and every place that the window names as getting it. Empty when they can't be
+    read."""
     fields = [each for each in look.elements if is_editable(each) and not each.secure]
     named = [each for each in fields if _holds_recipients(each)]
+    in_texts = _recipients_in_texts(look, named)
+    if in_texts is None:
+        return []
     if named:
         contents = [read_field(look, each) for each in named]
         if not all(content.is_complete for content in contents):
             return []
-        return _split("\n".join(content.text for content in contents))
+        in_fields = _split("\n".join(content.text for content in contents))
+        return [*in_fields, *in_texts] if in_fields else []
     if not is_message or any(set(_words(each.label or "")) & _SUBJECT_LABELS for each in fields):
         return []
-    app = _names(look.app.name)
     written = focused_element(look)
     label = written.label if written is not None and _is_message_field(look, written) else None
     if label is None:
@@ -100,10 +126,48 @@ def _recipients(look: Observation, *, is_message: bool) -> list[str]:
     title = one_line(without_unread_count(look.window.title or ""))
     if _REPLY_TITLE.match(title):
         title = ""
-    for text in (label or "", _TITLE_END.split(title)[0]):
-        if _names(text) - app:
-            return _split(text)
-    return []
+    in_label, in_title = (_places_in(text, look.app.name) for text in (
+        label or "", _WORKSPACE.sub(_without_workspace, title)))
+    if set(_words(label or "")) & _REPLY_WORDS and not in_title:
+        return []  # others may read a reply too, and nothing says where it is
+    return [*in_label, *in_title, *in_texts] if in_label or in_title else []
+
+
+def _places_in(text: str, app: str) -> list[str]:
+    """The parts of a label or a title that name something, but not the app."""
+    return [part for part in _split(text.replace("(", "\n").replace(")", "\n"))
+            if any(word.isdecimal() for word in _words(part)) or _names(part) - _names(app)]
+
+
+def _without_workspace(found: re.Match[str]) -> str:
+    """"Priya (DM) - Acme - Chatter": after what kind of place it is comes where that is."""
+    return found[0] if _names(found[1]) else ""
+
+
+def _recipients_in_texts(look: Observation, fields: Sequence[Element]) -> list[str] | None:
+    """"Cc: Tom Reed" as a plain text. None when such a caption stands alone and no field of that
+    name is there: then who it is stands somewhere else."""
+    written = {part.id for field in look.elements if is_editable(field)
+               for part in (field, *elements_inside(look, field))}
+    found: list[str] = []
+    for element in look.elements:
+        if element.id in written or element.secure:
+            continue
+        for text in (element.label, element.value):
+            match = _RECIPIENT_TEXT.match(text or "")
+            if match is None:
+                continue
+            if match["who"].strip():
+                found += _split(match["who"])
+            elif not any((match["label"] or match["bare"]).casefold() in _words(each.label or "")
+                         for each in fields) and not _is_in_a_control(look, element):
+                return None
+    return found
+
+
+def _is_in_a_control(look: Observation, element: Element) -> bool:
+    """A button "Cc" adds a field for copies."""
+    return any(each.role in PRESSABLE_ROLES for each in (element, *elements_around(look, element)))
 
 
 def _holds_recipients(field: Element) -> bool:

@@ -27,6 +27,7 @@ from agentd.screen.cards import (
 from agentd.screen.conversation import DOUBT, conversation_changes
 from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord
 from agentd.screen.names import name_or_kind, repeatable_name
+from agentd.screen.paying import raised_if_it_may_pay
 from agentd.screen.prompts import (
     UNKNOWN_ELEMENT,
     Element,
@@ -484,8 +485,7 @@ class Driver:
             raise UnusableReply(_LOOK_FIRST, step)
         app = one_line(look.app.name)
         if kind == "key":
-            return _Attempt(step, look, classify(step, look, run.typed, _draft_app(run)), app,
-                            str(step["keys"]))
+            return _Attempt(step, look, _effect_of(run, step, look), app, str(step["keys"]))
         element = element_by_id(look, str(step["element_id"]).strip())
         if element is None:
             raise UnusableReply(UNKNOWN_ELEMENT, step)
@@ -494,8 +494,7 @@ class Driver:
         if kind == "type":
             _check_text(step, element)
             typed.append(str(step["text"]))
-        effect: Effect = "read" if kind == "scroll" else classify(
-            step, look, run.typed, _draft_app(run))
+        effect: Effect = "read" if kind == "scroll" else _effect_of(run, step, look)
         return _Attempt(
             step, look, effect, app, _target_name(look, element, typed), element.role)
 
@@ -545,7 +544,7 @@ class Driver:
                 return _Result(_NOT_FOUND, fresh)
             elsewhere = _other_conversation(run, attempt.step, look, step, fresh)
             attempt.step, attempt.look, look = step, fresh, fresh
-            judged = classify(step, fresh, run.typed, _draft_app(run))
+            judged = _effect_of(run, step, fresh)
             if judged in NEEDS_APPROVAL:
                 attempt.effect = judged
             approved, card = card, self._card(run, attempt, look)
@@ -815,6 +814,11 @@ def _opens_an_address(attempt: _Attempt) -> bool:
     chord, field = parse_chord(attempt.step["keys"]), focused_element(attempt.look)
     return (chord is not None and chord.key == "return" and field is not None
             and is_address_bar(attempt.look, field))
+
+
+def _effect_of(run: ScreenRun, step: dict[str, object], look: Observation) -> Effect:
+    return raised_if_it_may_pay(
+        classify(step, look, run.typed, _draft_app(run)), step, look, run.typed)
 
 
 def _draft_app(run: ScreenRun) -> str | None:

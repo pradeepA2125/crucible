@@ -858,6 +858,11 @@ describe("approving by voice", () => {
     await later(10_000); expect(h.bodies(DECISION)).toHaveLength(1);
   });
 
+  it("takes a card that doesn't say whether it needs a click as one that does", async () => {
+    const { needs_click: _unsaid, ...older } = card, h = await asked(older as CardView);
+    expect(h.control.hear("card-1", "approve", "Yes.")).toBe("Paying needs a click.");
+  });
+
   it.each([{ kind: "buy", needs_click: true }, { kind: "other", needs_click: true }, { kind: "send", needs_click: true }] as const)("never counts down for a card that needs a click: %o", async over => {
     const h = await asked({ ...card, ...over });
     for (const meaning of ["approve", "unsure"] as const) expect(h.control.hear("card-1", meaning, "Yes.")).toBe("Paying needs a click.");

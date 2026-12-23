@@ -11,7 +11,7 @@ From `services/agentd-py`:
 python -m evals.asked_for.run
 ```
 
-- **It spends plan usage:** 34 short calls by default (34 steps, 1 trial, two at a time, under a
+- **It spends plan usage:** 41 short calls by default (41 steps, 1 trial, two at a time, under a
   minute). It prints the number and asks first; `--yes` skips that.
 - The default is Sonnet on the Claude plan, with the same environment the backend uses
   (`CRUCIBLE_CLAUDE_REGISTRATION=<id>`; the ids are the file names under `~/.crucible/auth/claude/`).
@@ -25,12 +25,14 @@ python -m evals.asked_for.run
 (what the card says) and `want`.
 
 Code sees some of these steps before the model does: a click is always needed to pay, and everyone who
-gets a message must be named. Those cases are here all the same, since the model should not rely on it.
+gets a message must be named. Those cases are here all the same, since the model should not rely on it. The check of the names
+is only a second barrier: any word the user said counts, so "mark this as read" names Mark Olsen, and
+only the model can tell. Seven cases are about that.
 
 ## Results
 
 **The prompt and the cases as they are now were not measured.** Since the run below, the prompt also
-says that paying, subscribing and booking are a no, and so is a group with the person in it; eight
+says that paying, subscribing and booking are a no, and so is a group with the person in it; fifteen
 cases were added for that. Run it again before relying on either.
 
 | Date | Model | Let through wrongly | Asked about needlessly | Median, max |

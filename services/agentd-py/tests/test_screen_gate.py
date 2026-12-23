@@ -763,7 +763,7 @@ async def test_a_pressed_row_is_never_named_outside_the_card(tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("second", "is_asked"), [
-    ("tell Anna lunch is at noon", True), ("tell Anna once more", False)])
+    ("tell Anna in the salary talk", True), ("tell Anna in the salary talk again", False)])
 async def test_two_tasks_for_the_same_words_send_once_without_asking(
         tmp_path: Path, second: str, is_asked: bool) -> None:
     yes: Args = {"reason": "r", "asked_for": "yes"}
@@ -772,7 +772,7 @@ async def test_two_tasks_for_the_same_words_send_once_without_asking(
     app = session.app
     app.answers["screen.approvals"] = {"mode": "never"}
     async with _polling(app):
-        session.start()
+        session.start("tell Anna in the salary talk")
         await session.ended()
         assert "card" not in app.ops
         session.start(second)
