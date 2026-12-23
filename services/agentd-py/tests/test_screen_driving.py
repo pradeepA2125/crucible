@@ -588,6 +588,7 @@ async def test_nothing_is_typed_or_pressed_in_a_password_field() -> None:
     (_press("e77"), "not in the latest observation"),
     (_type("x", "e2"), "Only a text field"),
     (_type("a\nb", "e3"), "line break"),
+    (_type("a\r", "e3"), "line break"),
     (_key("cmd+v"), '"keys" must be one of'),
     (_type("x" * 4001), "at most 4000 characters"),
     ({"type": "press", "thought": "t", "element_id": "e2"}, 'needs "effect"'),

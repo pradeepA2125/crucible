@@ -299,6 +299,178 @@ async def test_nothing_pays_without_a_click(how: str, effect: str, mode: str) ->
         assert [card.needs_click for card in user.cards] == [True], label
 
 
+def _plans(label: str) -> Look:
+    """A native list of plans, where Return goes to the default button."""
+    return {"app": {"name": "Notewell", "pid": 4}, "window": {"title": "Plans"},
+            "truncated": False, "focused": "r1", "elements": [
+                _part("w", "AXWindow", 0, 0, 600, 400, parent=""),
+                _part("t", "AXTable", 0, 40, 600, 200, parent="w"),
+                *(_part(f"r{at}", "AXRow", 0, 40 + 40 * at, 600, 40, parent="t", label=name)
+                  for at, name in enumerate(("Monthly $5", "Yearly $49"))),
+                _part("cancel", "AXButton", 400, 350, 80, 30, parent="w", label="Cancel"),
+                _part("pay", "AXButton", 500, 350, 80, 30, parent="w", label=label)]}
+
+
+def _form(label: str, draft: str = DRAFT) -> Look:
+    """A checkout with a field that is called like that of a chat."""
+    return {"app": {"name": "Google Chrome", "pid": 4}, "window": {"title": "Checkout"},
+            "truncated": False, "focused": "field", "elements": [
+                _part("w", "AXWindow", 0, 0, 1000, 800, parent=""),
+                _part("page", "AXWebArea", 0, 0, 1000, 800, parent="w"),
+                _part("sum", "AXStaticText", 10, 20, 300, 20, parent="page", value="Total $49.99"),
+                _part("box", "AXGroup", 10, 300, 600, 120, parent="page"),
+                _part("cap", "AXStaticText", 10, 300, 200, 20, parent="box",
+                      value="Message to seller"),
+                _part("field", "AXTextArea", 10, 330, 600, 80, parent="box",
+                      label="Message to seller", value=draft),
+                _part("pay", "AXButton", 10, 600, 200, 40, parent="page", label=label)]}
+
+
+def _chat_with(label: str, draft: str = DRAFT) -> Look:
+    return _with_parts(chat(**{**DM, "draft": draft}),
+                       _part("pay", "AXButton", 0, 760, 200, 30, parent="side", label=label))
+
+
+OFFERS = {"Upgrade", "Subscribe", "Start free trial", "Start your 7-day trial", "Try free",
+          "Become a member"}
+# These pay only where a price is shown.
+CONFIRMING = {"Confirm", "Continue", "Get", "Next", "Done", "Finish", "Start", "Complete"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["click", "voice", "never"])
+@pytest.mark.parametrize("effect", ["write", "outward"])
+@pytest.mark.parametrize("keys", ["return", "cmd+return", "space", "press"])
+@pytest.mark.parametrize("shape", ["plans", "checkout", "chat"])
+async def test_no_window_excuses_a_payment(
+        shape: str, keys: str, effect: str, mode: str) -> None:
+    step = _press("pay", effect) if keys == "press" else _key(keys, effect)
+    for label in ("Upgrade", *BUYING, *QUIET):
+        if shape == "chat" and label in CONFIRMING:
+            continue
+        if shape == "plans":
+            looks, steps = [_plans(label)] * 2, [step]
+        else:
+            make = _form if shape == "checkout" else _chat_with
+            looks = [make(label, ""), *[make(label)] * 2]
+            steps = [_type(element_id="field"), step]
+        mac, user = _Mac(*looks, modes=[mode]), _User(REJECT)
+        model = _Model(OBSERVE, *steps, _done(), check=YES)
+        await _run(model, mac, user, utterance="tell Priya and the seller lunch is at noon")
+        acts = [act["action"] for act in mac.acts if act["action"] != "type"]
+        if keys == "space" and shape != "plans":  # it types a space
+            assert not any(card.needs_click for card in user.cards), label
+        elif shape == "chat" and keys == "return" and label in OFFERS:
+            assert not any(card.needs_click for card in user.cards), label
+            assert acts == (["key"] if mode == "never" else []), label
+        else:
+            assert acts == [] and model.checks == [], label
+            assert [card.needs_click for card in user.cards] == [True], label
+
+
+@pytest.mark.parametrize(("label", "is_offer"), [
+    ("Upgrade", True), ("Upgrade to Pro", True), ("Upgrade Chatter", True),
+("Start your free 30-day trial", True),
+    ("Subscribe and pay", False), ("Upgrade and check out", False), ("Confirm upgrade", False),
+    ("Upgrade for $5", False), ("Upgrade my order", False), ("Upgrade seats for Tom", False),
+    ("Book now", False), ("Renew", False), ("Buy", False), ("S’abonner", False)])
+def test_only_a_plain_offer_is_excused(label: str, is_offer: bool) -> None:
+    assert _return_in(_chat_with(label)).needs_click is not is_offer
+
+
+def test_an_app_called_like_a_payment_excuses_none() -> None:
+    look = {**_chat_with("Upgrade order"), "app": {"name": "Order", "pid": 4}}
+    assert _return_in(look).needs_click
+
+
+def test_return_in_an_empty_message_field_sends_nothing_so_it_is_not_excused() -> None:
+    assert _return_in(_chat_with("Upgrade", "")).needs_click
+
+
+def test_an_offer_beside_a_price_is_not_excused() -> None:
+    look = _with_parts(_chat_with("Upgrade"), _part(
+        "price", "AXStaticText", 0, 700, 200, 30, parent="side", value="Pro: $8 a month"))
+    assert _return_in(look).needs_click
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", [_form, _chat_with])
+async def test_a_line_break_typed_beside_a_button_that_pays_counts_as_return(
+        make: Callable[..., Look]) -> None:
+    for text, cards in (("Hi\nthere", 1), ("Hi", 0)):
+        mac, user = _Mac(make("Buy now", ""), modes=["voice"]), _User(REJECT)
+        await _run(_Model(OBSERVE, _type(text, "field"), _done()), mac, user)
+        assert [card.needs_click for card in user.cards] == [True] * cards
+        assert len(mac.acts) == 1 - cards
+    mac, user = _Mac(_chat_with("Upgrade", "")), _User(REJECT)
+    await _run(_Model(OBSERVE, _type("Hi\nthere", "field"), _done()), mac, user)
+    assert user.cards == [] and len(mac.acts) == 1
+
+
+def test_a_price_in_two_texts_is_a_price() -> None:
+    look = _checkout("AXButton", "Continue", focused=None)
+    look["elements"] = [*look["elements"][::2],  # type: ignore[index]
+                        _element("a", "AXStaticText", None, "$", y=300),
+                        _element("b", "AXStaticText", None, "20", y=300)]
+    assert _built(look, _press()).needs_click
+
+
+def _search(*, is_page: bool, box: str = "page", key: str = "return", label: str = "Buy",
+            **over: object) -> ApprovalCard:
+    look: Look = {
+        "app": {"name": "Shop", "pid": 4}, "window": {"title": "Shop"}, "truncated": False,
+        "focused": "s", "elements": [
+            _part("w", "AXWindow", 0, 0, 1000, 800, parent=""),
+            {**_part("page", "AXWebArea" if is_page else "AXGroup", 0, 0, 1000, 800, parent="w"),
+             **over},
+            _part("bar", "AXGroup", 0, 0, 500, 50, parent="page"),
+            _part("s", "AXSearchField", 0, 0, 300, 40, parent="bar", label="Search", value="tea"),
+            _part("go", "AXButton", 300, 0, 50, 40, parent="bar", label="Go"),
+            _part("b", "AXButton", 350, 0, 50, 40, parent=box, label=label)]}
+    return _built(look, _key(key))
+
+
+def test_a_search_is_excused_only_on_a_page_and_away_from_what_pays() -> None:
+    assert not _search(is_page=True).needs_click
+    assert _search(is_page=False).needs_click
+    assert _search(is_page=True, box="bar").needs_click
+    assert _search(is_page=True, key="cmd+return").needs_click
+    assert _search(is_page=True, dialog=True).needs_click
+
+
+@pytest.mark.parametrize("extra", [
+    [_element("a", "AXTextField", "Amount", "20", y=300)],
+    [_element("a", "AXTextField", "Betrag", "20", y=300)],
+    [_element("a", "AXStaticText", None, "$20.00", y=300)],
+    [_element("a", "AXStaticText", None, "Total: $20.00", y=300)]])
+@pytest.mark.parametrize("step", [_press(), _key("return")])
+def test_sending_money_with_a_note_needs_a_click(extra: list[Any], step: Step) -> None:
+    assert _built(_chat("Thanks for lunch", *extra), step).needs_click
+
+
+def test_a_button_without_a_name_beside_a_price_counts_for_return() -> None:
+    look = _checkout("AXButton", "Cancel", _element("n", "AXButton", None, y=300),
+                     _element("e1", "AXTextField", "Name", "Kim", y=400), focused="e1")
+    assert _built(look, _key("return")).needs_click
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("element", [
+    # Nothing but a price in a list is the button of a store.
+    [_element("e2", "AXStaticText", None, "$4.99", y=100, parent="list")],
+    [_element("e2", "AXStaticText", None, "€9,99 / month", y=100, parent="list")],
+    # A press on the link lands on the button in it.
+    [_element("e2", "AXLink", "Lamp", y=100),
+     _element("e5", "AXButton", "$4.99", y=100, parent="e2")]])
+async def test_what_a_press_may_buy_gets_a_card(element: list[Any]) -> None:
+    look = _checkout("AXStaticText", "x", focused=None)
+    look["elements"] = [*look["elements"][:2],  # type: ignore[index]
+                        _element("list", "AXList", y=100), *element]
+    mac, user = _Mac(look), _User(REJECT)
+    await _run(_Model(OBSERVE, _press(effect="write"), _done()), mac, user)
+    assert mac.acts == [] and [card.needs_click for card in user.cards] == [True]
+
+
 @pytest.mark.parametrize("focused", [None, "page", "note"])
 def test_space_where_the_cursor_is_unknown_may_press_a_button(focused: str | None) -> None:
     look = _chat(DRAFT, _element("page", "AXGroup", y=600),
@@ -626,7 +798,9 @@ def test_a_button_beside_send_that_is_no_plain_tool_is_for_the_user_to_judge(ste
     # With two buttons that send, it isn't known which one a key stands for.
     assert card("Send now").is_complete is (step["type"] == "press")
     for other in ("To: Everyone", "salaries.xlsx", "Reply all", "Tom Reed",
-                  "Tom Reed (⌘T)", "Attach (Tom Reed)", "2 files"):
+                  "Tom Reed (⌘T)", "Attach (Tom Reed)", "2 files", "Meeting", "Send to meeting",
+                  "To: help", "Help", "Send to someone", "Apps", "Photo", "Video", "File",
+                  "Image", "Voice message", "Message me"):
         assert not card(other).is_complete, other
 
 

@@ -173,6 +173,10 @@ _TOOL_WORDS = frozenset((
     "cancel dictate dictation shift enter ctrl cmd now run shortcut set up time meet meeting "
     "confidential mode copilot help me write app apps loop component components workflow "
     "workflows create compose actions delivery insert").split())
+# Alone these are no tool: the chat of a meeting, a channel for help, a file that is attached.
+_MAY_NAME_WHAT_IS_SENT = frozenset((
+    "send a the me meeting help app apps photo photos image images file files video audio voice "
+    "clip message").split())
 # A tick on one of these changes how the message looks, not what it says or who gets it.
 _FORMATTING_WORDS = frozenset((
     "bold italic underline strikethrough list lists checklist quote blockquote code font fonts "
@@ -213,6 +217,10 @@ def _plain(text: str) -> str:
 
 def _words(text: str) -> list[str]:
     return _WORD.findall(_plain(text).casefold())
+
+
+def words_in(text: str) -> frozenset[str]:
+    return frozenset(_words(text))
 
 
 def _named_value(element: Element) -> str | None:
@@ -345,8 +353,11 @@ def is_plain_tool(name: str) -> bool:
     """Whether a button beside Send is known to be a tool. It does nothing until it is pressed, so
     it only matters when its name can say who gets the message or what goes with it: a person, a
     file. Whatever isn't a known tool may be that. What pressing it does is judged elsewhere."""
-    words = set(_words(_SHORTCUT.sub("", _plain(name))))
-    return words <= _EDITING_WORDS | _EDITING_FILLERS | _TOOL_WORDS
+    words = _words(_SHORTCUT.sub("", _plain(name)))
+    if words[:1] == ["to"] or words[:2] == ["send", "to"]:
+        return False
+    return (set(words) <= _EDITING_WORDS | _EDITING_FILLERS | _TOOL_WORDS
+            and (not words or not set(words) <= _MAY_NAME_WHAT_IS_SENT or words == ["send"]))
 
 
 def _is_file_name(text: str) -> bool:
@@ -495,13 +506,21 @@ def texts_pressed(observation: Observation, element: Element) -> list[str]:
     if element.role not in _CONTROL_ROLES or not control_names(element):
         hit += [*_controls_hit(observation, element), *_parts_hit(observation, element),
                 *_holders(observation, element)]
+    else:
+        hit = controls_pressed(observation, element)
     return [text for each in hit
             for text in (*control_names(each), *_captions(observation, each))]
 
 
 def controls_pressed(observation: Observation, element: Element) -> list[Element]:
-    """The control itself, or for anything else those that a press on it can end up on."""
-    return [element] if element.role in _CONTROL_ROLES else _controls_hit(observation, element)
+    """The control itself and what in it lies where a click lands, or for anything else those
+    that a press on it can end up on."""
+    if element.role not in _CONTROL_ROLES:
+        return _controls_hit(observation, element)
+    point = click_point(observation, element)
+    return [element, *(other for other in elements_inside(observation, element)
+                       if other.role in PRESSABLE_ROLES
+                       and (place_of(other) is None or _covers(other, point)))]
 
 
 def is_row(element: Element) -> bool:

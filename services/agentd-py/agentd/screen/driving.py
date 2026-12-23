@@ -105,6 +105,7 @@ _CHECKING = "Checking that you asked for this"
 _LOOK_FIRST = "Observe the app first: an action needs a listing to refer to."
 _NOT_A_FIELD = ("Only a text field can be typed into: AXTextField, AXTextArea, AXComboBox or "
                 "AXSearchField.")
+_LINE_BREAK = re.compile("[\n\v\f\r\x85\u2028\u2029]")
 _NO_LINE_BREAK = "A line break can only be typed into an AXTextArea. Leave it out."
 _LISTING = "The window now:"
 _NO_LISTING = "The app couldn't be looked at after that. Observe it before the next step."
@@ -767,7 +768,7 @@ def _check_text(step: dict[str, object], element: Element) -> None:
         return  # refused with its own sentence
     if not is_editable(element):
         raise UnusableReply(_NOT_A_FIELD, step)
-    if "\n" in str(step["text"]) and element.role != "AXTextArea":
+    if _LINE_BREAK.search(str(step["text"])) and element.role != "AXTextArea":
         raise UnusableReply(_NO_LINE_BREAK, step)
 
 
