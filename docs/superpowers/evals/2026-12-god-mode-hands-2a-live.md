@@ -44,7 +44,7 @@ First run of god mode acting in real Mac apps. Plan:
 
 ## Open
 
-- God mode can't be muted, and it picks up talk in the room.
+- God mode picks up talk in the room. It could not be muted at the time; a mute button was added afterwards.
 - "unread" was heard as "100" twice.
 - Slack once broke off typing right after a conversation opened, which caused the extra Replace card. The
   reason is logged now.

@@ -1,14 +1,14 @@
 import type { VoiceSessionState } from "../desktop/voice/voiceSession";
 
-export type StagePhase = "Starting" | "Listening" | "Not listening" | "Thinking" | "Speaking";
-/** Whether the voice session can hear yet: it says Listening only once it can. */
-export type StageVoice = "starting" | "on" | "off";
+export type StagePhase = "Starting" | "Listening" | "Muted" | "Not listening" | "Thinking" | "Speaking";
+/** Whether the voice session can hear: it says Listening only once it can. "muted": it runs, with the microphone closed. */
+export type StageVoice = "starting" | "on" | "muted" | "off";
 
 /** What the pill says. `replying`: a typed request is waiting for its answer. */
 export function stagePhase(state: VoiceSessionState, replying: boolean, voice: StageVoice): StagePhase {
   if (state.speaking) return "Speaking";
   if (state.deciding || state.pending > 0 || replying) return "Thinking";
-  return voice === "on" ? "Listening" : voice === "starting" ? "Starting" : "Not listening";
+  return voice === "on" ? "Listening" : voice === "muted" ? "Muted" : voice === "starting" ? "Starting" : "Not listening";
 }
 
 /** A typed request waits for its answer and the newest line is still the user's: the Stage

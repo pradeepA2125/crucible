@@ -12,6 +12,11 @@ describe("stagePhase", () => {
     expect(stagePhase(INITIAL_VOICE_STATE, false, "starting")).toBe("Starting");
     expect(stagePhase(INITIAL_VOICE_STATE, false, "off")).toBe("Not listening");
   });
+  it("says Muted while the microphone is closed, but still thinks and speaks", () => {
+    expect(stagePhase(INITIAL_VOICE_STATE, false, "muted")).toBe("Muted");
+    expect(stagePhase(INITIAL_VOICE_STATE, true, "muted")).toBe("Thinking");
+    expect(stagePhase({ ...INITIAL_VOICE_STATE, speaking: true }, false, "muted")).toBe("Speaking");
+  });
   it("thinks while deciding or while work is pending", () => {
     expect(stagePhase({ ...INITIAL_VOICE_STATE, deciding: true }, false, "on")).toBe("Thinking");
     expect(stagePhase({ ...INITIAL_VOICE_STATE, pending: 1 }, false, "on")).toBe("Thinking");

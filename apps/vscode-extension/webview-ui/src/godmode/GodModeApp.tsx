@@ -25,7 +25,8 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
   // says Thinking from the user's words until Crucible answers.
   const awaiting = !!state?.busy && voice?.said.at(-1)?.speaker === "you";
   // Until the session can hear, saying Listening loses the user's first words.
-  const stageVoice: StageVoice = voice?.active ? "on"
+  const muted = !!voice?.active && session.microphone === "off";
+  const stageVoice: StageVoice = voice?.active ? (muted ? "muted" : "on")
     : voice && !voice.error && voice.status?.available !== false ? "starting" : "off";
   const phase = stagePhase(session, client.typing || awaiting, stageVoice);
   const live: WaveMode | null = session.capturing ? "you" : phase === "Speaking" ? "crucible" : phase === "Thinking" ? "thinking" : null;
@@ -65,15 +66,16 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
   const notice = state.unavailable || state.notice || unavailable
     || (voice?.download ? `Downloading ${voice.download.label}…` : "")
     || (voiceEnded ? "Voice stopped. Leave God mode and enter again to listen; typing still works." : voice?.error || "");
+  const mute = voice?.active ? { muted, toggle: voice.toggleMicrophone } : null;
   const onType = (text: string) => (voice?.active ? voice.submitText(text) : client.type(text));
 
   return <div className="G-root">
     {state.mode === "bar"
-      ? <GodModeBar speaker={shown.speaker} line={shown.line} tiles={tiles} discussed={discussed} waveMode={waveMode}
+      ? <GodModeBar speaker={shown.speaker} line={shown.line} tiles={tiles} discussed={discussed} waveMode={waveMode} mute={mute}
           onExpand={() => send({ type: "godMode/expand" })} />
       : <GodModeStage phase={phase} speaker={shown.speaker} line={shown.line} previous={shown.previous} tiles={tiles}
           discussed={discussed} waveMode={waveMode} history={earlier} canLoadMore={client.canLoadMore} notice={notice} step={state.step ?? ""}
-          empty={state.projects !== null && state.projects.length === 0} announcementsOff={state.announcements === false}
+          empty={state.projects !== null && state.projects.length === 0} announcementsOff={state.announcements === false} mute={mute}
           onLoadMore={client.loadMore} onType={onType}
           onOpenTile={projectId => send({ type: "godMode/openTile", projectId })}
           onOpenProject={() => send({ type: "godMode/openProjectPicker" })}

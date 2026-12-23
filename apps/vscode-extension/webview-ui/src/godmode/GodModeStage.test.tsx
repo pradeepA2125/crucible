@@ -12,7 +12,7 @@ const TILES: Tile[] = [
 function props(overrides: Partial<StageProps> = {}): StageProps {
   return {
     phase: "Listening", speaker: "you", line: "What's going on across my projects?", previous: null, tiles: TILES,
-    discussed: null, waveMode: "idle", history: [], canLoadMore: false, notice: "", empty: false, announcementsOff: false,
+    discussed: null, waveMode: "idle", history: [], canLoadMore: false, notice: "", empty: false, announcementsOff: false, mute: null,
     step: "", onLoadMore: vi.fn(), onType: vi.fn(async () => {}), onOpenTile: vi.fn(), onOpenProject: vi.fn(), onLeave: vi.fn(),
     ...overrides,
   };
@@ -364,5 +364,21 @@ describe("word timing", () => {
     render(<GodModeStage {...props({ speaker: "crucible", line: "Sent. I'll tell you" })} />);
     const delays = [...screen.getByTestId("stage-line").querySelectorAll<HTMLElement>(".G-word")].map(word => word.style.animationDelay);
     expect(delays).toEqual(["0ms", "0ms", "0ms", "0ms"]);
+  });
+});
+
+describe("mute", () => {
+  it("offers no mute button without a voice session", () => {
+    render(<GodModeStage {...props()} />);
+    expect(screen.queryByRole("button", { name: /microphone/ })).toBeNull();
+  });
+  it("typing right after muting opens the input; Space stays with the button", () => {
+    render(<GodModeStage {...props({ mute: { muted: true, toggle: vi.fn() } })} />);
+    const button = screen.getByRole("button", { name: "Turn microphone on" });
+    button.focus();
+    fireEvent.keyDown(button, { key: " " });
+    expect(screen.queryByLabelText("Type instead")).toBeNull();
+    fireEvent.keyDown(button, { key: "h" });
+    expect(screen.getByLabelText("Type instead")).toHaveValue("h");
   });
 });

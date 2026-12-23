@@ -5,7 +5,7 @@ export type IconName =
   | "check" | "x" | "copy" | "file" | "term" | "list" | "diff" | "warn"
   | "send" | "stop" | "retry" | "bolt" | "bug" | "keyboard"
   | "home" | "key" | "plug" | "book" | "shield" | "chip" | "gear" | "menu" | "db" | "orbit" | "fork" | "expand"
-  | "waveform" | "target" | "trash";
+  | "waveform" | "target" | "trash" | "mic" | "mic-off";
 
 interface Props {
   name: IconName;
@@ -20,7 +20,10 @@ const ICONS: Record<IconName, ReactNode> = {
   trash: (<path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />),
   // God mode: the mockup's ◉.
   target: (<><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.3" /><circle cx="8" cy="8" r="2.6" fill="currentColor" /></>),
-  // A voice agent's sound bars, deliberately not a microphone: the mic is reserved for dictation.
+  // The microphone itself: god mode's mute.
+  mic: (<path d="M8 1.5a2 2 0 0 1 2 2v4a2 2 0 0 1-4 0v-4a2 2 0 0 1 2-2zM3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.75 14.5h4.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />),
+  "mic-off": (<path d="M6 6v1.5a2 2 0 0 0 3.2 1.6M10 6.8V3.5a2 2 0 0 0-3.8-.9M3.5 7.5a4.5 4.5 0 0 0 7.4 3.4M12.5 7.5c0 .6-.1 1.1-.3 1.6M8 12v2.5M5.75 14.5h4.5M2 2l12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />),
+  // A voice agent's sound bars, deliberately not a microphone: that is the mic icon above.
   waveform: (<path d="M2 6.5v3M5 4v8M8 2v12M11 4.5v7M14 6.5v3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />),
   folder: (<path d="M1.5 4V3a1 1 0 0 1 1-1H6l2 2h5.5a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4z" fill="none" stroke="currentColor" strokeWidth="1.2" />),
   image: (<><rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.2" /><circle cx="5.5" cy="5.5" r="1" fill="currentColor" /><path d="m3 12 3-3 2 2 3-4 3 5" fill="none" stroke="currentColor" strokeWidth="1.2" /></>),

@@ -5,12 +5,13 @@ import type { VoiceBridge, VoiceCommand, VoiceEvent } from "../desktop/voice/voi
 import { GodModeApp } from "./GodModeApp";
 
 vi.mock("../vscodeApi", () => ({ vscode: { postMessage: vi.fn() } }));
+const microphone = vi.hoisted(() => ({ open: vi.fn(async () => true), close: vi.fn() }));
 vi.mock("../desktop/voice/voiceAudio", () => ({
   VoiceAudio: class {
     playing = false; paused = false;
-    play = vi.fn(); stopPlayback = vi.fn(); close = vi.fn(); closeMicrophone = vi.fn(); setMicrophoneEnabled = vi.fn();
+    play = vi.fn(); stopPlayback = vi.fn(); close = vi.fn(); closeMicrophone = microphone.close; setMicrophoneEnabled = vi.fn();
     cue = vi.fn(() => 400); pausePlayback = vi.fn(); resumePlayback = vi.fn(); outputLevel = vi.fn(() => 0);
-    openMicrophone = vi.fn(async () => true); resume = vi.fn(async () => {});
+    openMicrophone = microphone.open; resume = vi.fn(async () => {});
   },
 }));
 
@@ -68,6 +69,29 @@ describe("GodModeApp with voice", () => {
     expect(h.sent("start")).toHaveLength(1);
     expect(h.sent("stop")).toHaveLength(0);
     expect(screen.getByTestId("stage-line")).toHaveTextContent("Sent.");
+  });
+
+  it("mutes by closing the microphone, stays muted as the bar, and listens again when asked", async () => {
+    const h = bridgeOf();
+    const send = await listening(h);
+    const phase = () => document.querySelector(".G-phase");
+    await waitFor(() => expect(phase()).toHaveTextContent("Listening"));
+    microphone.open.mockClear(); microphone.close.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
+    expect(microphone.close).toHaveBeenCalled();
+    expect(phase()).toHaveTextContent("Muted");
+    receive(state({ mode: "bar" }));
+    expect(screen.getByRole("button", { name: "Turn microphone on" })).toBeInTheDocument();
+    receive(state({ mode: "stage" }));
+    expect(phase()).toHaveTextContent("Muted");
+    // Muted is not off: Crucible still speaks and typed words still go through the session.
+    await h.emit({ type: "speaking", sessionId: "s1", utteranceId: "u1", text: "Sent." });
+    expect(screen.getByTestId("stage-line")).toHaveTextContent("Sent.");
+    expect(h.sent("stop")).toHaveLength(0);
+    expect(send).toHaveBeenCalledWith({ type: "godMode/quiet", quiet: true });
+    expect(microphone.open).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Turn microphone on" }));
+    await waitFor(() => expect(microphone.open).toHaveBeenCalledOnce());
   });
 
   it("typed words go to the listening session, not around it", async () => {
