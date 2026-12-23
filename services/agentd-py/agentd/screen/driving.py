@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.screen.belonging import Belonging, text_around_all
 from agentd.screen.cards import ApprovalCard, build_card, what_they_belong_to
-from agentd.screen.effects import Effect, classify, is_known_command, parse_chord
+from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord
 from agentd.screen.names import name_or_kind, repeatable_name
 from agentd.screen.prompts import (
     UNKNOWN_ELEMENT,
@@ -460,6 +460,8 @@ class Driver:
             _note_typing(run, attempt)
         elif _opens_an_address(attempt):
             run.addresses_opened.append(run.steps)
+        elif before is not None and may_end_a_draft(attempt.step, before):
+            run.sending_steps.append(run.steps)
         attempt.result = "uncertain"  # from here on it may happen, whatever comes back
         try:
             acted = await ask(self._requests, _Acted, "screen.act", _act_args(attempt))
@@ -617,16 +619,14 @@ def _opens_an_address(attempt: _Attempt) -> bool:
 
 
 def _draft_app(run: ScreenRun) -> str | None:
-    """The app in which the latest draft was typed, unless an approved step that may have sent it
-    was carried out there since: a key, or a button that a rule knows. An unknown one can be the
-    "Next" of a form."""
+    """The app in which the latest draft was typed, unless an approved step that by its name sends,
+    posts, buys or deletes was carried out there since. Any other can be the "Next" of a form."""
     if run.drafted_at is None:
         return None
     app = next((action.app for action in run.actions if action.step == run.drafted_at), None)
     is_let_go = any(
         action.app == app and action.step > run.drafted_at and action.result == "done"
-        and (action.action == "key" or is_known_command(action.target, action.role))
-        for action in sent_steps(run.actions))
+        and action.step in run.sending_steps for action in sent_steps(run.actions))
     return None if is_let_go else app
 
 

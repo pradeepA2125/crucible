@@ -102,6 +102,21 @@ _PHRASES: dict[tuple[str, ...], LabelRule] = {
     for rule, phrases in rules.items() for phrase in phrases}
 _FOREIGN_WORDS = frozenset(phrase for phrases in _FOREIGN_RULES.values() for phrase in phrases)
 
+# What sends, submits, posts, buys or deletes by its name. "Share", "Reply" or "Checkout" often only
+# open the next page or a draft, so they are not among these.
+_SENDING_PHRASES = frozenset(tuple(phrase.split()) for phrase in (
+    *_RULES_BY_WORDS[_SEND], *_FOREIGN_RULES[_SEND], *_FOREIGN_RULES[_BUY],
+    "submit", "publish", "repost", "retweet", "make public", "buy", "pay", "purchase", "donate",
+    "place order", "place bid", "delete", "erase", "discard",
+    "veröffentlichen", "publier", "publicar", "pubblica", "pubblicare",
+    "löschen", "supprimer", "effacer", "eliminar", "borrar", "suprimir", "excluir", "apagar",
+    "elimina", "eliminare", "cancella", "cancellare"))
+# With one of these a label may mean the next page, or the opposite.
+_HOLDING_WORDS = frozenset((
+    "next continue confirm accept agree ok okay yes allow approve later options undo cancel not "
+    "don't dont no weiter nicht suivant continuer ne pas siguiente continuar próximo não avanti "
+    "continua non").split())
+
 # Clear wherever they stand, also in the middle of a sentence.
 _CLEAR_PHRASES = frozenset(tuple(phrase.split()) for phrase in (
     "without saving", "make public", "cancel subscription", "start free trial",
@@ -266,9 +281,11 @@ def _command_rule(text: str) -> LabelRule | None:
                        if _counts_in_command(match)])
 
 
-def is_known_command(name: str, role: str) -> bool:
-    """Whether it is a button or menu item whose name a rule knows."""
-    return role in _COMMAND_ROLES and _command_rule(name) is not None
+def _is_sending_name(text: str) -> bool:
+    words = _words(text)
+    return _HOLDING_WORDS.isdisjoint(words) and any(
+        match.phrase in _SENDING_PHRASES and _counts_in_command(match)
+        for match in _matches(words))
 
 
 def _content_rule(text: str) -> LabelRule | None:
@@ -583,6 +600,27 @@ def _key_effect(
                    else "cmd" in chord.modifiers and chord.key in _COMMAND_KEYS)
     # ⇧⌘D sends in Mail; every other chord left here is one the helper doesn't know.
     return "write" if is_harmless else "outward"
+
+
+def may_end_a_draft(step: Mapping[str, object], observation: Observation) -> bool:
+    """Whether a press or key clearly sends, submits, posts, buys or deletes: by the name of the
+    button, or as Return in a text field. In doubt it doesn't, which only costs a card more."""
+    if step.get("type") == "press":
+        control = element_by_id(observation, step.get("element_id"))
+    else:
+        control, chord = focused_element(observation), parse_chord(step.get("keys"))
+        if control is None or chord is None or control.secure:
+            return False
+        if is_editable(control):
+            return (chord.key == "return" and chord.modifiers <= {"cmd"}
+                    and control.role != SEARCH_FIELD_ROLE
+                    and not is_address_bar(observation, control))
+        if chord.modifiers or chord.key not in ("return", "space"):
+            return False
+    if control is None or control.role not in _COMMAND_ROLES:
+        return False
+    names = control_names(control) or _captions(observation, control)
+    return any(map(_is_sending_name, names))
 
 
 def _type_effect(

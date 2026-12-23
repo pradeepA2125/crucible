@@ -97,6 +97,7 @@ class ScreenRun:
     # The step that last typed something that could be sent: not a search or an address.
     drafted_at: int | None = None
     addresses_opened: list[int] = field(default_factory=list)  # the steps that did
+    sending_steps: list[int] = field(default_factory=list)  # may_end_a_draft
     unchanged: int = 0  # acting steps in a row
     refusals: int = 0  # in a row
     was_claim_corrected: bool = False

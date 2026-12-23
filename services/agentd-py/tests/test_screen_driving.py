@@ -1227,9 +1227,11 @@ def _page_without_the_field(label: str, title: str) -> Look:
     return {**look, "focused": None, "elements": [look["elements"][0], _unknown(label)]}
 
 
-async def _after_an_approved(step: Step, first: str, then: str) -> tuple[_Mac, _User]:
+async def _after_an_approved(
+    step: Step, first: str, then: str, *, focused: str = "e1",
+) -> tuple[_Mac, _User]:
     """Type, carry out the approved step, then press a button on a page without the field."""
-    ready = _chat(DRAFT, send=_unknown(first))
+    ready = _chat(DRAFT, send=_unknown(first), focused=focused)
     last = _page_without_the_field(then, "Page 2")
     mac = _Mac(_chat("", send=_unknown(first)), ready, ready, last, last,
                _page_without_the_field(then, "Page 3"))
@@ -1247,10 +1249,40 @@ async def test_an_approved_next_does_not_end_a_draft(label: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("step", "first"), [
-    (_press(), "Send"), (_press(effect="write"), "Senden"), (_key("return"), "Send")])
-async def test_an_approved_send_ends_a_draft(step: Step, first: str) -> None:
-    mac, user = await _after_an_approved(step, first, "Finish")
+@pytest.mark.parametrize("first", [
+    "Continue", "OK", "Confirm", "Accept", "Yes", "Agree", "Continue to payment", "Checkout",
+    "Don't send", "Undo send", "Invite", "Reply"])
+@pytest.mark.parametrize(("step", "focused"), [
+    (_press(), "e1"), (_key("return"), "e2"), (_key("space"), "e2")])
+async def test_a_step_that_may_not_send_leaves_the_draft_open(
+        step: Step, focused: str, first: str) -> None:
+    mac, user = await _after_an_approved(step, first, "Finish", focused=focused)
+    assert len(user.cards) == 2 and user.cards[1].title == "Press “Finish”?"
+    assert len(mac.acts) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("keys", "focused"), [("space", "e2"), ("return", "e2")])
+async def test_a_key_on_a_focused_next_is_a_press_on_it(keys: str, focused: str) -> None:
+    mac, user = await _after_an_approved(_key(keys), "Next", "Finish", focused=focused)
+    assert len(user.cards) == 2 and len(mac.acts) == 2
+
+
+@pytest.mark.asyncio
+async def test_another_approved_key_does_not_end_a_draft() -> None:
+    mac, user = await _after_an_approved(_key("cmd+shift+d"), "Send", "Finish")
+    assert len(user.cards) == 2 and len(mac.acts) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("step", "first", "focused"), [
+    *((_press(), first, "e1") for first in (
+        "Send", "Senden", "Submit", "Post comment", "Publish", "Buy now", "Pay $20",
+        "Place order", "Delete draft", "Löschen")),
+    (_key("return"), "Send", "e1"), (_key("cmd+return"), "Send", "e1"),
+    (_key("return"), "Send", "e2"), (_key("space"), "Send", "e2")])
+async def test_an_approved_send_ends_a_draft(step: Step, first: str, focused: str) -> None:
+    mac, user = await _after_an_approved(step, first, "Finish", focused=focused)
     assert len(user.cards) == 1 and len(mac.acts) == 3
 
 
