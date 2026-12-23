@@ -760,6 +760,15 @@ async def test_a_vague_yes_begun_before_the_card_hears_what_is_waiting() -> None
     assert (decision.action, decision.say) == ("reply", "The message is waiting for you.")
 
 
+@pytest.mark.asyncio
+async def test_what_needs_a_click_is_said_to_wait_for_one() -> None:
+    agent = _agent(FakeJson(_reply(action="start_task", say="On it.", request="Go ahead.")))
+    ctx = replace(_ctx("Yes."), card=OpenCard("card-1", "other", needs_click=True))
+    decision = await agent.decide("t1", ctx)
+    assert (decision.action, decision.say) == (
+        "reply", "The next step is waiting for your click.")
+
+
 def test_the_normal_decision_can_never_answer_a_card() -> None:
     for card in (None, *(OpenCard("card-1", kind) for kind in _CARD_KINDS)):
         ctx = replace(_ctx("send it to him"), card=card, spoken_to="card-1")

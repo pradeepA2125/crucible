@@ -113,7 +113,8 @@ class ScreenRun:
     was_claim_corrected: bool = False
     # Approvals that no longer counted, by step type, role and name of the control.
     expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
-    # Steps carried out after an approval, by their cards.
+    # Steps carried out after an approval, by their cards. Shared by all runs for the same words
+    # (ScreenTasks), so that none of them does one of these again unasked.
     approved_cards: list[ApprovalCard] = field(default_factory=list)
     # As `expired`, in "Don't ask": how often a yes of the check no longer counted.
     unasked_expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)

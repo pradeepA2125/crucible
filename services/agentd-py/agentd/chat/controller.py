@@ -3332,7 +3332,8 @@ class ChatController:
     def _open_screen_card(self, thread_id: str) -> OpenCard | None:
         view = self.screen_task(thread_id)
         card = view["card"] if view is not None else None
-        return OpenCard(card["id"], card["kind"]) if isinstance(card, dict) else None
+        return (OpenCard(card["id"], card["kind"], needs_click=card["needs_click"])
+                if isinstance(card, dict) else None)
 
     def _screen_operator(self, requests: HostRequests, gate: ApprovalGate | None,
                          on_action: Callable[[ActionRecord], None]) -> ScreenOperator:

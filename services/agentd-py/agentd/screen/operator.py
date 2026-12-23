@@ -23,6 +23,7 @@ from agentd.providers.plan_access import describe_access_stop, find_access_stop
 from agentd.providers.side_calls import record_usage
 from agentd.reasoning.react_common import accepts_kwarg
 from agentd.screen.asked_for import was_asked_for
+from agentd.screen.cards import ApprovalCard
 from agentd.screen.driving import ApprovalGate, Driver
 from agentd.screen.names import name_or_kind
 from agentd.screen.prompts import (
@@ -122,17 +123,22 @@ class ScreenOperator:
         ) if gate is not None else None
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
-                  on_step: Callable[[str], None], *, marked: bool = False) -> ScreenOutcome:
+                  on_step: Callable[[str], None], *, marked: bool = False,
+                  approved_cards: list[ApprovalCard] | None = None) -> ScreenOutcome:
         """Go on until the goal is met. Cancelling the task that runs this ends it with a
         `stopped` outcome instead of raising.
 
         `marked`: whoever wrote the goal had read other conversations or the screen before, so
-        it is given as a reading, and only the utterance is an instruction."""
+        it is given as a reading, and only the utterance is an instruction.
+
+        `approved_cards`: of the steps already carried out for the same words. This run adds its
+        own to that list."""
         run = ScreenRun(
             framed_reading(goal) if marked else goal, utterance, mode, on_step,
             system_prompt=screen_system_prompt(
                 mode, framed=marked or is_injection_defense_enabled(), marked=marked),
-            is_goal_marked=marked)
+            is_goal_marked=marked,
+            approved_cards=approved_cards if approved_cards is not None else [])
         with private_call():  # its requests and replies hold what is on the screen
             if mode == "drive":
                 return await self._drive(run)

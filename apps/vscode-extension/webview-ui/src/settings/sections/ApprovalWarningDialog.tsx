@@ -15,7 +15,7 @@ const WARNINGS: Record<Exclude<Approvals, "click">, { title: string; risk: strin
   never: {
     title: "Stop asking before it acts?",
     risk: "Crucible sends, deletes and shares without asking when you told it to. It can get this wrong, and you can’t undo it.",
-    protection: "It still asks before paying, and when it isn’t sure that you asked for it. Except for paying, a spoken yes counts there too, and Crucible can’t tell who is speaking.",
+    protection: "It still asks before paying, and when it isn’t sure that you asked for it. To find out, it sends your name and the step to your AI provider. Except for paying, a spoken yes counts on those cards too, and Crucible can’t tell who is speaking.",
     accept: "I understand, don’t ask",
   },
 };

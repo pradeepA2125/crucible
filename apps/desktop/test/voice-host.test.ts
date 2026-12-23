@@ -683,7 +683,7 @@ describe("answering god mode's approval card by voice", () => {
   /** A real ScreenControl with a card that has been on the screen for five seconds. */
   async function realCard() {
     const view: CardView = { id: "card-1", kind: "send", title: "Send this message?", approve: "Send", reject: "Don't send",
-      app: "Slack", facts: [["Window", "Dana"]], content: ["See you at three"], rect: { x: 10, y: 20, width: 80, height: 24 }, note: "" };
+      app: "Slack", facts: [["Window", "Dana"]], content: ["See you at three"], rect: { x: 10, y: 20, width: 80, height: 24 }, note: "", needs_click: false };
     const countdowns: Array<Countdown | null> = [], posted: string[] = [], hints: boolean[] = [], state = { isOffline: false }, presence = new UserPresence();
     let since = Date.now() - 5_000;
     const control: ScreenControl = new ScreenControl({
@@ -1123,7 +1123,7 @@ describe("answering god mode's approval card by voice", () => {
     it("send it starts nothing and the hint offers no voice; after the unlock both work again", async () => {
       const h = await locked(); expect(h.hints.at(-1)).toBe(true); h.lock();
       await h.voice.say("Send it."); expect(h.counted()).toBe(false); expect(h.voice.said()).toEqual(["Please use the buttons on the card."]);
-      await h.control.handle("screen.card", { card: { id: "card-1", kind: "send", title: "Send?", approve: "Send", reject: "Don't send", app: "Slack", facts: [], content: [], rect: { x: 1, y: 1, width: 1, height: 1 }, note: "" } });
+      await h.control.handle("screen.card", { card: { id: "card-1", kind: "send", title: "Send?", approve: "Send", reject: "Don't send", app: "Slack", facts: [], content: [], rect: { x: 1, y: 1, width: 1, height: 1 }, note: "", needs_click: false } });
       expect(h.hints.at(-1)).toBe(false);
       h.unlock(); expect(h.hints.at(-1)).toBe(true); later();
       await h.voice.say("Send it."); expect(h.countdowns.at(-1)).toMatchObject({ left: 3 }); h.control.end();

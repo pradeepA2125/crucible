@@ -87,6 +87,7 @@ VOICE_WAITING: dict[CardKind, str] = {
     "buy": "The payment is waiting for your click.",
     "other": "The next step is waiting for you.",
 }
+VOICE_WAITING_FOR_CLICK = "The next step is waiting for your click."
 _HISTORY_ENTRIES = 12
 _HISTORY_ENTRY_CHARS = 1200
 # The latest agent answer is what "explain that" and "what are the issues" are about.
@@ -194,6 +195,13 @@ class OpenCard:
 
     id: str
     kind: CardKind
+    needs_click: bool = False  # a spoken yes doesn't count
+
+    @property
+    def waiting(self) -> str:
+        """What is said about it while it is open."""
+        is_named = self.kind == "buy" or not self.needs_click
+        return VOICE_WAITING[self.kind] if is_named else VOICE_WAITING_FOR_CLICK
 
 
 @dataclass
@@ -268,7 +276,7 @@ def _normalize(raw: dict[str, object], ctx: VoiceContext) -> VoiceDecision:
     if turn != "complete":
         action = "listen"
     # With a card open nothing is asked here: what is waiting is said instead.
-    fallback = ("reply", VOICE_WAITING[ctx.card.kind]) if ctx.card is not None else None
+    fallback = ("reply", ctx.card.waiting) if ctx.card is not None else None
     if ctx.final_call and action == "listen":
         action, say = fallback or ("clarify", say or VOICE_CHECKIN_TEXT)
     if ctx.progress is not None and action == "start_task":
@@ -513,7 +521,7 @@ class VoiceAgent:
         system = self._decide_system
         if ctx.card is not None:
             system = (system.removesuffix(_DECIDE_CLOSING)
-                      + _CARD_RULE.format(waiting=VOICE_WAITING[ctx.card.kind]) + _DECIDE_CLOSING)
+                      + _CARD_RULE.format(waiting=ctx.card.waiting) + _DECIDE_CLOSING)
         for attempt in range(2):
             raw, model = await self._call(
                 thread_id, "generate_json", ctx.model_override, schema_name="voice_decision",

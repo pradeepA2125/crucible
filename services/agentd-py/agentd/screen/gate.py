@@ -130,7 +130,7 @@ class ScreenGate(ApprovalGate):
         if waiting is None or waiting.card.id != card_id or waiting.answer.done():
             raise UnknownCard(card_id)
         if by == "voice" and decision.kind == "approve":
-            if waiting.card.kind == "buy":
+            if waiting.card.needs_click:
                 raise ClickNeeded(card_id)
             logger.info("[screen] approved by voice: %s", waiting.card.kind)
         self._open = None
@@ -161,7 +161,8 @@ class ScreenGate(ApprovalGate):
             return None
         card = self._open.card
         title = card.title if card.kind in _FIXED_TITLES else _NEUTRAL_TITLE
-        return {"id": card.id, "kind": card.kind, "title": title}
+        return {"id": card.id, "kind": card.kind, "title": title,
+                "needs_click": card.needs_click}
 
     def note_step(self, step: str) -> None:
         self._step = step
@@ -193,7 +194,7 @@ class ScreenGate(ApprovalGate):
     def let_through(self, card: ApprovalCard) -> Decision:
         if self._is_closed:
             raise RunStopped(STOPPED_WHILE_ACTING)
-        if card.kind == "buy":
+        if not card.can_go_unasked:
             raise ClickNeeded(card.id)
         logger.info("[screen] approved by the setting: %s", card.kind)
         self._has_approved = True

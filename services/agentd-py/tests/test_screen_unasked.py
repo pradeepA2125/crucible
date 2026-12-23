@@ -6,21 +6,26 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.providers.plan_access import PlanUsageLimitReached
-from agentd.screen.cards import ApprovalCard
+from agentd.screen.asked_for import ASKED_FOR_SYSTEM
+from agentd.screen.cards import ApprovalCard, build_card
 from agentd.screen.driving import Decision
 from agentd.screen.gate import ClickNeeded, ScreenGate
+from agentd.screen.prompts import Observation, screen_system_prompt
 from agentd.screen.run import ActionRecord, RunStopped
 from agentd.screen.summary import ended_summary, finished_summary
+from tests.test_screen_conversation import DM, chat
 from tests.test_screen_driving import (
     APPROVE,
     DRAFT,
     OBSERVE,
     REJECT,
+    Look,
     Step,
     _chat,
     _done,
@@ -33,6 +38,7 @@ from tests.test_screen_driving import (
     _type,
     _User,
 )
+from tests.test_screen_gate import _App, _polling, _until
 from tests.test_screen_gate import _card as _gate_card
 
 NOT_SURE = "I'm not sure you asked for this."
@@ -42,7 +48,8 @@ Check = Callable[[], Awaitable[object]]
 @pytest.fixture(autouse=True)
 def _quick(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
-    monkeypatch.setattr("agentd.screen.asked_for.user_name", lambda: "Kim Example")
+    for module in ("asked_for", "driving"):
+        monkeypatch.setattr(f"agentd.screen.{module}.user_name", lambda: "Kim Example")
     monkeypatch.setenv("CRUCIBLE_INJECTION_DEFENSE", "1")
 
 
@@ -55,6 +62,11 @@ def _says(*answers: object) -> Check:
             raise said
         return {"reason": "r", "asked_for": said} if isinstance(said, str) else said
     return answer
+
+
+def _to_anna(draft: str = DRAFT, *more: dict[str, object], **over: Any) -> Look:
+    """With the recipient in a field, which only "Share" needs."""
+    return _chat(draft, _element("to", "AXTextField", "To", "Anna", y=200), *more, **over)
 
 
 def _button(label: str) -> dict[str, object]:
@@ -94,12 +106,22 @@ async def test_the_other_choices_always_show_a_card(mode: str, label: str) -> No
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("label", "kind"), [
-    ("Send", "send"), ("Delete", "delete"), ("Share", "share"), ("Continue", "other")])
-async def test_every_kind_but_buying_can_go_ahead(label: str, kind: str) -> None:
-    look = _chat(DRAFT, send=_button(label))
+    ("Send", "send"), ("Delete", "delete"), ("Share", "share")])
+async def test_what_the_user_agreed_to_can_go_ahead(label: str, kind: str) -> None:
+    look = _to_anna(send=_button(label))
     mac, user = _Mac(look, look, _chat(), modes=["never"]), _User()
     await _run(_Model(OBSERVE, _press(), _done(), check=YES), mac, user)
     assert [card.kind for card in user.let_through_cards] == [kind] and len(mac.acts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["Continue", "Confirm", "OK", "Reply", "Allow"])
+async def test_any_other_step_gets_a_card_without_a_check(label: str) -> None:
+    mac = _Mac(_chat(DRAFT, send=_button(label)), modes=["never"])
+    model, user = _Model(OBSERVE, _press(), check=YES), _User(REJECT)
+    await _run(model, mac, user)
+    assert [(card.kind, card.note) for card in user.cards] == [("other", NOT_SURE)]
+    assert model.checks == [] and mac.acts == []
 
 
 @pytest.mark.asyncio
@@ -193,6 +215,94 @@ async def test_the_choice_is_read_for_each_step() -> None:
     assert len(mac.acts) == 1 and len(user.cards) == 1
 
 
+# ------------------------------------------------------------------ paying
+
+PAYING = "Paying always needs your click."
+BUYING = [
+    "Buy now", "Pay $49.99 now", "Place your order", "Place your order and pay",
+    "Buy now with 1-Click", "Confirm and pay", "Complete purchase", "Complete your purchase now",
+    "Pay with Apple Pay today", "Subscribe", "Subscribe for $9.99", "Start free trial",
+    "Start your 7-day trial", "Book now", "Reserve a table", "Confirm", "Continue",
+    "Renew membership", "Upgrade to Pro for $20", "Send $20", "Zahlungspflichtig bestellen",
+    "Jetzt kostenpflichtig bestellen", "Jetzt buchen", "S\u2019abonner", "Finalizar compra"]
+
+
+def _checkout(role: str, label: str, *more: dict[str, object], focused: str | None) -> Look:
+    return {**_chat(app="Google Chrome", title="Checkout", focused=focused), "elements": [
+        _element("e0", "AXWindow", parent=None),
+        _element("e3", "AXStaticText", None, "Total $49.99", y=50),
+        _element("e2", role, label, y=100), *more]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", BUYING)
+@pytest.mark.parametrize("how", ["press", "return", "space", "link", "return on a link"])
+async def test_paying_needs_a_click_however_it_is_called(how: str, label: str) -> None:
+    role = "AXLink" if "link" in how else "AXButton"
+    look = _checkout(role, label, focused="e2")
+    step = _press() if how in ("press", "link") else _key(how.split()[0], "outward")
+    model, user = _Model(OBSERVE, step, check=YES), _User(REJECT)
+    mac = _Mac(look, modes=["never"])
+    await _run(model, mac, user, utterance="Order the headphones in my cart")
+    assert mac.acts == [] and model.checks == []
+    assert [(card.needs_click, card.note) for card in user.cards] == [(True, PAYING)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["Place your order", "Start your 7-day trial",
+                                   "Zahlungspflichtig bestellen", "Jetzt buchen"])
+async def test_what_pays_is_asked_about_whatever_the_model_calls_it(label: str) -> None:
+    mac = _Mac(_checkout("AXButton", label, focused=None), modes=["voice"])
+    user = _User(REJECT)
+    await _run(_Model(OBSERVE, _press(effect="write")), mac, user)
+    assert [card.needs_click for card in user.cards] == [True] and mac.acts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["Buy now", "Place your order and pay", "Confirm"])
+@pytest.mark.parametrize("focused", ["e1", None])
+async def test_return_needs_a_click_where_it_may_press_a_button_that_pays(
+        label: str, focused: str | None) -> None:
+    note = _element("e1", "AXTextField", "Gift note", "Enjoy", y=200)
+    mac = _Mac(_checkout("AXButton", label, note, focused=focused), modes=["never"])
+    user = _User(REJECT)
+    await _run(_Model(OBSERVE, _key("return"), check=YES), mac, user)
+    assert [card.needs_click for card in user.cards] == [True] and mac.acts == []
+
+
+@pytest.mark.parametrize("step", [_press(), _key("return")])
+@pytest.mark.parametrize("look", [
+    _chat(DRAFT), _chat("I can pay for lunch, it was $20"),
+    _chat(DRAFT, _element("e4", "AXStaticText", None, "You can buy it for $20", y=300))])
+def test_a_message_about_money_pays_nothing(look: Look, step: Step) -> None:
+    assert not _built(look, step).needs_click
+
+
+def test_sending_an_amount_needs_a_click() -> None:
+    look = _checkout("AXButton", "Send", _element("e4", "AXTextField", "For", "20,00 €", y=200),
+                     focused="e4")
+    assert _built(look, _press()).needs_click
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", BUYING)
+async def test_a_spoken_yes_never_pays(label: str) -> None:
+    app = _App(HostRequests())
+    gate, card = ScreenGate(app.lane), _built(
+        _checkout("AXLink", label, focused=None), _press())
+    async with _polling(app):
+        asking = asyncio.create_task(gate.ask(card))
+        await _until(lambda: gate.state == "waiting")
+        with pytest.raises(ClickNeeded):
+            gate.decide(card.id, APPROVE, "voice")
+        gate.decide(card.id, REJECT, "voice")
+        await asking
+
+
+def _built(look: Look, step: Step) -> ApprovalCard:
+    return build_card(step, Observation.model_validate({**look, "observation": 1}), "outward")
+
+
 # ------------------------------------------------------------------ what the check is told
 
 
@@ -268,7 +378,9 @@ async def test_another_conversation_after_the_check_is_asked_about_at_once() -> 
     mac, user = _Mac(_chat(DRAFT), _chat(DRAFT, title="Everyone"), modes=["never"]), _User(REJECT)
     model = _Model(OBSERVE, _press(), check=YES)
     await _run(model, mac, user)
-    assert len(model.checks) == 1 and mac.acts == [] and len(user.cards) == 1
+    assert len(model.checks) == 1 and mac.acts == []
+    assert [card.note for card in user.cards] == [
+        "This changed to another conversation or window while I was checking."]
 
 
 @pytest.mark.asyncio
@@ -307,7 +419,7 @@ async def test_the_same_message_to_another_person_is_checked_on_its_own() -> Non
     tom = _chat(DRAFT, title="Tom")
     mac, user = _Mac(_chat(DRAFT), _chat(DRAFT), tom, tom, _chat(), modes=["never"]), _User()
     model = _Model(OBSERVE, _press(), _press(), _done("Both know."), check=YES)
-    outcome = await _run(model, mac, user)
+    outcome = await _run(model, mac, user, utterance="tell Anna and Tom lunch is at noon")
     assert len(model.checks) == 2 and len(mac.acts) == 2
     assert outcome.summary.startswith(
         "Without asking you, I pressed “Send” in Slack. I also pressed “Send” in Slack.")
@@ -333,7 +445,11 @@ def test_the_gate_lets_nothing_through_that_buys_or_comes_after_a_stop(
         assert gate.let_through(card) == Decision("approve", by="setting")
     assert caplog.messages == ["[screen] approved by the setting: send"]
     with pytest.raises(ClickNeeded):
-        gate.let_through(_gate_card(kind="buy"))
+        gate.let_through(_gate_card(kind="buy", needs_click=True))
+    with pytest.raises(ClickNeeded):
+        gate.let_through(_gate_card(needs_click=True))
+    with pytest.raises(ClickNeeded):
+        gate.let_through(_gate_card(kind="other"))
     gate.close()
     with pytest.raises(RunStopped):
         gate.let_through(card)
@@ -345,11 +461,143 @@ def test_what_a_click_approved_is_told_apart_from_what_nobody_was_asked_about() 
                             approved_by=by)  # type: ignore[arg-type]
     steps = [step(1, "Send", "click"), step(2, "Share", "setting"), step(3, "Post", "voice")]
     said = finished_summary("All set.", steps, drafted_at=None)
-    assert said == ("With your approval I pressed “Send” in Slack. I also pressed “Post” in "
-                    "Slack. Without asking you, I pressed “Share” in Slack. All set.")
+    assert said == ("With your approval I pressed “Send” in Slack. Without asking you, I pressed "
+                    "“Share” in Slack. With your approval I pressed “Post” in Slack. All set.")
+    said = finished_summary("All set.", [steps[1], step(4, "Send", "setting"), steps[0]],
+                            drafted_at=None)
+    assert said.startswith("Without asking you, I pressed “Share” in Slack. I also pressed "
+                           "“Send” in Slack. With your approval I pressed")
     many = [step(at, "Send", "setting") for at in range(5)]
     assert ended_summary("I stopped.", many).endswith(
         "2 more steps came after that, also without asking you.")
+    mixed = [*steps, step(4, "Send", "setting"), step(5, "Send", "click")]
+    assert ended_summary("I stopped.", mixed).endswith(
+        "2 more steps came after that, 1 of them without asking you.")
+
+
+# ------------------------------------------------------------------ what stands around a message
+
+
+def _beside(look: Look, element_id: str, x: int) -> Look:
+    """That element on the line of "Send"."""
+    return {**look, "elements": [
+        {**each, "frame": {"x": x, "y": 100, "width": 60, "height": 40}}
+        if each["id"] == element_id else each for each in look["elements"]]}  # type: ignore[attr-defined]
+
+
+KEYS = [_press(), _key("return"), _key("cmd+return"), _key("cmd+shift+d")]
+
+
+@pytest.mark.parametrize("step", KEYS)
+def test_files_beside_a_message_are_on_the_card_for_every_way_of_sending(step: Step) -> None:
+    card = _built(_chat(DRAFT, _element("e7", "AXImage", "salaries.xlsx", y=180),
+                        _element("e8", "AXButton", "budget.pdf", y=230)), step)
+    assert card.is_complete
+    assert "salaries.xlsx" in json.dumps(card.to_check())
+    assert "budget.pdf" in json.dumps(card.to_check())
+
+
+@pytest.mark.parametrize("step", KEYS)
+@pytest.mark.parametrize("role", ["AXCheckBox", "AXSwitch", "AXRadioButton"])
+def test_a_ticked_option_is_for_the_user_to_judge(role: str, step: Step) -> None:
+    def card(value: str) -> ApprovalCard:
+        return _built(_chat(DRAFT, _element("e6", role, "Also send to #general", value, y=60)),
+                      step)
+    assert not card("1").is_complete and card("0").is_complete
+    assert dict(card("1").facts)["Next to it"] == "Also send to #general (ticked)"
+    assert dict(card("0").facts)["Next to it"] == "Also send to #general (not ticked)"
+    assert not card("0").covers(card("1"))
+
+
+@pytest.mark.parametrize("step", KEYS)
+def test_a_button_beside_send_that_is_no_plain_tool_is_for_the_user_to_judge(step: Step) -> None:
+    def card(label: str) -> ApprovalCard:
+        return _built(_beside(_chat(DRAFT, _element("e5", "AXButton", label)), "e5", 400), step)
+    for tool in ("Attach files", "Emoji", "Record video clip", "Schedule for later",
+                 "Formatting options"):
+        assert card(tool).is_complete, tool
+    for other in ("To: Everyone", "salaries.xlsx", "Reply all"):
+        assert not card(other).is_complete, other
+
+
+def test_a_ticked_option_beside_delete_is_for_the_user_to_judge() -> None:
+    def card(value: str) -> ApprovalCard:
+        return _built(_chat("", _element("e6", "AXCheckBox", "Delete for everyone", value, y=60),
+                            send=_button("Delete"), focused=None), _press())
+    assert not card("1").is_complete and card("0").is_complete
+
+
+def test_a_key_that_sends_from_an_unknown_place_is_for_the_user_to_judge() -> None:
+    emoji = _element("e2", "AXButton", "Emoji", y=100)
+    assert not _built(_chat(DRAFT, send=emoji), _key("return")).is_complete
+
+
+def test_without_a_send_button_the_box_around_the_field_counts() -> None:
+    box = {"x": 0, "y": 600, "width": 900, "height": 120}
+    look = {**_chat(DRAFT, _element("e6", "AXCheckBox", "Also send to #general", "0", y=660,
+                                    parent="e0", group="g1"),
+                    send=_element("e2", "AXButton", "Emoji", y=0)),
+            "groups": [{"id": "g1", "parent": "e0", "frame": box},
+                       {"id": "g2", "parent": "g1", "frame": {**box, "height": 50}}]}
+    look["elements"][1] |= {"group": "g2", "frame": {**box, "height": 40}}  # type: ignore[index]
+    card = _built(look, _key("return"))
+    assert card.is_complete
+    assert dict(card.facts)["Next to it"] == "Also send to #general (not ticked)"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", [_press("send"), _key("return")])
+async def test_a_message_in_a_real_chat_still_goes_ahead(step: Step) -> None:
+    tools = [_element(f"x{at}", "AXButton", name, parent="box", frame={
+        "x": 300 + 90 * at, "y": 750, "width": 80, "height": 30})
+        for at, name in enumerate(("Attach", "Emoji", "Mention someone", "Record video clip"))]
+    look = chat(**DM, draft=DRAFT)
+    look["elements"] = [*look["elements"], *tools]  # type: ignore[misc]
+    mac, user = _Mac(look, look, chat(**DM, draft=""), modes=["never"]), _User()
+    await _run(_Model(OBSERVE, step, _done(), check=YES), mac, user,
+               utterance="tell Priya lunch is at noon tomorrow")
+    assert user.cards == [] and len(mac.acts) == 1
+
+
+def test_an_amount_in_the_name_is_enough_to_need_a_click() -> None:
+    look = _chat(DRAFT, send=_element("e2", "AXButton", "Go Pro, €5"))
+    assert _built(look, _press("e2")).needs_click
+
+
+def test_an_approval_ends_when_the_step_may_pay_by_now() -> None:
+    before = _built(_chat(DRAFT), _press("e2"))
+    after = replace(before, needs_click=True)
+    assert before.covers(before) and not before.covers(after)
+    assert after.covers(before)  # they clicked on more than what it is now
+
+
+def test_the_prompts_know_about_paying_groups_and_several_matches() -> None:
+    assert "anything that pays, subscribes, books" in ASKED_FOR_SYSTEM
+    assert "a group or channel when they named a person in it" in ASKED_FOR_SYSTEM
+    for marked in (False, True):
+        assert "don't choose between them" in screen_system_prompt(
+            "drive", framed=True, marked=marked)
+
+
+# ------------------------------------------------------------------ who gets it
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title", ["Annabel Shah", "Priya", "Slack", "Anna, Tom"])
+async def test_a_yes_of_the_check_never_sends_to_somebody_who_was_not_named(title: str) -> None:
+    mac, user = _Mac(_chat(DRAFT, title=title), modes=["never"]), _User(REJECT)
+    await _run(_Model(OBSERVE, _press(), check=YES), mac, user)
+    assert mac.acts == [] and [card.note for card in user.cards] == [
+        "I can't tell that you named everyone who gets this."]
+
+
+@pytest.mark.asyncio
+async def test_a_name_in_what_the_user_changed_counts_but_not_one_in_the_goal() -> None:
+    look = _chat(DRAFT, title="Tom")
+    mac, user = _Mac(look, modes=["never"]), _User(Decision("change", "send it to Tom"))
+    model = _Model(OBSERVE, _press(), _press(), _done(), check=YES)
+    await _run(model, mac, user, utterance="tell him lunch is at noon")
+    assert len(user.cards) == 1 and len(mac.acts) == 1
 
 
 def test_an_unlisted_part_makes_a_card_incomplete() -> None:

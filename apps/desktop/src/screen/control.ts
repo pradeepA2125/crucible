@@ -261,8 +261,8 @@ export class ScreenControl {
       return say;
     }
     if (meaning === "change") return "";
-    const { kind } = card.view, canApprove = this.canVoiceApprove() && this.isListening;
-    if (meaning === "too_early") return canApprove && kind !== "buy" ? TOO_EARLY : TOO_EARLY_FOR_THE_CARD;
+    const { kind, needs_click: needsClick } = card.view, canApprove = this.canVoiceApprove() && this.isListening;
+    if (meaning === "too_early") return canApprove && !needsClick ? TOO_EARLY : TOO_EARLY_FOR_THE_CARD;
     if (!this.cardShown()) return USE_THE_CARD;
     if (meaning === "reject") {
       void this.answer(cardId, "reject", { by: "voice" });
@@ -270,7 +270,7 @@ export class ScreenControl {
     }
     // Muted by now, nobody would hear a "stop" during the countdown.
     if (!canApprove) return this.sendToButtons(card);
-    if (kind === "buy") return PAYING;
+    if (needsClick) return PAYING;
     if (meaning === "approve") return this.startCountdown(kind, phraseOf(words)) ? "" : USE_THE_CARD;
     // A yes to something else is asked about every time: nothing else would tell the user.
     if (card.wasAsked && meaning === "unsure") return this.sendToButtons(card);
@@ -645,7 +645,7 @@ export class ScreenControl {
     try {
       const view = this.card && !this.card.isDecided ? this.card.view : null, countdown = this.counting?.countdown ?? null;
       this.ports.surface.status(this.strip(), countdown);
-      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.isListening && this.canVoiceApprove(), this.ports.isHoldToTalk(), this.isListening,
+      this.ports.surface.card(view, countdown, view !== null && !view.needs_click && this.isListening && this.canVoiceApprove(), this.ports.isHoldToTalk(), this.isListening,
         view !== null && !!this.card?.hasMissed);
       return true;
     } catch {

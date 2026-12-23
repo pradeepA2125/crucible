@@ -16,7 +16,7 @@ from typing import Literal, Protocol, TypeVar
 from pydantic import BaseModel
 
 from agentd.driver.requests import HostRequestError, HostRequests
-from agentd.screen.asked_for import WasAskedFor
+from agentd.screen.asked_for import WasAskedFor, user_name
 from agentd.screen.belonging import Belonging, text_around_all
 from agentd.screen.cards import (
     ApprovalCard,
@@ -51,6 +51,7 @@ from agentd.screen.reading import (
     read_field,
     texts_inside,
 )
+from agentd.screen.recipients import are_recipients_named
 from agentd.screen.run import (
     CARRIED_OUT,
     ActionRecord,
@@ -95,6 +96,8 @@ _EARLIER_TRY = {
                   "have happened. Check the app.")}
 
 _NOT_SURE_IT_WAS_ASKED = "I'm not sure you asked for this."
+_NOT_NAMED = "I can't tell that you named everyone who gets this."
+_MOVED_WHILE_CHECKING = "This changed to another conversation or window while I was checking."
 _PAYING = "Paying always needs your click."
 _CHECKING = "Checking that you asked for this"
 
@@ -515,10 +518,11 @@ class Driver:
         look = attempt.look
         assert look is not None  # only opening an app goes without, and that never asks
         card, had_doubt, was_shown = self._card(run, attempt, look), False, False
+        doubt = ""  # why a yes of the check no longer counts
         while True:
             # Once the user has seen it, the answer is theirs.
             decision = (await _or_end(self._gate.ask(card)) if was_shown
-                        else await self._decision_on(run, attempt, card))
+                        else await self._decision_on(run, attempt, card, doubt))
             is_unasked = decision.by == "setting"
             was_shown = was_shown or not is_unasked
             if decision.kind == "change":
@@ -553,6 +557,7 @@ class Driver:
             self._note_expired(attempt, elsewhere or approved.changes_to(card))
             if is_unasked:  # another place, or a doubt about it, is for the user to judge
                 run.unasked_expired[_control(attempt)] += _MAX_EXPIRED if elsewhere else 1
+                doubt = _MOVED_WHILE_CHECKING if elsewhere else ""
                 continue
             # A doubt only counts when the window changed again after it.
             if card.content == approved.content and (elsewhere != (DOUBT,) or had_doubt):
@@ -561,23 +566,37 @@ class Driver:
             card = _with_note(card, _why_again(approved, card, elsewhere))
 
     async def _decision_on(
-        self, run: ScreenRun, attempt: _Attempt, card: ApprovalCard,
+        self, run: ScreenRun, attempt: _Attempt, card: ApprovalCard, doubt: str = "",
     ) -> Decision:
         """The user's decision, or in "Don't ask" that they asked for this very step. All that
-        can go wrong there ends in the card."""
+        can go wrong there ends in the card, which says why; `doubt` is a reason known before."""
         if await self._approvals() != "never":
             return await _or_end(self._gate.ask(card))
-        if card.kind == "buy":
-            return await _or_end(self._gate.ask(_with_note(card, _PAYING)))
-        if (card.is_complete and run.unasked_expired[_control(attempt)] < _MAX_EXPIRED
-                and not any(card.is_repeat_of(earlier) for earlier in run.approved_cards)):
+        doubt = doubt or self._reason_to_ask(run, attempt, card)
+        if not doubt:
             run.announce(_CHECKING)
             was_asked_for = await self._was_asked_for(run, card)
             if await self._approvals() != "never":
                 return await _or_end(self._gate.ask(card))
             if was_asked_for:
                 return self._gate.let_through(card)
-        return await _or_end(self._gate.ask(_with_note(card, _NOT_SURE_IT_WAS_ASKED)))
+            doubt = _NOT_SURE_IT_WAS_ASKED
+        return await _or_end(self._gate.ask(_with_note(card, doubt)))
+
+    @staticmethod
+    def _reason_to_ask(run: ScreenRun, attempt: _Attempt, card: ApprovalCard) -> str:
+        """What code alone can tell, before a model is asked. Empty when nothing speaks against."""
+        if card.needs_click:
+            return _PAYING
+        if (not card.can_go_unasked or not card.is_complete
+                or run.unasked_expired[_control(attempt)] >= _MAX_EXPIRED
+                or any(card.is_repeat_of(earlier) for earlier in run.approved_cards)):
+            return _NOT_SURE_IT_WAS_ASKED
+        if card.kind in ("send", "share") and not (attempt.look and are_recipients_named(
+                attempt.look, (run.utterance, *run.user_changes), user_name(),
+                is_message=card.kind == "send")):
+            return _NOT_NAMED
+        return ""
 
     async def _approvals(self) -> Literal["click", "voice", "never"]:
         """How the user wants to be asked, at this moment."""

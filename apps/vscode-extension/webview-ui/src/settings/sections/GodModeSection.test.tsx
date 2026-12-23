@@ -111,7 +111,7 @@ describe("Settings › God mode › how Crucible asks", () => {
     [VOICE, "voice", "Approve by voice?", "I understand, turn it on",
       ["Crucible can’t tell who is speaking, and it can mishear.", "Any way of saying yes counts", "You get three seconds to cancel each time. Paying for something still needs a click."]],
     [NEVER, "never", "Stop asking before it acts?", "I understand, don’t ask",
-      ["Crucible sends, deletes and shares without asking when you told it to. It can get this wrong, and you can’t undo it.", "It still asks before paying, and when it isn’t sure that you asked for it. Except for paying, a spoken yes counts there too, and Crucible can’t tell who is speaking."]],
+      ["Crucible sends, deletes and shares without asking when you told it to. It can get this wrong, and you can’t undo it.", "It still asks before paying, and when it isn’t sure that you asked for it. To find out, it sends your name and the step to your AI provider. Except for paying, a spoken yes counts on those cards too, and Crucible can’t tell who is speaking."]],
   ])("%s warns first, every time, and changes nothing until the user accepts", (name, approvals, title, accept, texts) => {
     render(<GodModeSection />);
     // Also from the other one: neither acceptance stands for both.
@@ -125,6 +125,18 @@ describe("Settings › God mode › how Crucible asks", () => {
       expect(changes()).toHaveLength(count); expect(changes().at(-1)).toEqual({ type: "desktop/godModeSettingsChange", approvals });
       expect(screen.queryByRole("dialog")).toBeNull(); expect(row(name)).not.toBeChecked(); // until the app says so
     }
+  });
+
+  it("the arrow keys only move to a choice, and Space takes it", () => {
+    render(<GodModeSection />); settings();
+    const arrow = (key: string) => { expect(fireEvent.keyDown(document.activeElement!, { key })).toBe(false); };
+    row(CLICK).focus();
+    for (const [key, name] of [["ArrowDown", VOICE], ["ArrowRight", NEVER], ["ArrowDown", CLICK], ["ArrowUp", NEVER], ["ArrowLeft", VOICE]] as const) {
+      arrow(key); expect(row(name)).toHaveFocus();
+    }
+    expect(screen.queryByRole("dialog")).toBeNull(); expect(changes()).toEqual([]);
+    fireEvent.click(row(VOICE)); // what Space does
+    expect(screen.getByRole("dialog", { name: "Approve by voice?" })).toBeInTheDocument();
   });
 
   it("teaches no phrase to say", () => {

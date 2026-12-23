@@ -33,6 +33,8 @@ _PAGE_ROLES = frozenset({"AXWindow", "AXWebArea", "AXScrollArea"})
 STATE_ROLES = frozenset({
     "AXSlider", "AXSwitch", "AXIncrementor", "AXDisclosureTriangle", "AXScrollBar",
     "AXSplitter", "AXValueIndicator", "AXProgressIndicator", "AXBusyIndicator"})
+# What the user can tick. What one that is ticked does is not known.
+_OPTION_ROLES = frozenset({"AXCheckBox", "AXRadioButton", "AXSwitch"})
 DIALOG_ROLES = frozenset({"AXSheet", "AXDialog", "AXSystemDialog"})
 _BULLET_ROLE = "AXListMarker"
 # A text of these words, fillers and numbers beside a Send button says how the draft is doing.
@@ -56,6 +58,7 @@ class _Text:
     # is after the button, and then as "below it".
     is_doubtful: bool = False
     is_tool: bool = False  # a button beside Send: it counts, but isn't shown
+    is_ticked: bool = False
 
     @property
     def is_shown(self) -> bool:
@@ -75,10 +78,15 @@ class Belonging:
     # The other texts up to the equal controls before and after it. How they divide among the
     # controls is a guess, so they are never shown, but a change in them counts.
     nearby: tuple[_Text, ...] = ()
+    is_unknown: bool = False  # what it belongs to could not be read
+    # A key acts on the field with the cursor, and conversation.py compares what is around that.
+    is_for_a_key: bool = False
 
     def is_same_as(self, later: Belonging) -> bool:
         """Whether an approval for the one is one for the other: nothing changed in what it
         belongs to, nor in what may belong to it as well."""
+        if self.is_for_a_key and later.is_for_a_key:
+            return self._options == later._options
         can_grow = self.can_grow and later.can_grow
         return self.says_the_same_as(later) and _is_same(
             _compared(self.nearby), _compared(later.nearby), can_grow=can_grow)
@@ -94,6 +102,19 @@ class Belonging:
     @property
     def has_hidden_doubt(self) -> bool:
         return any(each.is_doubtful and not each.is_after for each in self.texts)
+
+    @property
+    def has_ticked(self) -> bool:
+        return any(each.is_ticked for each in (*self.texts, *self.nearby))
+
+    @property
+    def _options(self) -> list[str]:
+        return [each.text for each in self.texts if each.element.role in _OPTION_ROLES]
+
+    @property
+    def hidden_names(self) -> list[str]:
+        """The names of the buttons beside Send, which `shown_without` leaves out."""
+        return [each.text for each in self.texts if each.is_tool]
 
     def says_no_more_than(self, other: Belonging) -> bool:
         own, others = ({each.text for each in belonging._shown if not each.is_doubtful}
@@ -154,7 +175,7 @@ def with_groups(look: Observation) -> Observation:
             put(element.group)
             element = element.model_copy(update={"parent": element.group})
         elements.append(element)
-    return look.model_copy(update={"elements": elements})
+    return look.model_copy(update={"elements": elements, "groups": []})
 
 
 def is_status(text: str) -> bool:
@@ -463,6 +484,14 @@ def _doubtful(parts: Iterable[_Part], *, is_after: bool = False) -> list[_Text]:
     return [replace(text, is_doubtful=True, is_after=is_after) for text in _said_by(parts)]
 
 
+def _covers_half(look: Observation, holder: Element) -> bool:
+    window, place = place_of(look.elements[0]), place_of(holder)
+    if window is None or place is None:
+        return False
+    shared = window.shared_with(place)
+    return shared is not None and 2 * shared.area > window.area
+
+
 class _Search:
     """What each of several equal controls belongs to, in one look. There is one rule, for every
     press and for both the card and the comparison:
@@ -522,6 +551,8 @@ class _Search:
         if (element.id in self._in_controls or element.role in _PAGE_ROLES
                 or element.role == _BULLET_ROLE):
             return ()
+        if element.role in _OPTION_ROLES and not element.secure:
+            return self._option(element)
         if self._is_control(element):
             if not self._is_message or element.role not in PRESSABLE_ROLES:
                 return ()
@@ -532,6 +563,15 @@ class _Search:
             text = part_text(element)
         line = one_line(text)
         return (_Text(element, line, self._is_message and is_status(line)),) if line else ()
+
+    def _option(self, element: Element) -> tuple[_Text, ...]:
+        is_ticked = element.selected or (element.value or "0").casefold() not in ("0", "false", "")
+        if not self._is_message and not is_ticked:
+            return ()  # every row of a list can have one
+        name = one_line(element.label or " ".join(texts_inside(self._look, element)))
+        state = "ticked" if is_ticked else "not ticked"
+        return (_Text(element, f"{name or 'An option'} ({state})", is_status=False,
+                      is_ticked=is_ticked),)
 
     def _texts(self, elements: Iterable[Element]) -> list[_Text]:
         return [text for element in elements for text in self._text(element)]
@@ -590,14 +630,7 @@ class _Search:
 
     def _ends_at(self, holder: Element) -> bool:
         return (self._is_page(holder) or holder.id in self._holds_written
-                or self._covers_half(holder))
-
-    def _covers_half(self, holder: Element) -> bool:
-        window, place = place_of(self._look.elements[0]), place_of(holder)
-        if window is None or place is None:
-            return False
-        shared = window.shared_with(place)
-        return shared is not None and 2 * shared.area > window.area
+                or _covers_half(self._look, holder))
 
     def _is_shared(self, holder: Element) -> bool:
         return holder.role in LIST_ROLES or self._holds_control[holder.id] > 1
@@ -664,7 +697,8 @@ class _Search:
 
     def _part(self, element: Element) -> _Parts:
         texts = self._text(element)
-        is_command = (not self._is_message and element.id not in self._in_controls
+        is_ticked = any(text.is_ticked for text in texts)  # that is about the step itself
+        is_command = (not self._is_message and not is_ticked and element.id not in self._in_controls
                       and element.role in PRESSABLE_ROLES
                       and (element.role != "AXLink" or self._is_command(element)))
         if not texts and not is_command:
@@ -689,6 +723,26 @@ def belongings_of(
     return {id: replace(own, is_unclear=_is_unclear(own, [
         other for other_id, other in found.items() if other_id != id]))
         for id, own in found.items()}
+
+
+def around_field(
+    look: Observation, field: Element, is_command: Callable[[Element], bool],
+) -> Belonging:
+    """What stands around a field that a key sends, in the smallest group that holds more than
+    the field. Where that is most of the window, it is unknown what belongs to the message."""
+    grouped = with_groups(look)
+    own = element_by_id(grouped, field.id)
+    assert own is not None
+    control, holders = own, elements_around(grouped, own)[::-1]
+    is_field = {own.id, *(each.id for each in (*holders, *elements_inside(grouped, own)))}
+    for holder in holders:
+        if any(part.id not in is_field for part in elements_inside(grouped, holder)):
+            if holder.role in _PAGE_ROLES or _covers_half(grouped, holder):
+                break
+            return belongings_of(
+                grouped, [control], field, is_command, is_message=True)[control.id]
+        control = holder
+    return Belonging(is_unknown=True)
 
 
 def _is_unclear(own: Belonging, others: list[Belonging]) -> bool:

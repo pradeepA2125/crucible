@@ -63,7 +63,8 @@ _RULES_BY_WORDS: dict[LabelRule, tuple[str, ...]] = {
                "agree", "allow", "approve", "sign", "authorize", "authorise", "reserve",
                "dial", "facetime", "email", "merge", "deploy", "release", "follow", "unfollow",
                "connect", "answer", "hang up", "create event", "schedule", "add to cart",
-               "log out", "sign out"),
+               "log out", "sign out", "place your order", "trial", "try for free", "try it free",
+               "renew", "send money", "become a member"),
     _BUY: ("buy", "pay", "payment", "purchase", "transfer", "order", "checkout", "donate",
            "withdraw", "bid", "reorder", "upgrade", "rent", "check out", "place bid",
            "place order"),
@@ -85,7 +86,10 @@ _FOREIGN_RULES: dict[LabelRule, tuple[str, ...]] = {
              "compartir", "publicar", "compartilhar", "partilhar",
              "condividi", "condividere", "pubblica", "pubblicare"),
     _OUTWARD: ("antworten", "allen antworten", "répondre", "responder", "rispondi",
-               "rispondere"),
+               "rispondere",
+               "zahlungspflichtig", "kostenpflichtig", "buchen", "reservieren", "abonnieren",
+               "réserver", "s'abonner", "reservar", "suscribirse", "assinar", "prenota",
+               "abbonati"),
     _BUY: ("kaufen", "bezahlen", "jetzt zahlen", "bestellen",
            "acheter", "payer", "commander",
            "comprar", "pagar", "pedir", "hacer pedido", "realizar pedido",
@@ -100,6 +104,7 @@ _FOREIGN_RULES: dict[LabelRule, tuple[str, ...]] = {
 _PHRASES: dict[tuple[str, ...], LabelRule] = {
     tuple(phrase.split()): rule for rules in (_RULES_BY_WORDS, _FOREIGN_RULES)
     for rule, phrases in rules.items() for phrase in phrases}
+BUYING_PHRASES = frozenset(phrase for phrase, rule in _PHRASES.items() if rule == _BUY)
 _FOREIGN_WORDS = frozenset(phrase for phrases in _FOREIGN_RULES.values() for phrase in phrases)
 
 # What sends, submits, posts, buys or deletes by its name. "Share", "Reply" or "Checkout" often only
@@ -160,6 +165,12 @@ _EDITING_FILLERS = frozenset((
     "a an the and to as add insert show hide open close toggle text block size style bulleted "
     "bullet numbered ordered unordered file files photo photos image images someone "
     "menu picker b i u k z c v x").split())
+
+# Buttons beside Send that change neither the message nor who gets it by being there.
+_TOOL_WORDS = frozenset((
+    "send schedule for later more options formatting record video audio voice clip message "
+    "microphone camera sticker stickers shortcuts run using drive signature discard draft delete "
+    "cancel dictate dictation shift enter ctrl cmd").split())
 
 _FILE_NAME = re.compile(r".{0,60}\S\.[a-z][a-z0-9]{1,4}", re.IGNORECASE)
 
@@ -243,6 +254,16 @@ def _matches(words: list[str]) -> list[_Match]:
     return [match for match in _places(_PHRASES, words) if not harmless.issuperset(match.span)]
 
 
+def _readings(text: str) -> tuple[list[str], list[str]]:
+    """"sendMessage" is two words in the second one."""
+    return _words(text), _words(_CAMEL_CASE.sub(" ", _plain(text)))
+
+
+def contains_phrase(text: str, phrases: frozenset[tuple[str, ...]]) -> bool:
+    """Wherever it stands, and however long the text is."""
+    return any(_places(phrases, words) for words in _readings(text))
+
+
 def _is_weak(match: _Match) -> bool:
     return (_WEAK_WORDS | _WEAK_LOSING_WORDS).issuperset(match.phrase)
 
@@ -275,9 +296,7 @@ def _strongest(matches: list[_Match]) -> LabelRule | None:
 
 def _command_rule(text: str) -> LabelRule | None:
     """For the label of a button or menu item, which says what it does."""
-    # "sendMessage" is two words in the second reading.
-    readings = (_words(text), _words(_CAMEL_CASE.sub(" ", _plain(text))))
-    return _strongest([match for reading in readings for match in _matches(reading)
+    return _strongest([match for reading in _readings(text) for match in _matches(reading)
                        if _counts_in_command(match)])
 
 
@@ -306,6 +325,12 @@ def is_foreign_command(text: str) -> bool:
 def _only_edits(text: str) -> bool:
     words = set(_words(text))
     return bool(words & _EDITING_WORDS) and words <= _EDITING_WORDS | _EDITING_FILLERS
+
+
+def is_plain_tool(name: str) -> bool:
+    """Whether a button beside Send only helps to write: it says nothing about who gets the
+    message, nor about what goes with it."""
+    return set(_words(name)) <= _EDITING_WORDS | _EDITING_FILLERS | _TOOL_WORDS
 
 
 def _is_file_name(text: str) -> bool:
@@ -443,6 +468,19 @@ def _holders(observation: Observation, element: Element) -> list[Element]:
     return [holder for holder in elements_around(observation, element)
             if holder.role in _HOLDER_ROLES
             and (holder.role != "AXGroup" or control_names(holder))]
+
+
+def texts_pressed(observation: Observation, element: Element) -> list[str]:
+    """Everything that says what a press on it does: its own names and texts, and those of all
+    that the press may hit instead."""
+    if is_editable(element):
+        return []
+    hit = [element]
+    if element.role not in _CONTROL_ROLES or not control_names(element):
+        hit += [*_controls_hit(observation, element), *_parts_hit(observation, element),
+                *_holders(observation, element)]
+    return [text for each in hit
+            for text in (*control_names(each), *_captions(observation, each))]
 
 
 def _covers(element: Element, point: Point | None) -> bool:

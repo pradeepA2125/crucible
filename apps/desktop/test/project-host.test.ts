@@ -204,7 +204,7 @@ it("god mode's screen control: the helper's events reach the backend, and every 
 
 it("the card can be approved by voice only while the app's setting is on",async()=>{
  const dir=mkdtempSync(join(tmpdir(),"gm-voice-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
- const card={id:"c1",kind:"send",title:"Send this message?",approve:"Send",reject:"Don't send",app:"Slack",facts:[],content:["Hi"],rect:null,note:""};
+ const card={id:"c1",kind:"send",title:"Send this message?",approve:"Send",reject:"Don't send",app:"Slack",facts:[],content:["Hi"],rect:null,note:"",needs_click:false};
  let approvals:"click"|"voice"|"never"="click";const surface={status:vi.fn(),card:vi.fn()};
  const voiced=()=>surface.card.mock.lastCall![2];
  const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface,approvals:()=>approvals,userBackSince:()=>8e15});
@@ -259,7 +259,7 @@ it("leaving god mode with no backend switches the helper off and asks nobody",as
 
 it("an approval card is refused while the app has nothing to show it with",async()=>{
  const h=fixture({driver:{handle:async()=>({ok:true as const,result:{}})}});
- const card={id:"c1",kind:"send",title:"Send this message?",approve:"Send",reject:"Don't send",app:"Slack",facts:[],content:[],rect:null,note:""};
+ const card={id:"c1",kind:"send",title:"Send this message?",approve:"Send",reject:"Don't send",app:"Slack",facts:[],content:[],rect:null,note:"",needs_click:false};
  try{expect(await h.screenControl.handle("screen.card",{card})).toEqual({ok:false,error:"The approval card could not be shown."});}
  finally{await h.dispose();}
 });

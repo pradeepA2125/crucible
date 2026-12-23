@@ -64,7 +64,8 @@ class _Operator(ScreenOperator):
         self.owner: str | None = None
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
-                  on_step: Callable[[str], None], *, marked: bool = False) -> ScreenOutcome:
+                  on_step: Callable[[str], None], *, marked: bool = False,
+                  approved_cards: object = None) -> ScreenOutcome:
         self.asked.append((goal, utterance, mode))
         self.marked.append(marked)
         self.owner = USAGE_OWNER.get()
@@ -734,7 +735,8 @@ class _Asking(ScreenOperator):
         self.decisions: list[Decision] = []
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
-                  on_step: Callable[[str], None], *, marked: bool = False) -> ScreenOutcome:
+                  on_step: Callable[[str], None], *, marked: bool = False,
+                  approved_cards: object = None) -> ScreenOutcome:
         self.decisions.append(await self.gate.ask(ApprovalCard(
             "card-1", "send", "Send this message?", "Send", "Don't send", "Slack", (),
             ("Running late",), None)))

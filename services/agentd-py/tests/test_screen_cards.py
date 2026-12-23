@@ -210,7 +210,7 @@ def test_payload_shape_and_a_frame_that_is_no_place() -> None:
     card = _press(_look(BODY, SEND, focused="m"))
     payload = card.to_payload()
     assert set(payload) == {"id", "kind", "title", "approve", "reject", "app", "facts",
-                            "content", "rect", "note"}
+                            "content", "rect", "note", "needs_click"}
     assert payload["facts"] == [list(fact) for fact in card.facts]
     assert payload["content"] == ["Lunch\nat noon?"]
     for frame in ({}, {"x": 1, "y": 1, "width": 0, "height": 5},

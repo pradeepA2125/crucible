@@ -142,23 +142,34 @@ def _without_retried_typing(
 
 
 def _approved_sentence(steps: Sequence[ActionRecord]) -> str:
-    unasked = [step for step in steps if step.approved_by == "setting"]
-    approved = [step for step in steps if step.approved_by != "setting"]
-    return " ".join(part for part in (
-        _named("With your approval", approved, "{} more approved step{} came after that."),
-        _named("Without asking you,", unasked,
-               "{} more step{} came after that, also without asking you.")) if part)
+    """In the order in which they happened, so what nobody was asked about is told apart by
+    name."""
+    said: list[str] = []
+    was_unasked: bool | None = None
+    for step in steps[:_MAX_NAMED_STEPS]:
+        is_unasked = step.approved_by == "setting"
+        if is_unasked is was_unasked:
+            how = "I also"
+        else:
+            how = "Without asking you, I" if is_unasked else "With your approval I"
+        said.append(f"{how} {_what(step)}{_DOUBTS[step.result]}.")
+        was_unasked = is_unasked
+    more = steps[_MAX_NAMED_STEPS:]
+    if more:
+        said.append(_and_more(len(more), sum(step.approved_by == "setting" for step in more),
+                              was_unasked=bool(was_unasked)))
+    return " ".join(said)
 
 
-def _named(how: str, steps: Sequence[ActionRecord], and_more: str) -> str:
-    if not steps:
-        return ""
-    named = [f"I {'also ' if at else ''}{_what(step)}{_DOUBTS[step.result]}."
-             for at, step in enumerate(steps[:_MAX_NAMED_STEPS])]
-    more = len(steps) - _MAX_NAMED_STEPS
-    if more > 0:
-        named.append(and_more.format(more, "s" if more > 1 else ""))
-    return " ".join([f"{how} {named[0]}", *named[1:]])
+def _and_more(count: int, unasked: int, *, was_unasked: bool) -> str:
+    what = f"{count} more{'' if unasked else ' approved'} step{'s' if count > 1 else ''}"
+    if not unasked:
+        how = ""
+    elif unasked == count:
+        how = f", {'also ' if was_unasked else ''}without asking you"
+    else:
+        how = f", {unasked} of them without asking you"
+    return f"{what} came after that{how}."
 
 
 def _sends(step: ActionRecord, *, has_draft: bool) -> Sent:

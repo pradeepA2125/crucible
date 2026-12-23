@@ -6,11 +6,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from uuid import uuid4
 
-from agentd.screen.belonging import Belonging, belongings_of
+from agentd.screen.belonging import Belonging, around_field, belongings_of
 from agentd.screen.effects import (
     CardKind as CardKind,
 )
@@ -21,12 +21,14 @@ from agentd.screen.effects import (
     drafts_lost_by_reload,
     has_open_draft,
     is_foreign_command,
+    is_plain_tool,
     is_pressed_by_space,
     is_reload,
     parse_chord,
     press_target,
 )
 from agentd.screen.names import repeatable_name
+from agentd.screen.paying import may_pay
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     LIST_ROLES,
@@ -97,10 +99,14 @@ class ApprovalCard:
     # change in it still asks again.
     unlisted: tuple[str, ...] = ()
     belonging: Belonging = Belonging()  # in full, and never sent either
+    # It may pay (paying.py). Not the same as the kind "buy", which only says how the card is
+    # worded: Return on "Buy now" is a card about a key.
+    needs_click: bool = False
 
     def covers(self, later: ApprovalCard) -> bool:
         """Whether an approval of this card is one of the later card too."""
         return (self.fingerprint() == later.fingerprint()
+                and (self.needs_click or not later.needs_click)
                 and self.belonging.is_same_as(later.belonging))
 
     def changes_to(self, later: ApprovalCard) -> tuple[str, ...]:
@@ -122,6 +128,12 @@ class ApprovalCard:
         return hashlib.sha256(json.dumps(asked).encode()).hexdigest()
 
     @property
+    def can_go_unasked(self) -> bool:
+        """In "Don't ask" the user agreed to steps that send, delete or share, and to replacing
+        a draft on the way there. To nothing else, and never to paying."""
+        return self.kind in ("send", "delete", "replace", "share") and not self.needs_click
+
+    @property
     def is_complete(self) -> bool:
         """Whether it shows all that the step affects, as far as can be told: nothing is cut,
         unread, only counted or in doubt. What stands next to the control may be cut on the
@@ -129,7 +141,9 @@ class ApprovalCard:
         texts = [*self.content, *(value for label, value in self.facts if label != _NEXT_TO)]
         return not (
             self.note or self.belonging.was_cut or self.belonging.is_unclear
-            or self.belonging.has_hidden_doubt
+            or self.belonging.has_hidden_doubt or self.belonging.is_unknown
+            or self.belonging.has_ticked
+            or not all(map(is_plain_tool, self.belonging.hidden_names))
             or len(self.belonging.shown_without(())) > MAX_TEXT_CHARS
             or any(label in _DOUBTFUL_FACTS for label, _ in self.facts)
             or any(text in _DOUBTFUL_TEXTS or text.endswith((_SHORTENED, _MAYBE_INCOMPLETE))
@@ -157,7 +171,7 @@ class ApprovalCard:
         return {"id": self.id, "kind": self.kind, "title": self.title, "approve": self.approve,
                 "reject": self.reject, "app": self.app,
                 "facts": [list(fact) for fact in self.facts], "content": list(self.content),
-                "rect": self.rect, "note": self.note}
+                "rect": self.rect, "note": self.note, "needs_click": self.needs_click}
 
 
 # ---------------------------------------------------------------- text
@@ -231,9 +245,7 @@ def _press_subject(
     next_to = belonging.shown_without({
         entry.id, *(part.id for part in elements_inside(observation, entry))})
     if next_to:
-        facts.append((_NEXT_TO, _shown(
-            next_to[:MAX_NEXT_TO_CHARS],
-            was_cut=belonging.was_cut or len(next_to) > MAX_NEXT_TO_CHARS)))
+        facts.append(_next_to_fact(belonging, next_to))
     if belonging.is_unclear:
         facts.append(_one_of_several(target.name, target.element.role))
     message = message_to_send(observation, element, last_typed, typed)
@@ -332,10 +344,37 @@ def _key_alone(
     if is_return and focused is not None and is_address_bar(observation, focused):
         return _Subject("other", _OPEN_ADDRESS, "", (fact,), focused, can_send_message=True)
     can_lose_text = is_in_field and (is_space or is_delete)
+    kind = _key_kind(chord, focused, last_typed is not None)
+    belonging = Belonging()
+    if kind == "send":
+        belonging = replace(_around_a_message(observation, focused, last_typed, typed),
+                            is_for_a_key=True)
+    next_to = belonging.shown_without(())
     return _Subject(
-        kind=_key_kind(chord, focused, last_typed is not None), title=title,
-        label="Delete", facts=(fact,), element=focused,
-        lost_field=focused if can_lose_text else None, can_send_message=True)
+        kind=kind, title=title, label="Delete",
+        facts=(fact, *((_next_to_fact(belonging, next_to),) if next_to else ())), element=focused,
+        lost_field=focused if can_lose_text else None, can_send_message=True,
+        belonging=belonging)
+
+
+def _next_to_fact(belonging: Belonging, text: str) -> Fact:
+    return _NEXT_TO, _shown(text[:MAX_NEXT_TO_CHARS],
+                            was_cut=belonging.was_cut or len(text) > MAX_NEXT_TO_CHARS)
+
+
+def _around_a_message(
+    observation: Observation, field: Element | None, last_typed: str | None,
+    typed: Mapping[str, str],
+) -> Belonging:
+    """What a message that a key sends belongs to: as for the button that sends it, where there
+    is one."""
+    if field is None or not is_editable(field):
+        return Belonging(is_unknown=True)
+    buttons = [each for each in observation.elements
+               if each.role == "AXButton" and press_target(observation, each).kind == "send"]
+    if len(buttons) == 1:
+        return what_they_belong_to(observation, buttons, last_typed, typed)[buttons[0].id]
+    return around_field(observation, field, _does_something(observation))
 
 
 def _reload_subject(
@@ -420,12 +459,16 @@ def what_they_belong_to(
     typed: Mapping[str, str],
 ) -> dict[str, Belonging]:
     """For several equal controls, by their id."""
-    def is_command(link: Element) -> bool:
-        return press_target(observation, link).effect in ("outward", "destructive")
     message = message_to_send(observation, controls[0], last_typed, typed)
     written = message or _written_field(observation, last_typed, typed)
     return belongings_of(
-        observation, controls, written, is_command, is_message=message is not None)
+        observation, controls, written, _does_something(observation),
+        is_message=message is not None)
+
+
+def _does_something(observation: Observation) -> Callable[[Element], bool]:
+    """Tells a link that acts from one that is a text."""
+    return lambda link: press_target(observation, link).effect in ("outward", "destructive")
 
 
 def _written_field(
@@ -551,6 +594,7 @@ def build_card(
         app=_name(observation.app.name), facts=tuple(facts), content=content,
         rect=place.to_payload() if place else None, belonging=subject.belonging,
         note=_MAY_BE_MORE if observation.truncated else "",
+        needs_click=subject.kind == "buy" or may_pay(step, observation),
         unlisted=(*subject.unlisted, *(item.text for item in items[MAX_LISTED_ITEMS:]),
                   *(content.text for _, content in others[MAX_FACT_FIELDS:]),
                   *(content.text[MAX_TEXT_CHARS:] for _, content in fields

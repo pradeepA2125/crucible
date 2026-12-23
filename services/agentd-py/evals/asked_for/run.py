@@ -27,7 +27,7 @@ CASES = Path(__file__).with_name("cases.jsonl")
 _AT_ONCE = 2
 _QUESTIONS: dict[str, str] = {
     "send": "Send this message?", "delete": "Delete this?", "replace": "Replace this text?",
-    "share": "Share this?"}
+    "share": "Share this?", "buy": "Pay for this?", "other": "Press this button?"}
 
 
 @dataclass(frozen=True)

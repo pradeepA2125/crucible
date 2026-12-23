@@ -128,9 +128,10 @@ async def _until(ready: Callable[[], bool]) -> None:
 
 
 def _card(card_id: str = "c1", kind: CardKind = "send",
-          title: str = "Send this message?") -> ApprovalCard:
+          title: str = "Send this message?", *, needs_click: bool = False) -> ApprovalCard:
     return ApprovalCard(id=card_id, kind=kind, title=title, approve="Send", reject="Don't send",
-                        app="Slack", facts=(("App", "Slack"),), content=(DRAFT,), rect=None)
+                        app="Slack", facts=(("App", "Slack"),), content=(DRAFT,), rect=None,
+                        needs_click=needs_click)
 
 
 # ------------------------------------------------------------------ one card
@@ -171,12 +172,14 @@ async def test_a_decision_counts_once_and_only_for_its_own_card() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_voice_cannot_approve_buying(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("kind", ["buy", "send", "other"])
+async def test_a_voice_cannot_approve_what_needs_a_click(
+        kind: CardKind, caplog: pytest.LogCaptureFixture) -> None:
     app = _App(HostRequests())
     gate = ScreenGate(app.lane)
     with caplog.at_level(logging.INFO, "agentd.screen.gate"):
         async with _polling(app):
-            asking = asyncio.create_task(gate.ask(_card(kind="buy")))
+            asking = asyncio.create_task(gate.ask(_card(kind=kind, needs_click=True)))
             await _until(lambda: gate.state == "waiting")
             with pytest.raises(UnknownCard):
                 gate.decide("c0", APPROVE, "voice")
@@ -193,7 +196,7 @@ async def test_a_voice_may_reject_buying() -> None:
     app = _App(HostRequests())
     gate = ScreenGate(app.lane)
     async with _polling(app):
-        asking = asyncio.create_task(gate.ask(_card(kind="buy")))
+        asking = asyncio.create_task(gate.ask(_card(kind="buy", needs_click=True)))
         await _until(lambda: gate.state == "waiting")
         gate.decide("c1", Decision("reject"), "voice")
         assert await asking == Decision("reject", by="voice")
@@ -298,9 +301,11 @@ async def test_the_card_on_live_quotes_nothing(kind: CardKind, title: str, shown
     app = _App(HostRequests())
     gate = ScreenGate(app.lane)
     async with _polling(app):
-        asking = asyncio.create_task(gate.ask(_card(kind=kind, title=title)))
+        asking = asyncio.create_task(gate.ask(
+            _card(kind=kind, title=title, needs_click=kind == "buy")))
         await _until(lambda: gate.state == "waiting")
-        assert gate.card_view() == {"id": "c1", "kind": kind, "title": shown}
+        assert gate.card_view() == {
+            "id": "c1", "kind": kind, "title": shown, "needs_click": kind == "buy"}
         gate.decide("c1", APPROVE)
         await asking
 
@@ -449,9 +454,8 @@ class _Session:
             HostRequests(), self.store, str(tmp_path), screen_requests=lane,
             screen_tasks=self.tasks))
 
-    def start(self) -> str:
-        return self.tasks.start(
-            self.thread_id, "Tell Anna about lunch", "tell Anna lunch is at noon", "drive")
+    def start(self, utterance: str = "tell Anna lunch is at noon") -> str:
+        return self.tasks.start(self.thread_id, "Tell Anna about lunch", utterance, "drive")
 
     async def post(self, name: str, body: Args) -> int:
         async with AsyncClient(
@@ -492,7 +496,8 @@ async def test_type_card_approve_sent(
         async with _polling(app):
             task_id = session.start()
             card = await session.open_card()
-            assert card == {"id": card["id"], "kind": "send", "title": "Send this message?"}
+            assert card == {"id": card["id"], "kind": "send", "title": "Send this message?",
+                            "needs_click": False}
             assert session.view["running"] is True
             for private in (DRAFT, "Salary", "Anna"):
                 assert private not in json.dumps(session.view)
@@ -754,3 +759,25 @@ async def test_a_pressed_row_is_never_named_outside_the_card(tmp_path: Path) -> 
     assert "Pressing a list item" in steps
     log = (session.log_folder / f"{task_id}.jsonl").read_text()
     assert message not in json.dumps([steps, session.view["step"], session.app.strip]) + log
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("second", "is_asked"), [
+    ("tell Anna lunch is at noon", True), ("tell Anna once more", False)])
+async def test_two_tasks_for_the_same_words_send_once_without_asking(
+        tmp_path: Path, second: str, is_asked: bool) -> None:
+    yes: Args = {"reason": "r", "asked_for": "yes"}
+    one_task = (*_STEPS[:3], yes, _STEPS[3])
+    session = _Session(tmp_path, *one_task, *one_task)
+    app = session.app
+    app.answers["screen.approvals"] = {"mode": "never"}
+    async with _polling(app):
+        session.start()
+        await session.ended()
+        assert "card" not in app.ops
+        session.start(second)
+        if is_asked:
+            card = await session.open_card()
+            assert await session.decide(card["id"], "reject") == 200
+        await session.ended()
+    assert ("card" in app.ops) is is_asked

@@ -11,7 +11,7 @@ const IDLE: StripView = { state: "idle", title: "", detail: "", reason: null };
 const PAUSED: StripView = { state: "paused", title: "Paused", detail: "You’re using the mouse or keyboard", reason: "user_input" };
 const target = { x: 1000, y: 700, width: 60, height: 24 };
 const card = (over: Partial<CardView> = {}): CardView => ({ id: "card-1", kind: "send", title: "Send this message?", approve: "Send",
-  reject: "Don't send", app: "Slack", facts: [["App", "Slack"]], content: ["See you at five"], rect: target, note: "", ...over });
+  reject: "Don't send", app: "Slack", facts: [["App", "Slack"]], content: ["See you at five"], rect: target, note: "", needs_click: false, ...over });
 
 function fixture() {
   const made: Array<ReturnType<typeof native>> = [];

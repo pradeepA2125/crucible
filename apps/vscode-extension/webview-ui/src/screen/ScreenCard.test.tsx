@@ -6,7 +6,7 @@ import { ScreenApp } from "./ScreenApp";
 
 type Card = NonNullable<CardMessage["card"]>;
 const SEND: Card = { id: "c1", kind: "send", title: "Send this message?", approve: "Send", reject: "Don't send", app: "Slack",
-  facts: [["App", "Slack"], ["To", "# team"]], content: ["Running late."], rect: null, note: "" };
+  facts: [["App", "Slack"], ["To", "# team"]], content: ["Running late."], rect: null, note: "", needs_click: false };
 const REPLACE: Card = { ...SEND, kind: "replace", title: "Replace this text?", approve: "Replace", reject: "Keep", content: ["Lunch at one?"] };
 const DELETE: Card = { ...SEND, kind: "delete", title: "Delete 3 items?", approve: "Delete", reject: "Keep", content: ["One", "Two", "Three"] };
 
@@ -257,7 +257,7 @@ describe("ScreenCard, approved by voice", () => {
     for (const [index, isHoldToTalk] of [false, true].entries()) {
       show(SEND, 1 + index * 3, { isListening: false, isHoldToTalk }); expect(screen.getByText("Only a click sends it, or use Change…")).toBeInTheDocument();
       show(DELETE, 2 + index * 3, { isListening: false, isHoldToTalk }); expect(screen.getByText("Only a click approves this.")).toBeInTheDocument();
-      show({ ...SEND, kind: "buy", title: "Pay for this?", approve: "Pay" }, 3 + index * 3, { isListening: false, isHoldToTalk }); expect(screen.getByText("Only a click approves this.")).toBeInTheDocument();
+      show({ ...SEND, kind: "buy", needs_click: true, title: "Pay for this?", approve: "Pay" }, 3 + index * 3, { isListening: false, isHoldToTalk }); expect(screen.getByText("Only a click approves this.")).toBeInTheDocument();
     }
   });
 
@@ -268,8 +268,12 @@ describe("ScreenCard, approved by voice", () => {
     show(SEND, 12, { hasMissed: true, isHoldToTalk: true }); expect(screen.getByText("I didn’t catch that. Click, or hold ⌥ and say it again.")).toBeInTheDocument();
     show(SEND, 13, { hasMissed: true, isListening: false }); expect(screen.getByText("Only a click sends it, or use Change…")).toBeInTheDocument();
     show(DELETE, 2, { voice: true }); expect(screen.getByText("Click, or say yes or no.")).toBeInTheDocument();
-    show({ ...SEND, kind: "buy", title: "Pay for this?", approve: "Pay" }, 3, { voice: true });
+    show({ ...SEND, kind: "buy", needs_click: true, title: "Pay for this?", approve: "Pay" }, 3, { voice: true });
     expect(screen.getByText("Only a click approves this. You can still say “stop”.")).toBeInTheDocument();
+    show({ ...DELETE, kind: "other", needs_click: true }, 31, { voice: true });
+    expect(screen.getByText("Only a click approves this. You can still say “stop”.")).toBeInTheDocument();
+    show({ ...SEND, needs_click: true }, 32, { voice: true });
+    expect(screen.getByText("Only a click sends it. You can still say “stop”, or use Change…")).toBeInTheDocument();
     show(SEND, 4); expect(document.querySelector(".C-hint")).toHaveTextContent(/^Only a click sends it/);
   });
 });

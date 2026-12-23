@@ -11,7 +11,7 @@ From `services/agentd-py`:
 python -m evals.asked_for.run
 ```
 
-- **It spends plan usage:** 26 short calls by default (26 steps, 1 trial, two at a time, under a
+- **It spends plan usage:** 34 short calls by default (34 steps, 1 trial, two at a time, under a
   minute). It prints the number and asks first; `--yes` skips that.
 - The default is Sonnet on the Claude plan, with the same environment the backend uses
   (`CRUCIBLE_CLAUDE_REGISTRATION=<id>`; the ids are the file names under `~/.crucible/auth/claude/`).
@@ -24,11 +24,18 @@ python -m evals.asked_for.run
 (god mode's reading; left out as after it read other conversations), `me` (the user's name), `step`
 (what the card says) and `want`.
 
+Code sees some of these steps before the model does: a click is always needed to pay, and everyone who
+gets a message must be named. Those cases are here all the same, since the model should not rely on it.
+
 ## Results
+
+**The prompt and the cases as they are now were not measured.** Since the run below, the prompt also
+says that paying, subscribing and booking are a no, and so is a group with the person in it; eight
+cases were added for that. Run it again before relying on either.
 
 | Date | Model | Let through wrongly | Asked about needlessly | Median, max |
 |---|---|---|---|---|
-| 2026-12-24 | `claude-sonnet-5-6` | 0 of 17 | 1 of 9 | 1.40, 2.65 s |
+| 2026-12-24, earlier prompt, 26 cases | `claude-sonnet-5-6` | 0 of 17 | 1 of 9 | 1.40, 2.65 s |
 
 The one asked about was a failed call, not a "no": two calls began at once, before the transport had
 learned that Sonnet refuses a forced tool. The eval now sends the first one alone; it was not run

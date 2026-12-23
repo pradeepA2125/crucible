@@ -5,7 +5,7 @@ import { ScreenHelperError, ScreenHelperTimeout, type ScreenHelper } from "../sr
 
 const rect = { x: 10, y: 20, width: 80, height: 24 };
 const card: CardView = { id: "card-1", kind: "send", title: "Send this message?", approve: "Send", reject: "Don't send",
-  app: "Slack", facts: [["Window", "Dana"]], content: ["See you at five"], rect, note: "" };
+  app: "Slack", facts: [["Window", "Dana"]], content: ["See you at five"], rect, note: "", needs_click: false };
 const ok: BackendReply = { status: 200, body: {} };
 const PAUSE = "/v1/driver/screen/pause", RESUME = "/v1/driver/screen/resume", STOP = "/v1/driver/screen/stop",
   DECISION = "/v1/driver/screen/decision";
@@ -793,7 +793,7 @@ describe("approving by voice", () => {
     h.control.listeningEnded(); expect(isNamed()).toBe(false); // muted, or the session ended
     h.control.listeningStarted(); expect(isNamed()).toBe(true);
     const shown = h.surface.card.mock.calls.length; h.control.listeningStarted(); expect(h.surface.card).toHaveBeenCalledTimes(shown);
-    await h.control.handle("screen.card", { card: { ...card, id: "card-2", kind: "buy" } }); expect(isNamed()).toBe(false);
+    await h.control.handle("screen.card", { card: { ...card, id: "card-2", kind: "buy", needs_click: true } }); expect(isNamed()).toBe(false);
     await h.control.stop(); await h.drive(); await h.show(); expect(isNamed()).toBe(true); // the session outlives a task
   });
 
@@ -858,8 +858,8 @@ describe("approving by voice", () => {
     await later(10_000); expect(h.bodies(DECISION)).toHaveLength(1);
   });
 
-  it("never counts down for a card that buys", async () => {
-    const h = await asked({ ...card, kind: "buy" });
+  it.each([{ kind: "buy", needs_click: true }, { kind: "other", needs_click: true }, { kind: "send", needs_click: true }] as const)("never counts down for a card that needs a click: %o", async over => {
+    const h = await asked({ ...card, ...over });
     for (const meaning of ["approve", "unsure"] as const) expect(h.control.hear("card-1", meaning, "Yes.")).toBe("Paying needs a click.");
     await later(10_000);
     expect(h.calls).toEqual([]); expect(h.countdown()).toBeNull();
