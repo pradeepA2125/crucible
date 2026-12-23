@@ -14,6 +14,8 @@ from agentd.driver.requests import HostRequests
 from agentd.driver.routes import build_driver_router
 from agentd.driver.thread import DRIVER_THREAD_TITLE
 from agentd.screen.action_log import ActionLog
+from agentd.screen.driving import Decision
+from agentd.screen.gate import AnsweredBy, ClickNeeded
 from agentd.screen.operator import ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
 from agentd.screen.tasks import ScreenClosed, ScreenTasks
@@ -214,10 +216,30 @@ async def test_what_the_user_does_when_no_task_runs(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_decision_says_how_it_was_given(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app, _, _ = _two_lane_app(tmp_path)
+    given: list[AnsweredBy] = []
+
+    def decide(_: ScreenTasks, card_id: str, decision: Decision, by: AnsweredBy) -> None:
+        given.append(by)
+        if by == "voice":
+            raise ClickNeeded(card_id)
+
+    monkeypatch.setattr(ScreenTasks, "decide", decide)
+    approve = {"card_id": "c1", "decision": "approve"}
+    assert await _post(app, "/screen/decision", approve) == (200, {})
+    assert await _post(app, "/screen/decision", {**approve, "by": "click"}) == (200, {})
+    assert (await _post(app, "/screen/decision", {**approve, "by": "voice"}))[0] == 403
+    assert given == ["click", "click", "voice"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("path", "body"), [
     ("pause", {}), ("pause", {"reason": "bored"}),
     ("decision", {"decision": "approve"}), ("decision", {"card_id": 7, "decision": "approve"}),
-    ("decision", {"card_id": "c1", "decision": "yes"})])
+    ("decision", {"card_id": "c1", "decision": "yes"}),
+    ("decision", {"card_id": "c1", "decision": "approve", "by": "gesture"})])
 async def test_a_malformed_screen_message_is_422(
         tmp_path: Path, path: str, body: dict[str, object]) -> None:
     app, _, _ = _two_lane_app(tmp_path)

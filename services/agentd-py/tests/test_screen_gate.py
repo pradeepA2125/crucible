@@ -24,6 +24,7 @@ from agentd.screen.gate import (
     CARD_NOT_SHOWN,
     CARD_TIMEOUT_SEC,
     NO_ANSWER,
+    ClickNeeded,
     ScreenGate,
     UnknownCard,
     UnusableChange,
@@ -167,6 +168,51 @@ async def test_a_decision_counts_once_and_only_for_its_own_card() -> None:
             with pytest.raises(UnknownCard):
                 gate.decide(card_id, APPROVE)
             assert await asking == Decision("reject")
+
+
+@pytest.mark.asyncio
+async def test_a_voice_cannot_approve_buying(caplog: pytest.LogCaptureFixture) -> None:
+    app = _App(HostRequests())
+    gate = ScreenGate(app.lane)
+    with caplog.at_level(logging.INFO, "agentd.screen.gate"):
+        async with _polling(app):
+            asking = asyncio.create_task(gate.ask(_card(kind="buy")))
+            await _until(lambda: gate.state == "waiting")
+            with pytest.raises(UnknownCard):
+                gate.decide("c0", APPROVE, "voice")
+            with pytest.raises(ClickNeeded):
+                gate.decide("c1", APPROVE, "voice")
+            assert gate.state == "waiting"
+            gate.decide("c1", APPROVE, "click")
+            assert await asking == APPROVE
+    assert "by voice" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_voice_may_reject_buying() -> None:
+    app = _App(HostRequests())
+    gate = ScreenGate(app.lane)
+    async with _polling(app):
+        asking = asyncio.create_task(gate.ask(_card(kind="buy")))
+        await _until(lambda: gate.state == "waiting")
+        gate.decide("c1", Decision("reject"), "voice")
+        assert await asking == Decision("reject")
+
+
+@pytest.mark.asyncio
+async def test_a_voice_approval_counts_once(caplog: pytest.LogCaptureFixture) -> None:
+    app = _App(HostRequests())
+    gate = ScreenGate(app.lane)
+    with caplog.at_level(logging.INFO, "agentd.screen.gate"):
+        async with _polling(app):
+            asking = asyncio.create_task(gate.ask(_card()))
+            await _until(lambda: gate.state == "waiting")
+            gate.decide("c1", APPROVE, "voice")
+            with pytest.raises(UnknownCard):
+                gate.decide("c1", APPROVE, "voice")
+            assert await asking == APPROVE
+    assert [r.getMessage() for r in caplog.records].count("[screen] approved by voice: send") == 1
+    assert DRAFT not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -671,6 +717,21 @@ async def test_a_change_by_the_user_needs_words_and_sends_nothing(tmp_path: Path
         assert await session.post("decision", {**change, "text": "Say one o'clock"}) == 200
         assert (await session.ended())["state"] == "done"
         assert len(session.app.of("screen.act")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_spoken_approval_reaches_the_card_as_one(
+        tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    session = _Session(tmp_path)
+    with caplog.at_level(logging.INFO):
+        async with _polling(session.app):
+            session.start()
+            card = await session.open_card()
+            body: Args = {"card_id": card["id"], "decision": "approve", "by": "voice"}
+            assert await session.post("decision", body) == 200
+            assert await session.post("decision", body) == 404
+            assert (await session.ended())["state"] == "done"
+    assert "[screen] approved by voice: send" in caplog.text
 
 
 @pytest.mark.asyncio

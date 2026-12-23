@@ -23,5 +23,7 @@ export type Status = z.infer<typeof statusArgs>;
 export type CardView = z.infer<typeof cardView>;
 /** Why acting is paused. Only `user_input` needs a Continue; a password field ends by itself. */
 export type PauseReason = "user_input" | "secure_input";
+/** A spoken approval that goes through when it reaches zero. `phrase` is what the user said. */
+export interface Countdown { left: 3 | 2 | 1; phrase: string }
 /** `idle` hides the strip. `reason` is set only while paused. */
 export interface StripView extends Status { reason: PauseReason | null }

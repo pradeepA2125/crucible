@@ -22,7 +22,7 @@ from agentd.driver.requests import HostRequests
 from agentd.providers.usage import METER, USAGE_OWNER
 from agentd.screen.action_log import ActionLog
 from agentd.screen.driving import ApprovalGate, Decision
-from agentd.screen.gate import PauseReason, ScreenGate, UnknownCard
+from agentd.screen.gate import AnsweredBy, PauseReason, ScreenGate, UnknownCard
 from agentd.screen.operator import STOPPED, ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
 from agentd.screen.run import STOPPED_WHILE_ACTING, ActionRecord
@@ -150,12 +150,13 @@ class ScreenTasks:
         await asyncio.wait({running})
         return task.state == "stopped"  # it may have ended by itself just before
 
-    def decide(self, card_id: str, decision: Decision) -> None:
-        """The user's answer to the open card; UnknownCard when it isn't open (any more)."""
+    def decide(self, card_id: str, decision: Decision, by: AnsweredBy = "click") -> None:
+        """The user's answer to the open card; UnknownCard when it isn't open (any more),
+        ClickNeeded when a voice can't approve it."""
         gate = self._running_gate()
         if gate is None:
             raise UnknownCard(card_id)
-        gate.decide(card_id, decision)
+        gate.decide(card_id, decision, by)
 
     def pause(self, reason: PauseReason) -> None:
         """The user took over. Nothing happens when no task drives."""

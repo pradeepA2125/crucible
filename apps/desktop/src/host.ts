@@ -147,6 +147,7 @@ export function createProjectHost(ports: HostPorts) {
   let screenHelper: ScreenHelper | null = null;
   const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.(event => screenControl.onHelperEvent(event)) ?? null;
   const screenControl = new ScreenControl({ helper: openScreen, log: ports.log, surface: ports.screenSurface ?? NO_SURFACE,
+    voiceApproval: () => false, // no setting for it yet
     post: (path, body) => driverPort().request("POST", path, { body }) });
   const screenPoller = driver ? new DriverPoller({ ...pollerPorts((op, args) => screenControl.handle(op, args)),
     overtakes,

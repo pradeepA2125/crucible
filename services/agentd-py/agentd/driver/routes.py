@@ -12,7 +12,7 @@ from agentd.chat.storage import ChatThreadStore
 from agentd.driver.requests import AlreadyAnswered, HostRequests, UnknownRequest
 from agentd.driver.thread import driver_thread_id, reset_driver_thread
 from agentd.screen.driving import Decision
-from agentd.screen.gate import PauseReason, UnknownCard, UnusableChange
+from agentd.screen.gate import AnsweredBy, ClickNeeded, PauseReason, UnknownCard, UnusableChange
 from agentd.screen.tasks import ScreenTasks
 
 
@@ -20,6 +20,7 @@ class _DecisionBody(BaseModel):
     card_id: str
     decision: Literal["approve", "reject", "change"]
     text: str = ""
+    by: AnsweredBy = "click"
 
 
 class _PauseBody(BaseModel):
@@ -74,9 +75,11 @@ def _add_screen_routes(router: APIRouter, tasks: ScreenTasks) -> None:
     @router.post("/screen/decision")
     async def decide(body: _DecisionBody) -> dict[str, object]:
         try:
-            tasks.decide(body.card_id, Decision(body.decision, body.text))
+            tasks.decide(body.card_id, Decision(body.decision, body.text), body.by)
         except UnusableChange as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ClickNeeded as exc:
+            raise HTTPException(status_code=403, detail="this card needs a click") from exc
         except UnknownCard as exc:
             raise HTTPException(status_code=404, detail="this card is not open") from exc
         return {}

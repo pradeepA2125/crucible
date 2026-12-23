@@ -2,17 +2,21 @@
  *  and the approval card show. Without Electron.
  *
  *  The helper has already stopped acting when it reports the user's input; this tells the backend
- *  and the user. Nothing here approves anything: only `decide`, called for the user's click, does. */
+ *  and the user. Nothing here approves anything by itself: only the user's click does, or, when they
+ *  turned that on, their voice and three seconds in which they didn't cancel it. */
 import { z } from "zod";
 import type { Answer, BackendReply } from "../driver/bridge.js";
 import type { ScreenHelper, ScreenHelperEvent, ScreenRequestType } from "./helper.js";
 import { BAD_ARGUMENTS, driveArgs, noArgs, screenOps, type ScreenHandler } from "./ops.js";
-import { cardView, screenRect, statusArgs, type CardView, type PauseReason, type ScreenRect, type Status, type StripView } from "./views.js";
+import { spokenAnswer, type SpokenAnswer } from "./spoken.js";
+import { cardView, screenRect, statusArgs, type CardView, type Countdown, type PauseReason, type ScreenRect, type Status, type StripView } from "./views.js";
 
 export type ScreenBackendPath = "/v1/driver/screen/pause" | "/v1/driver/screen/resume"
   | "/v1/driver/screen/stop" | "/v1/driver/screen/decision";
-export type { CardView, PauseReason, StripView };
+export type { CardView, Countdown, PauseReason, StripView };
 export type CardDecision = "approve" | "reject" | "change";
+/** What spoken words do to the open card. `pay`: that card needs a click. */
+export type HeardAnswer = "approving" | "rejected" | "bare_yes" | "pay" | null;
 
 const cardArgs = z.object({ card: cardView }).strict();
 
@@ -20,8 +24,13 @@ const cardArgs = z.object({ card: cardView }).strict();
 const look = z.object({ elements: z.array(z.object({ id: z.string(), frame: screenRect.optional().catch(undefined) })) });
 
 export interface ScreenSurface {
-  status(view: StripView): void;
-  card(view: CardView | null): void;
+  /** Called for every second of a countdown too, with the same `phrase`. */
+  status(view: StripView, countdown: Countdown | null): void;
+  /** `voice`: this card can be approved by voice. */
+  card(view: CardView | null, countdown: Countdown | null, voice: boolean): void;
+  /** Since when the user can see that card and answer it; null while they can't. Without this the
+   *  card counts as shown from when it was given. */
+  cardShownSince?(id: string): number | null;
   /** The control about to be acted on: nothing of ours may lie over it, or the click is refused. */
   target?(rect: ScreenRect): void;
 }
@@ -29,6 +38,8 @@ export interface ScreenControlPorts {
   post(path: ScreenBackendPath, body: Record<string, unknown>): Promise<BackendReply>;
   helper(): ScreenHelper | null;
   surface: ScreenSurface;
+  /** The user's setting. Asked at every use, so switching it off counts at once. */
+  voiceApproval(): boolean;
   /** Never given anything read from the screen. */
   log(text: string): void;
 }
@@ -41,6 +52,9 @@ const PAUSED: Record<PauseReason, string> = {
 const STOPPED: Answer = { ok: false, error: "The task was stopped." };
 const NO_CARD: Answer = { ok: false, error: "The approval card could not be shown." };
 const NO_STRIP: Answer = { ok: false, error: "The strip could not be shown." };
+/** What the strip says while a spoken approval counts down, which it never does for buying. */
+const COUNTING: Record<CardView["kind"], string> = { send: "Sending", delete: "Deleting", share: "Sharing", other: "Going on", buy: "" };
+const COUNTDOWN_TICK_MS = 1_000;
 const REFUSED: Answer = { ok: false, error: BAD_ARGUMENTS };
 /** How long to wait before a stop the backend didn't hear is sent again; then each poll does. */
 const STOP_RETRY_MS = [1_000, 2_000, 5_000];
@@ -58,6 +72,15 @@ function withDoubt(view: CardView): CardView {
 }
 
 type Heard = "yes" | "refused" | "unknown";
+/** An answer, as far as this card and the user's setting let it count. */
+type Understood = SpokenAnswer | { kind: "pay" };
+interface OpenCard { view: CardView; isDecided: boolean; since: number }
+
+function meaningOf(answer: Understood): HeardAnswer {
+  if (!answer) return null;
+  if (answer.kind === "approve") return "approving";
+  return answer.kind === "reject" ? "rejected" : answer.kind;
+}
 
 export class ScreenControl {
   private readonly carryOut: ScreenHandler;
@@ -71,7 +94,9 @@ export class ScreenControl {
   private stopCount = 0;
   private isTellingStop = false;
   private status: Status = IDLE;
-  private card: { view: CardView; isDecided: boolean } | undefined;
+  private card: OpenCard | undefined;
+  /** A spoken approval of the open card, on its way. */
+  private counting: { countdown: Countdown; timer: NodeJS.Timeout } | undefined;
   private hasRing = false;
   /** The helper rests for a card. */
   private isResting = false;
@@ -155,15 +180,102 @@ export class ScreenControl {
     await this.tellPause();
   }
 
-  /** The user's click on a card. */
-  async decide(cardId: string, decision: CardDecision, text?: string): Promise<void> {
+  /** The user's click on a card. It ends a countdown too. */
+  decide(cardId: string, decision: CardDecision, text?: string): Promise<void> {
+    return this.answer(cardId, decision, text === undefined ? {} : { text });
+  }
+
+  /** The card the user can answer now, and since when. */
+  cardShown(): { id: string; since: number } | null {
+    const card = this.card;
+    if (!card || card.isDecided) return null;
+    const { surface } = this.ports, id = card.view.id;
+    const since = surface.cardShownSince ? surface.cardShownSince(id) : card.since;
+    return since === null ? null : { id, since };
+  }
+
+  /** What these words would do to that card, without doing it. */
+  reading(cardId: string, text: string): HeardAnswer {
+    return meaningOf(this.understand(cardId, text));
+  }
+
+  /** The user said this to that card: an approval starts the countdown, a rejection counts at once. */
+  hear(cardId: string, text: string): HeardAnswer {
+    const card = this.card, answer = this.understand(cardId, text);
+    if (card && answer?.kind === "approve" && !this.startCountdown(card.view.kind, answer.phrase)) return null;
+    if (answer?.kind === "reject") void this.answer(cardId, "reject", { by: "voice" });
+    return meaningOf(answer);
+  }
+
+  /** Somebody speaks, and it may be "stop" or a change, so a countdown doesn't go on. */
+  speechBegan(): void { this.breakOff("the user spoke"); }
+
+  cancelCountdown(cardId: string): void {
+    if (this.card?.view.id === cardId) this.breakOff("cancelled");
+  }
+
+  /** The click on "Send now". */
+  async approveNow(cardId: string): Promise<void> {
+    if (this.counting) await this.answer(cardId, "approve", { by: "click" });
+  }
+
+  private understand(cardId: string, text: string): Understood {
+    const card = this.card;
+    if (!card || this.cardShown()?.id !== cardId) return null;
+    const answer = spokenAnswer(text, card.view);
+    if (answer?.kind === "reject") return answer;
+    if (!answer || !this.ports.voiceApproval()) return null;
+    return card.view.kind === "buy" ? { kind: "pay" } : answer;
+  }
+
+  /** False when it could not be shown: what the user can't see they can't cancel. */
+  private startCountdown(kind: CardView["kind"], phrase: string): boolean {
+    this.endCountdown("said again");
+    // Never the words: only that there were some.
+    this.note(`an approval by voice was heard: ${kind}`);
+    this.counting = { countdown: { left: 3, phrase }, timer: setInterval(() => { this.tick(); }, COUNTDOWN_TICK_MS) };
+    return this.showCountdown();
+  }
+
+  private tick(): void {
+    const { counting, card } = this;
+    if (!counting || !card) return;
+    if (!this.ports.voiceApproval()) { this.breakOff("the setting was switched off"); return; }
+    const { left, phrase } = counting.countdown;
+    if (left === 1) { void this.answer(card.view.id, "approve", { by: "voice" }); return; }
+    counting.countdown = { left: left === 3 ? 2 : 1, phrase };
+    this.showCountdown();
+  }
+
+  private showCountdown(): boolean {
+    if (this.render()) return true;
+    this.breakOff("it could not be shown");
+    return false;
+  }
+
+  /** Ends a countdown; the card goes on waiting for a click. */
+  private breakOff(how: string): void {
+    if (this.endCountdown(how)) this.render();
+  }
+
+  private endCountdown(how: string): boolean {
+    if (!this.counting) return false;
+    clearInterval(this.counting.timer);
+    this.counting = undefined;
+    this.note(`the approval by voice ended: ${how}`);
+    return true;
+  }
+
+  /** The user's answer to the open card, whichever way it was given. It counts once. */
+  private async answer(cardId: string, decision: CardDecision, how: { text?: string; by?: "click" | "voice" }): Promise<void> {
     const card = this.card;
     if (!card || card.isDecided || card.view.id !== cardId) return;
+    this.endCountdown(decision === "approve" ? "approved" : "answered");
     card.isDecided = true;
     this.render();
     this.clearRing();
     const heard = await this.post("/v1/driver/screen/decision",
-      { card_id: cardId, decision, ...(text === undefined ? {} : { text }) }, "a decision did not reach the task", [200, 404]);
+      { card_id: cardId, decision, ...how }, "a decision did not reach the task", [200, 404]);
     if (this.card !== card) return;
     if (heard === "yes") {
       this.card = undefined;
@@ -171,6 +283,7 @@ export class ScreenControl {
       return;
     }
     card.isDecided = false; // it still waits, so the user can answer again
+    card.since = Date.now();
     if (heard === "unknown") card.view = withDoubt(card.view);
     this.render();
     this.drawRing(card.view);
@@ -305,7 +418,8 @@ export class ScreenControl {
     if (this.stopped) return STOPPED;
     this.active = true;
     this.clearRing();
-    const card = { view: parsed.data.card, isDecided: false };
+    this.endCountdown("another card came");
+    const card: OpenCard = { view: parsed.data.card, isDecided: false, since: Date.now() };
     this.card = card;
     if (!this.render()) {
       // Nobody could answer it.
@@ -318,6 +432,7 @@ export class ScreenControl {
 
   private closeCard(args: Record<string, unknown>): Answer {
     if (!noArgs.safeParse(args).success) return REFUSED;
+    this.endCountdown("the card closed");
     this.card = undefined;
     this.clearRing();
     this.pauseChanged();
@@ -331,6 +446,7 @@ export class ScreenControl {
     this.active = false;
     this.isResting = false;
     this.status = IDLE;
+    this.endCountdown("the task ended");
     this.card = undefined;
     this.isUserPaused = this.isSecureInput = false;
     this.told = null;
@@ -367,6 +483,10 @@ export class ScreenControl {
   }
 
   private strip(): StripView {
+    if (this.counting && this.card) {
+      const { left, phrase } = this.counting.countdown;
+      return { state: "waiting", title: `${COUNTING[this.card.view.kind]} in ${left}`, detail: `You said “${phrase}”`, reason: null };
+    }
     const reason = this.active && !this.isHeldBack ? this.pause : null;
     return reason ? { state: "paused", title: "Paused", detail: PAUSED[reason], reason } : { ...this.status, reason: null };
   }
@@ -374,8 +494,9 @@ export class ScreenControl {
   /** False when it could not be shown. A failing window must never keep a task from stopping. */
   private render(): boolean {
     try {
-      this.ports.surface.status(this.strip());
-      this.ports.surface.card(this.card && !this.card.isDecided ? this.card.view : null);
+      const view = this.card && !this.card.isDecided ? this.card.view : null, countdown = this.counting?.countdown ?? null;
+      this.ports.surface.status(this.strip(), countdown);
+      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.ports.voiceApproval());
       return true;
     } catch {
       this.note("the strip or the card could not be shown");

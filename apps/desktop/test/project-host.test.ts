@@ -190,13 +190,13 @@ it("god mode's screen control: the helper's events reach the backend, and every 
  try{
   (h.runtime as any).readyListeners[0](root);
   await vi.waitFor(()=>expect(answered).toBe(2));
-  expect(surface.status).toHaveBeenLastCalledWith(expect.objectContaining({state:"driving"}));
+  expect(surface.status).toHaveBeenLastCalledWith(expect.objectContaining({state:"driving"}),null);
   report("user_input");
   await vi.waitFor(()=>expect(stops).toEqual(['/v1/driver/screen/pause {"reason":"user_input"}']));
   await h.stopScreen(); // leaving god mode
   expect(stops.at(-1)).toBe("/v1/driver/screen/stop {}");
   expect(sent).toEqual(["drive on","halt","clear","drive off"]);
-  expect(surface.status).toHaveBeenLastCalledWith(expect.objectContaining({state:"idle"}));
+  expect(surface.status).toHaveBeenLastCalledWith(expect.objectContaining({state:"idle"}),null);
   await h.screenControl.handle("screen.drive",{state:"on"}); // and the project closes while driving
  }finally{await h.dispose();forgetOwner(port,owner);}
  expect(sent.slice(4)).toEqual(["drive on","halt","clear","drive off","closed"]);expect(stops).toHaveLength(2);

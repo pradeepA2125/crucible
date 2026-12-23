@@ -2,7 +2,7 @@
 back, and what the app's strip says.
 
 `ScreenGate.decide` is the only way to approve a step. An answer counts once, and only for the
-card that is open at that moment."""
+card that is open at that moment. Buying something is approved with a click, never by voice."""
 from __future__ import annotations
 
 import asyncio
@@ -30,11 +30,16 @@ _FIXED_TITLES = frozenset({"send", "buy", "share"})
 _NEUTRAL_TITLE = "Go on with this step?"
 
 PauseReason = Literal["user_input", "secure_input"]
+AnsweredBy = Literal["click", "voice"]
 GateState = Literal["running", "waiting", "paused"]
 
 
 class UnknownCard(Exception):
     """No card with this id is open: never shown, already answered, or its run has ended."""
+
+
+class ClickNeeded(Exception):
+    """Only a click approves this card; it stays open."""
 
 
 class UnusableChange(ValueError):
@@ -115,7 +120,7 @@ class ScreenGate(ApprovalGate):
 
     # ------------------------------------------------------------ the user
 
-    def decide(self, card_id: str, decision: Decision) -> None:
+    def decide(self, card_id: str, decision: Decision, by: AnsweredBy = "click") -> None:
         """The user's answer to the open card. Nothing else approves a step."""
         if decision.kind == "change" and (
                 not decision.text.strip() or len(decision.text) > MAX_CHANGE_CHARS):
@@ -123,6 +128,10 @@ class ScreenGate(ApprovalGate):
         waiting = self._open
         if waiting is None or waiting.card.id != card_id or waiting.answer.done():
             raise UnknownCard(card_id)
+        if by == "voice" and decision.kind == "approve":
+            if waiting.card.kind == "buy":
+                raise ClickNeeded(card_id)
+            logger.info("[screen] approved by voice: %s", waiting.card.kind)
         self._open = None
         self._has_approved = self._has_approved or decision.kind == "approve"
         waiting.answer.set_result(decision)

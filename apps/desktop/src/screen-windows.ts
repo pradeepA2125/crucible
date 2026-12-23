@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { BrowserWindow, BrowserWindowConstructorOptions, WebPreferences } from "electron";
 import { APP_ORIGIN, CHANNEL, parseEnvelope, type BridgeContext } from "./contract.js";
 import { assertSender } from "./security.js";
-import type { CardDecision, CardView, ScreenSurface, StripView } from "./screen/control.js";
+import type { CardDecision, CardView, Countdown, ScreenSurface, StripView } from "./screen/control.js";
 import { CLICK_GUARD_MS, type ScreenMessage, type Size } from "./screen/messages.js";
 import { CARD_MAX, MARGIN, STRIP_MAX_WIDTH, centre, overlaps, placeCard, placeStrip,
   type Point, type Rect, type StripSide } from "./screen/surface.js";
@@ -23,7 +23,8 @@ export interface PanelNative {
   onHidden(listener: () => void): void;
 }
 interface Event { sender: { id: number }; senderFrame: { url: string } | null }
-interface Control { stop(): Promise<void>; resume(): Promise<void>; decide(id: string, decision: CardDecision, text?: string): Promise<void> }
+interface Control { stop(): Promise<void>; resume(): Promise<void>; decide(id: string, decision: CardDecision, text?: string): Promise<void>;
+  approveNow(id: string): Promise<void>; cancelCountdown(id: string): void }
 interface Ports {
   create(kind: PanelKind): PanelNative;
   control(): Control | undefined;
@@ -96,9 +97,16 @@ const STRIP_SIZE: Size = { width: 420, height: 40 };
 const isSameRect = (a: Rect, b: Rect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 const IDLE: StripView = { state: "idle", title: "", detail: "", reason: null };
 const COMMANDS: Record<PanelKind, ReadonlySet<string>> = {
-  strip: new Set(["screen/ready", "screen/painted", "screen/stop", "screen/continue"]),
-  card: new Set(["screen/ready", "screen/painted", "screen/approve", "screen/reject", "screen/change", "screen/editing"]),
+  strip: new Set(["screen/ready", "screen/painted", "screen/stop", "screen/continue", "screen/cancelCountdown"]),
+  card: new Set(["screen/ready", "screen/painted", "screen/approve", "screen/reject", "screen/change", "screen/editing",
+    "screen/cancelCountdown", "screen/approveNow"]),
 };
+/** Whether only the seconds left changed, which must not touch the buttons. */
+function countdownChange(before: Countdown | null, now: Countdown | null): "none" | "tick" | "content" {
+  if (!before || !now) return before === now ? "none" : "content";
+  if (before.phrase !== now.phrase) return "content";
+  return before.left === now.left ? "none" : "tick";
+}
 
 /** The strip and the approval card: two small windows over every app, made when a task starts
  *  and gone when it ends. Neither takes the keyboard from the app in front, except the card while
@@ -110,6 +118,14 @@ export class ScreenWindows implements ScreenSurface {
   private readonly panels = new Map<PanelKind, Panel>();
   private strip: StripView = IDLE;
   private cardView: CardView | null = null;
+  private stripCountdown: Countdown | null = null;
+  private cardCountdown: Countdown | null = null;
+  /** The card on screen can be approved by voice. */
+  private canApproveByVoice = false;
+  /** Since when this card has been on screen, wherever it moved and whatever its buttons were. */
+  private cardSince: number | undefined;
+  /** "Change…" is open on it. */
+  private isEditing = false;
   /** The control being acted on. A card's own goes before it. */
   private acting: Rect | null = null;
   private side: StripSide = "top";
@@ -126,9 +142,12 @@ export class ScreenWindows implements ScreenSurface {
 
   owns(id: number): boolean { return this.panelOf(id) !== undefined; }
 
-  status(view: StripView): void {
-    const isSame = view.state === this.strip.state && view.title === this.strip.title
+  status(view: StripView, countdown: Countdown | null = null): void {
+    const change = countdownChange(this.stripCountdown, countdown);
+    // The seconds are in the title, and the document counts them itself.
+    const isSame = change !== "content" && view.state === this.strip.state && (change === "tick" || view.title === this.strip.title)
       && view.detail === this.strip.detail && view.reason === this.strip.reason;
+    this.stripCountdown = countdown;
     if (view.state === "paused" && this.strip.state !== "paused") {
       this.pausedAt = Date.now();
       setTimeout(() => { if (this.panels.has("strip")) this.arrange(); }, HOLD_MS).unref();
@@ -137,15 +156,40 @@ export class ScreenWindows implements ScreenSurface {
     if (view.state === "idle") { this.settleStrip(); return; }
     // The card's window is made along with the strip, so that a card doesn't wait for it to load.
     this.open("card");
-    if (this.panels.has("strip") && isSame) return;
+    if (this.panels.has("strip") && isSame) {
+      if (change === "tick") this.tick("strip", countdown);
+      return;
+    }
     this.present(this.open("strip"));
   }
 
-  card(view: CardView | null): void {
-    if (view === this.cardView) return;
+  card(view: CardView | null, countdown: Countdown | null = null, voice = false): void {
+    const change = countdownChange(this.cardCountdown, countdown), isOtherVoice = voice !== this.canApproveByVoice;
+    const panel = this.panels.get("card");
+    this.cardCountdown = countdown;
+    this.canApproveByVoice = voice;
+    if (view === this.cardView) {
+      if (!view) return;
+      if (change === "tick") this.tick("card", countdown);
+      // In place: a click on its way to the buttons must not land in the app underneath.
+      else if ((change === "content" || isOtherVoice) && panel && !panel.lingerTimer && !this.isEditing) this.present(panel);
+      return;
+    }
     this.cardView = view;
+    this.cardSince = undefined;
     if (view === null) this.answered = null;
-    if (!this.panels.get("card")?.lingerTimer) this.settleCard();
+    // It went by itself, and the user may just be clicking Cancel.
+    if (view === null && change === "content" && panel?.shownAt !== undefined && !panel.lingerTimer) this.linger(panel);
+    if (!panel?.lingerTimer) this.settleCard();
+  }
+
+  cardShownSince(id: string): number | null {
+    return this.cardView?.id === id && !this.isEditing ? this.cardSince ?? null : null;
+  }
+
+  private tick(kind: PanelKind, countdown: Countdown | null): void {
+    const panel = this.panels.get(kind);
+    if (panel?.isReady && countdown) this.post(panel, { type: "screen/countdown", revision: panel.revision, left: countdown.left });
   }
 
   /** The strip's window as the strip now is, once the last click on it is over. */
@@ -215,8 +259,19 @@ export class ScreenWindows implements ScreenSurface {
       case "screen/continue":
         if (this.strip.reason === "user_input" && this.canClick(panel, payload.revision)) await this.ports.control()?.resume();
         return;
+      case "screen/cancelCountdown":
+        // On the strip it never waits, as Stop doesn't, and a late one does no harm.
+        if (this.cardView && this.cardCountdown && (panel.kind === "strip" || this.canClick(panel, payload.revision)))
+          this.ports.control()?.cancelCountdown(this.cardView.id);
+        return;
+      case "screen/approveNow":
+        if (this.cardCountdown) await this.answer(panel, payload.revision, (control, id) => control.approveNow(id));
+        return;
       case "screen/editing":
-        if (payload.revision === panel.revision && panel.shownAt !== undefined && !panel.lingerTimer) this.edit(panel, payload.open === true);
+        if (payload.revision !== panel.revision || panel.shownAt === undefined || panel.lingerTimer) return;
+        // Nothing may be sent while the user is changing it.
+        if (this.cardView && this.cardCountdown) this.ports.control()?.cancelCountdown(this.cardView.id);
+        else this.edit(panel, payload.open === true);
         return;
       case "screen/approve": return this.decide(panel, payload.revision, "approve");
       case "screen/reject": return this.decide(panel, payload.revision, "reject");
@@ -229,12 +284,17 @@ export class ScreenWindows implements ScreenSurface {
     return revision === panel.revision && revision === panel.paintedRevision && panel.shownAt !== undefined && Date.now() - panel.shownAt >= CLICK_GUARD_MS;
   }
 
-  private async decide(panel: Panel, revision: unknown, decision: CardDecision, text?: string): Promise<void> {
+  private decide(panel: Panel, revision: unknown, decision: CardDecision, text?: string): Promise<void> {
+    return this.answer(panel, revision, (control, id) => control.decide(id, decision, text));
+  }
+
+  private async answer(panel: Panel, revision: unknown, tell: (control: Control, id: string) => Promise<void>): Promise<void> {
     const card = this.cardView;
     if (!card || card === this.answered || panel.lingerTimer || !this.canClick(panel, revision)) return;
     this.answered = card;
     this.linger(panel);
-    await this.ports.control()?.decide(card.id, decision, text);
+    const control = this.ports.control();
+    if (control) await tell(control, card.id);
   }
 
   private linger(panel: Panel): void {
@@ -301,13 +361,14 @@ export class ScreenWindows implements ScreenSurface {
   private present(panel: Panel): void {
     const shows = panel.kind === "strip" ? this.strip.state !== "idle" : this.cardView !== null;
     clearTimeout(panel.paintTimer);
+    if (panel.kind === "card") this.isEditing = false; // the document starts afresh
     if (shows) panel.paintTimer = setTimeout(() => { this.failed(panel); }, PAINT_LIMIT_MS);
     panel.revision++;
     if (!panel.isReady) return;
     const zoom = panel.native.contents.zoomFactor(), max = this.room(panel.kind);
     const common = { revision: panel.revision, max: { width: Math.floor(max.width / zoom), height: Math.floor(max.height / zoom) } };
-    this.post(panel, panel.kind === "strip" ? { type: "screen/strip", ...common, strip: this.strip }
-      : { type: "screen/card", ...common, card: this.cardView });
+    this.post(panel, panel.kind === "strip" ? { type: "screen/strip", ...common, strip: this.strip, countdown: this.stripCountdown }
+      : { type: "screen/card", ...common, card: this.cardView, countdown: this.cardCountdown, voice: this.canApproveByVoice });
   }
 
   private room(kind: PanelKind): Size {
@@ -320,16 +381,18 @@ export class ScreenWindows implements ScreenSurface {
   private painted(panel: Panel, size: Size): void {
     clearTimeout(panel.paintTimer);
     if (panel.kind === "strip" ? this.strip.state === "idle" : !this.cardView) return;
+    const isNew = panel.paintedRevision !== panel.revision;
     panel.paintedRevision = panel.revision;
     const zoom = panel.native.contents.zoomFactor();
     panel.size = { width: Math.ceil(size.width * zoom), height: Math.ceil(size.height * zoom) };
     this.arrange();
     if (panel.shownAt === undefined) this.show(panel);
-    else if (panel.kind === "strip") this.startGuard(panel); // it changed in place, and Continue may be new
+    else if (panel.kind === "strip" || isNew) this.startGuard(panel); // it changed in place, and a button may be new
   }
 
   private show(panel: Panel): void {
     panel.native.showInactive();
+    if (panel.kind === "card") this.cardSince ??= Date.now();
     this.startGuard(panel);
   }
 
@@ -347,6 +410,8 @@ export class ScreenWindows implements ScreenSurface {
 
   /** The keyboard goes to the card without its app coming forward, and back when the card leaves the screen. */
   private edit(panel: Panel, open: boolean): void {
+    this.isEditing = open;
+    this.cardSince = undefined;
     if (open) {
       panel.native.setFocusable(true);
       panel.native.focus();

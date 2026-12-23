@@ -25,6 +25,8 @@ export const screenCommands: Record<string, z.ZodRawShape> = {
   "screen/stop": {}, "screen/continue": { revision },
   "screen/approve": { revision }, "screen/reject": { revision },
   "screen/change": { revision, text: z.string().max(MAX_CHANGE_CHARS).refine(text => !!text.trim()) },
+  /** A spoken approval counts down: end it, or don't wait for it. */
+  "screen/cancelCountdown": { revision }, "screen/approveNow": { revision },
   /** "Change…" is open and needs the keyboard, or no longer does. */
   "screen/editing": { revision, open: z.boolean() },
 };

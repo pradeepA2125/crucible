@@ -89,8 +89,10 @@ describe("the documents' commands", () => {
   it("are strict", () => {
     for (const payload of [{ type: "screen/ready" }, { type: "screen/stop" }, { type: "screen/continue", revision: 1 }, { type: "screen/approve", revision: 1 },
       { type: "screen/reject", revision: 1 }, { type: "screen/change", revision: 1, text: "Shorter" }, { type: "screen/editing", revision: 1, open: true },
+      { type: "screen/cancelCountdown", revision: 1 }, { type: "screen/approveNow", revision: 1 },
       { type: "screen/painted", revision: 1, width: 400, height: 260 }]) expect(parsePayload(payload).type).toBe(payload.type);
     expect(() => parsePayload({ type: "screen/approve" })).toThrow();
+    expect(() => parsePayload({ type: "screen/approveNow" })).toThrow();
     expect(() => parsePayload({ type: "screen/approve", revision: 1, id: "other" })).toThrow();
     expect(() => parsePayload({ type: "screen/change", revision: 1, text: "   " })).toThrow();
     // The backend takes no longer text either.

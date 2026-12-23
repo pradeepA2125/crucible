@@ -31,7 +31,8 @@ function fixture() {
     };
     return { kind, panel, frame, sent, did, state, listeners };
   }
-  const control = { stop: vi.fn(async () => {}), resume: vi.fn(async () => {}), decide: vi.fn(async () => {}) };
+  const control = { stop: vi.fn(async () => {}), resume: vi.fn(async () => {}), decide: vi.fn(async () => {}),
+    approveNow: vi.fn(async () => {}), cancelCountdown: vi.fn() };
   const log = vi.fn();
   const windows = new ScreenWindows({
     create: kind => { const value = native(kind); made.push(value); return value.panel; },
@@ -308,6 +309,110 @@ describe("answering", () => {
     h.latest("card").frame.url = "app://app/god-mode.html";
     expect(() => h.windows.bootstrap({ sender: { id }, senderFrame: h.latest("card").frame })).toThrow();
     expect(h.control.decide).not.toHaveBeenCalled();
+  });
+});
+
+describe("a countdown", () => {
+  const counting = (left: 3 | 2 | 1) => ({ left, phrase: "go for it" });
+  const strip = (left: number): StripView => ({ state: "waiting", title: `Sending in ${left}`, detail: "You said “go for it”", reason: null });
+  /** On screen in both windows, past the guard. */
+  const started = async () => {
+    const h = fixture(), view = card(), before = await h.showCard(view);
+    h.windows.status(strip(3), counting(3)); h.windows.card(view, counting(3), true);
+    return { ...h, view, before, paintBoth: async () => { await h.paint("strip"); await h.paint("card"); vi.advanceTimersByTime(600); },
+      revision: (kind: PanelKind) => h.last(kind, `screen/${kind}`).revision as number };
+  };
+
+  it("goes to both windows and changes the card in place, so no click falls through it", async () => {
+    const h = await started();
+    expect(h.last("card", "screen/card")).toMatchObject({ countdown: counting(3), voice: true, card: { id: "card-1" } });
+    expect(h.last("strip", "screen/strip")).toMatchObject({ countdown: counting(3), strip: { title: "Sending in 3" } });
+    expect(h.latest("card").state.visible).toBe(true);
+    // A click on the buttons that were there before counts for nothing.
+    await h.send("card", { type: "screen/approve", revision: h.before }); await h.paint("card");
+    vi.advanceTimersByTime(599); await h.send("card", { type: "screen/approveNow", revision: h.revision("card") });
+    expect(h.control.decide).not.toHaveBeenCalled(); expect(h.control.approveNow).not.toHaveBeenCalled();
+  });
+
+  it("a tick is its own message: no new revision, no move, no new wait", async () => {
+    const h = await started(); await h.paintBoth();
+    const revisions = [h.revision("strip"), h.revision("card")], bounds = [h.latest("strip").state.bounds, h.latest("card").state.bounds];
+    h.windows.status(strip(2), counting(2)); h.windows.card(h.view, counting(2), true);
+    expect([h.revision("strip"), h.revision("card")]).toEqual(revisions);
+    for (const [index, kind] of (["strip", "card"] as const).entries()) {
+      expect(h.last(kind, "screen/countdown")).toEqual({ type: "screen/countdown", revision: revisions[index], left: 2 });
+      expect(h.latest(kind).state.bounds).toBe(bounds[index]);
+    }
+    await h.send("card", { type: "screen/cancelCountdown", revision: revisions[1] });
+    expect(h.control.cancelCountdown).toHaveBeenCalledExactlyOnceWith("card-1");
+  });
+
+  it("a document that loads late gets the count as it is", async () => {
+    const h = fixture(), view = card();
+    h.windows.status(strip(3), counting(3)); h.windows.card(view, counting(3), true);
+    h.windows.status(strip(2), counting(2)); h.windows.card(view, counting(2), true);
+    await h.send("strip", { type: "screen/ready" }); await h.send("card", { type: "screen/ready" });
+    expect(h.last("strip", "screen/strip")).toMatchObject({ strip: { title: "Sending in 2" }, countdown: counting(2) });
+    expect(h.last("card", "screen/card")).toMatchObject({ countdown: counting(2) });
+  });
+
+  it("Cancel on the card waits as its other buttons do; on the strip it never waits", async () => {
+    const h = await started();
+    await h.send("card", { type: "screen/cancelCountdown", revision: h.revision("card") });
+    expect(h.control.cancelCountdown).not.toHaveBeenCalled();
+    await h.send("strip", { type: "screen/cancelCountdown", revision: h.revision("strip") });
+    expect(h.control.cancelCountdown).toHaveBeenCalledExactlyOnceWith("card-1");
+  });
+
+  it("Send now is a click on the card, once, and only while it counts", async () => {
+    const h = await started(); await h.paintBoth(); const revision = h.revision("card");
+    expect((await h.send("strip", { type: "screen/approveNow", revision })).error).toBeTruthy();
+    await h.send("card", { type: "screen/approveNow", revision }); await h.send("card", { type: "screen/approveNow", revision });
+    expect(h.control.approveNow).toHaveBeenCalledExactlyOnceWith("card-1");
+    const other = fixture(), waiting = await other.showCard();
+    await other.send("card", { type: "screen/approveNow", revision: waiting }); await other.send("card", { type: "screen/cancelCountdown", revision: waiting });
+    expect(other.control.approveNow).not.toHaveBeenCalled(); expect(other.control.cancelCountdown).not.toHaveBeenCalled();
+  });
+
+  it("when it ends the card's own buttons come back in place, and wait", async () => {
+    const h = await started(); await h.paintBoth(); const old = h.revision("card");
+    h.windows.status(DRIVING); h.windows.card(h.view, null, true);
+    expect(h.latest("card").state.visible).toBe(true); expect(h.last("card", "screen/card")).toMatchObject({ countdown: null });
+    await h.send("card", { type: "screen/approve", revision: old }); await h.paint("card");
+    await h.send("card", { type: "screen/approve", revision: h.revision("card") }); expect(h.control.decide).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(600); await h.send("card", { type: "screen/approve", revision: h.revision("card") });
+    expect(h.control.decide).toHaveBeenCalledOnce();
+  });
+
+  it("a card that goes while it counts stays 300 ms, for a click on Cancel that comes too late", async () => {
+    const h = await started(); await h.paintBoth();
+    h.windows.status(DRIVING); h.windows.card(null);
+    await h.send("card", { type: "screen/cancelCountdown", revision: h.revision("card") });
+    expect(h.control.cancelCountdown).not.toHaveBeenCalled(); expect(h.latest("card").state.visible).toBe(true);
+    vi.advanceTimersByTime(300); expect(h.latest("card").state.visible).toBe(false);
+  });
+});
+
+describe("since when the card has been shown", () => {
+  it("counts from when it is on screen, and through a countdown", async () => {
+    const h = fixture(), view = card();
+    h.windows.status(DRIVING); h.windows.card(view); await h.send("card", { type: "screen/ready" });
+    expect(h.windows.cardShownSince("card-1")).toBeNull();
+    await h.paint("card"); const since = Date.now();
+    vi.advanceTimersByTime(1_000); h.windows.card(view, { left: 3, phrase: "send it" }, true); await h.paint("card");
+    expect(h.windows.cardShownSince("card-1")).toBe(since); expect(h.windows.cardShownSince("card-2")).toBeNull();
+    h.windows.card(null); expect(h.windows.cardShownSince("card-1")).toBeNull();
+  });
+  it("a card being changed is not one to answer aloud, until Back", async () => {
+    const h = fixture(), revision = await h.showCard();
+    await h.send("card", { type: "screen/editing", revision, open: true }); expect(h.windows.cardShownSince("card-1")).toBeNull();
+    await h.send("card", { type: "screen/editing", revision, open: false }); expect(h.windows.cardShownSince("card-1")).toBe(Date.now());
+  });
+  it("Change… opened at the last moment ends a countdown", async () => {
+    const h = fixture(), view = card(); await h.showCard(view);
+    h.windows.card(view, { left: 3, phrase: "send it" }, true); await h.paint("card");
+    await h.send("card", { type: "screen/editing", revision: h.last("card", "screen/card").revision, open: true });
+    expect(h.control.cancelCountdown).toHaveBeenCalledExactlyOnceWith("card-1");
   });
 });
 

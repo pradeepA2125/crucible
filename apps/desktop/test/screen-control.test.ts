@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendReply } from "../src/driver/bridge.js";
-import { ScreenControl, type CardView, type ScreenBackendPath, type StripView } from "../src/screen/control.js";
+import { ScreenControl, type CardView, type Countdown, type ScreenBackendPath, type StripView } from "../src/screen/control.js";
 import { ScreenHelperError, ScreenHelperTimeout, type ScreenHelper } from "../src/screen/helper.js";
 
 const rect = { x: 10, y: 20, width: 80, height: 24 };
@@ -14,8 +14,8 @@ type Reply = BackendReply | Error;
 function harness() {
   /** Everything sent, to the helper and to the backend, in order. */
   const calls: string[] = [];
-  const strips: StripView[] = [], cards: Array<CardView | null> = [];
-  const state = { running: true, installed: true };
+  const strips: StripView[] = [], cards: Array<CardView | null> = [], countdowns: Array<Countdown | null> = [];
+  const state = { running: true, installed: true, voiceApproval: false };
   const replies: Partial<Record<string, Reply | Promise<Reply>>> = {}, answers: Partial<Record<string, Error | Promise<Record<string, unknown>>>> = {};
   const request = vi.fn(async (type: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
     calls.push(type === "drive" ? `drive ${String(args.state)}` : type);
@@ -32,18 +32,20 @@ function harness() {
     return reply;
   });
   const log = vi.fn();
-  const surface = { status: vi.fn((view: StripView) => { strips.push(view); }), card: vi.fn((view: CardView | null) => { cards.push(view); }) };
-  const control = new ScreenControl({ post, helper: () => state.installed ? helper : null, surface, log });
+  const surface = { status: vi.fn((view: StripView) => { strips.push(view); }),
+    card: vi.fn((view: CardView | null, countdown: Countdown | null, _voice: boolean) => { cards.push(view); countdowns.push(countdown); }) };
+  const control = new ScreenControl({ post, helper: () => state.installed ? helper : null, surface, log, voiceApproval: () => state.voiceApproval });
   const drive = async () => {
     expect(await control.handle("screen.drive", { state: "on" })).toMatchObject({ ok: true });
     await control.handle("screen.status", { state: "driving", title: "Crucible is driving", detail: "Slack" });
     calls.length = 0;
   };
   return { control, calls, strips, cards, state, replies, answers, request, post, log, surface, drive,
-    strip: () => strips.at(-1), card: () => cards.at(-1),
+    strip: () => strips.at(-1), card: () => cards.at(-1), countdown: () => countdowns.at(-1),
     show: () => control.handle("screen.card", { card }),
     bodies: (path: string) => post.mock.calls.filter(([to]) => to === path).map(([, body]) => body) };
 }
+type Harness = ReturnType<typeof harness>;
 const press = { observation: 1, action: "press", element: "e1" };
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 const stopped = { ok: false, error: "The task was stopped." };
@@ -504,5 +506,159 @@ describe("the other operations", () => {
     const h = harness(); h.state.installed = false;
     expect(await h.control.handle("screen.drive", { state: "on" })).toEqual({ ok: false, error: "Screen control isn't installed in this build." });
     await h.control.stop(); expect(h.calls).toEqual(["POST stop"]);
+  });
+});
+
+describe("approving by voice", () => {
+  /** A driving task with a card, the setting on, and time in the test's hands. */
+  const asked = async (view: CardView = card) => {
+    vi.useFakeTimers();
+    const h = harness(); await h.drive(); h.state.voiceApproval = true;
+    await h.control.handle("screen.card", { card: view }); h.calls.length = 0;
+    return h;
+  };
+  const later = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+  it("counts down 3, 2, 1 and then decides once, by voice", async () => {
+    const h = await asked();
+    expect(h.control.hear("card-1", "Send it.")).toBe("approving");
+    expect(h.countdown()).toEqual({ left: 3, phrase: "Send it." });
+    expect(h.strip()).toEqual({ state: "waiting", title: "Sending in 3", detail: "You said “Send it.”", reason: null });
+    await later(1_000); expect(h.countdown()?.left).toBe(2); expect(h.strip()!.title).toBe("Sending in 2");
+    await later(1_000); expect(h.countdown()?.left).toBe(1);
+    await later(900); expect(h.calls).toEqual([]);
+    await later(100);
+    expect(h.bodies(DECISION)).toEqual([{ card_id: "card-1", decision: "approve", by: "voice" }]);
+    expect(h.card()).toBeNull(); expect(h.countdown()).toBeNull(); expect(h.strip()!.title).toBe("Crucible is driving");
+    await later(10_000); expect(h.bodies(DECISION)).toHaveLength(1);
+  });
+
+  it("says what it is about to do", async () => {
+    for (const [kind, title] of [["delete", "Deleting in 3"], ["share", "Sharing in 3"], ["other", "Going on in 3"]] as const) {
+      const h = await asked({ ...card, kind });
+      expect(h.control.hear("card-1", "go for it")).toBe("approving"); expect(h.strip()!.title).toBe(title);
+    }
+  });
+
+  it.each([
+    ["speech begins", (h: Harness) => { h.control.speechBegan(); }],
+    ["Cancel is clicked", (h: Harness) => { h.control.cancelCountdown("card-1"); }],
+    ["the setting is switched off", (h: Harness) => { h.state.voiceApproval = false; }],
+  ])("ends the countdown and keeps the card when %s", async (_when, act) => {
+    const h = await asked(); h.control.hear("card-1", "send it"); await later(2_500);
+    act(h); await later(10_000);
+    expect(h.calls).toEqual([]); expect(h.card()).toEqual(card); expect(h.countdown()).toBeNull();
+    expect(h.strip()!.title).toBe("Crucible is driving");
+    await h.control.decide("card-1", "approve"); // a click still works
+    expect(h.bodies(DECISION)).toEqual([{ card_id: "card-1", decision: "approve" }]);
+  });
+
+  it.each([
+    ["Esc twice", (h: Harness) => { h.control.onHelperEvent("esc_twice"); }],
+    ["stop", (h: Harness) => { void h.control.stop(); }],
+    ["a new card", (h: Harness) => { void h.control.handle("screen.card", { card: { ...card, id: "card-2" } }); }],
+    ["the card closing", (h: Harness) => { void h.control.handle("screen.card_clear", {}); }],
+    ["god mode closing", (h: Harness) => { h.control.end(); }],
+    ["a click on Don't send", (h: Harness) => { void h.control.decide("card-1", "reject"); }],
+  ])("ends it without the card on %s", async (_when, act) => {
+    const h = await asked(); h.control.hear("card-1", "send it"); await later(2_500);
+    act(h);
+    expect(h.countdown()).toBeNull(); expect(h.card()?.id).not.toBe("card-1");
+    await later(10_000);
+    expect(h.bodies(DECISION).filter(body => body.decision === "approve")).toEqual([]);
+  });
+
+  it("Send now decides at once, as a click", async () => {
+    const h = await asked();
+    await h.control.approveNow("card-1"); expect(h.calls).toEqual([]); // nothing counts down
+    h.control.hear("card-1", "send it");
+    await h.control.approveNow("card-0"); expect(h.bodies(DECISION)).toEqual([]);
+    await h.control.approveNow("card-1");
+    expect(h.bodies(DECISION)).toEqual([{ card_id: "card-1", decision: "approve", by: "click" }]);
+    await later(10_000); expect(h.bodies(DECISION)).toHaveLength(1);
+  });
+
+  it("never counts down for a card that buys", async () => {
+    const h = await asked({ ...card, kind: "buy" });
+    for (const text of ["approve it", "go ahead", "yes"]) expect(h.control.hear("card-1", text)).toBe("pay");
+    await later(10_000);
+    expect(h.calls).toEqual([]); expect(h.countdown()).toBeNull();
+    expect(h.surface.card).toHaveBeenLastCalledWith(expect.anything(), null, false); // nor does it offer to
+    expect(h.control.hear("card-1", "don't buy it")).toBe("rejected");
+  });
+
+  it("a rejection is sent at once, with the setting on or off", async () => {
+    for (const isOn of [true, false]) {
+      const h = await asked(); h.state.voiceApproval = isOn;
+      expect(h.control.hear("card-1", "no, don't send it")).toBe("rejected"); await later(0);
+      expect(h.bodies(DECISION)).toEqual([{ card_id: "card-1", decision: "reject", by: "voice" }]); expect(h.card()).toBeNull();
+    }
+  });
+
+  it("with the setting off nothing but a rejection means anything", async () => {
+    const h = await asked(); h.state.voiceApproval = false;
+    for (const text of ["send it", "yes"]) { expect(h.control.reading("card-1", text)).toBeNull(); expect(h.control.hear("card-1", text)).toBeNull(); }
+    await later(10_000); expect(h.calls).toEqual([]);
+  });
+
+  it("a bare yes does nothing, and nor does an answer to another card or to one already answered", async () => {
+    const h = await asked();
+    expect(h.control.hear("card-1", "yes")).toBe("bare_yes");
+    expect(h.control.hear("card-0", "send it")).toBeNull();
+    await later(10_000); expect(h.calls).toEqual([]);
+    const deciding = h.control.decide("card-1", "approve");
+    expect(h.control.hear("card-1", "send it")).toBeNull(); expect(h.control.cardShown()).toBeNull();
+    await deciding;
+  });
+
+  it("reading says the same as hearing, and changes nothing", async () => {
+    const h = await asked(), shown = h.surface.card.mock.calls.length;
+    for (const [text, meaning] of [["send it", "approving"], ["don't send it", "rejected"], ["okay", "bare_yes"], ["what is this", null]] as const)
+      expect(h.control.reading("card-1", text)).toBe(meaning);
+    await later(10_000);
+    expect(h.calls).toEqual([]); expect(h.surface.card).toHaveBeenCalledTimes(shown);
+  });
+
+  it("tells which card is shown and since when, and trusts the window about that", async () => {
+    const h = await asked(), since = Date.now();
+    await later(700); expect(h.control.cardShown()).toEqual({ id: "card-1", since });
+    // A card that isn't painted yet, or is being changed, is not one the user can have answered.
+    const cardShownSince = vi.fn((): number | null => null); Object.assign(h.surface, { cardShownSince });
+    expect(h.control.cardShown()).toBeNull(); expect(h.control.hear("card-1", "send it")).toBeNull();
+    cardShownSince.mockReturnValue(since + 100); expect(h.control.cardShown()).toEqual({ id: "card-1", since: since + 100 });
+    await h.control.handle("screen.card_clear", {}); expect(h.control.cardShown()).toBeNull();
+  });
+
+  it("the user's own input meanwhile is no take-over, as at any card", async () => {
+    const h = await asked(); h.control.hear("card-1", "send it");
+    h.control.onHelperEvent("user_input"); await later(2_999);
+    expect(h.bodies(PAUSE)).toEqual([]); expect(h.strip()!.title).toBe("Sending in 1");
+    await later(1); expect(h.bodies(DECISION)).toHaveLength(1);
+  });
+
+  it("a decision that did not arrive brings the card back, waiting and in doubt", async () => {
+    const h = await asked(); h.replies[DECISION] = new Error("offline");
+    h.control.hear("card-1", "send it"); await later(3_000);
+    expect(h.card()!.note).toContain("Check Slack"); expect(h.countdown()).toBeNull();
+    await later(10_000); expect(h.bodies(DECISION)).toHaveLength(1);
+  });
+
+  it("a countdown nobody can see approves nothing", async () => {
+    const h = await asked();
+    h.surface.status.mockImplementation(() => { throw new Error("window gone"); });
+    expect(h.control.hear("card-1", "send it")).toBeNull();
+    await later(10_000); expect(h.bodies(DECISION)).toEqual([]);
+    h.surface.status.mockImplementation(() => {});
+    h.control.hear("card-1", "send it"); await later(1_500);
+    h.surface.card.mockImplementation(() => { throw new Error("window gone"); });
+    await later(10_000); expect(h.bodies(DECISION)).toEqual([]);
+  });
+
+  it("logs that a voice was heard, for what and how it ended, and never the words", async () => {
+    const h = await asked(); h.control.hear("card-1", "go for it"); h.control.speechBegan();
+    h.control.hear("card-1", "go for it"); await later(3_000);
+    const logged = h.log.mock.calls.map(([line]) => line as string);
+    expect(logged).toHaveLength(4); expect(logged[0]).toContain("send");
+    expect(logged.join("").toLowerCase()).not.toMatch(/go for it|see you|dana|slack/);
   });
 });
