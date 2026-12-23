@@ -1,10 +1,11 @@
 """Whether a text field is still in the conversation, or the document, that the user saw on the
 card.
 
-There is one rule: everything around the field, up to the window or the dialog, must be as it was.
-Only the history of the conversation may have moved, but then some of it must visibly go on from
-where it was. Where the window shows nothing that could tell one conversation from another, that is
-a doubt, and the user is asked once more."""
+A window in which nothing readable changed is the same one. Otherwise there is one rule: everything
+around the field, up to the window or the dialog, must be as it was. Only the history of the
+conversation may have moved, but then some of it must visibly go on from where it was. Where
+something changed and nothing left could tell one conversation from another, that is a doubt, and
+the user is asked once more."""
 from __future__ import annotations
 
 import re
@@ -61,17 +62,18 @@ _Said = tuple[str, str]  # the role, and what it says
 
 def conversation_changes(
     field: Element, before: Observation, later: Element, after: Observation, *,
-    is_typing: bool, is_doubt_settled: bool = False,
+    is_typing: bool,
 ) -> tuple[str, ...]:
     """The checks that failed, by name only: they are for the log. How a draft is doing ("Saving…")
-    counts only when typing: the card for sending it doesn't count it either. `is_doubt_settled`
-    when the user was asked about the doubt and shown `before`."""
+    counts only when typing: the card for sending it doesn't count it either."""
+    if _readable(before, field) == _readable(after, later):
+        return ()
     old = _Around(before, field, is_typing=is_typing)
     new = _Around(after, later, is_typing=is_typing)
     checks = {
         "app": (before.app.bundle_id or before.app.name) == (after.app.bundle_id or after.app.name),
         "window title": old.title == new.title,
-        "surroundings": old.fixed == new.fixed,
+        "surroundings": old.fixed == new.fixed_after(old, is_typing=is_typing),
         "selected chat": old.selected == new.selected,
         "history": _goes_on(old, new),
     }
@@ -80,8 +82,15 @@ def conversation_changes(
         return failed
     is_sure = not (before.truncated or after.truncated) and (
         old.has_name or _telling(old.history, old.history, new.history) >= _MIN_TELLING)
-    is_settled = is_doubt_settled and old.history == new.history
-    return () if is_sure or is_settled else (DOUBT,)
+    return () if is_sure else (DOUBT,)
+
+
+def _readable(look: Observation, field: Element) -> list[object]:
+    """Not the cursor, which a click on the card can take away, and not where things are. The
+    field's own text is on the card, which compares it."""
+    return [look.app.name, look.window.title, look.truncated, *(
+        (each.role, each.label, None if each.id == field.id else each.value, each.selected)
+        for each in look.elements)]
 
 
 class _Around:
@@ -94,7 +103,7 @@ class _Around:
         window = look.elements[0]
         self.title = one_line(without_unread_count(look.window.title or ""))
         self._app = set(_words_of(look.app.name))
-        is_named = bool(self._names(field.label or "") & self._names(self.title))
+        self._is_named = bool(self._names(field.label or "") & self._names(self.title))
 
         around = elements_around(look, own)
         outermost = next((each for each in reversed(around)
@@ -128,12 +137,25 @@ class _Around:
         fixed = [(part, said) for part in (outermost, *inside)
                  if part.id not in taken and part.role != "AXWindow"
                  for said in _said(look, part) if not (_is_plain(look, part) and (
-                     _is_live(said[1], is_named) or not is_typing and is_status(said[1])))]
+                     _is_live(said[1], self._is_named) or not is_typing and is_status(said[1])))]
         self.fixed = [said for _, said in fixed]
+        # What lies over the history without being in it.
+        places = [place for part in histories if (place := place_of(part))]
+        self._floating = {said for part, said in fixed
+                          if part.role == "AXButton" and (own_place := place_of(part))
+                          and any(place.holds(own_place) for place in places)}
         names = [*self.selected, *(text for part, (_, text) in fixed if part.role == "AXHeading"
                                    or is_editable(part) and part.value
                                    or _is_in_a_list(look, part))]
-        self.has_name = is_named or any(self._names(name) for name in names)
+        self.has_name = self._is_named or any(self._names(name) for name in names)
+
+    def fixed_after(self, old: _Around, *, is_typing: bool) -> list[_Said]:
+        """When typing in a named chat, without a button that has come over the history: "Jump to
+        latest" appears whenever the user scrolls."""
+        if not (is_typing and self._is_named):
+            return self.fixed
+        new = self._floating - set(old.fixed)
+        return [said for said in self.fixed if said not in new]
 
     def _names(self, text: str) -> set[str]:
         return {word for word in _words_of(text) if len(word) > 1 and not word.isdecimal()

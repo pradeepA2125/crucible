@@ -302,7 +302,7 @@ def _is_in_a_conversation(look: Observation, field: Element) -> bool:
 
 def _other_conversation(
     run: ScreenRun, old_step: dict[str, object], before: Observation,
-    step: dict[str, object], after: Observation, *, is_doubt_settled: bool,
+    step: dict[str, object], after: Observation,
 ) -> tuple[str, ...]:
     """The checks that say the step would now act in another conversation. They come on top of
     what the card compares, so they can only add a question."""
@@ -310,8 +310,7 @@ def _other_conversation(
     if field is None or later is None:  # then the cards differ, or say that it isn't known
         return ()
     return conversation_changes(
-        field, before, later, after, is_typing=step["type"] == "type",
-        is_doubt_settled=is_doubt_settled)
+        field, before, later, after, is_typing=step["type"] == "type")
 
 
 def _acted_on(attempt: _Attempt, look: Observation) -> Element | None:
@@ -508,8 +507,7 @@ class Driver:
                 if _is_still_there(attempt, look, fresh):
                     _count_expired(run, attempt)
                 return _Result(_NOT_FOUND, fresh)
-            elsewhere = _other_conversation(
-                run, attempt.step, look, step, fresh, is_doubt_settled=had_doubt)
+            elsewhere = _other_conversation(run, attempt.step, look, step, fresh)
             attempt.step, attempt.look, look = step, fresh, fresh
             judged = classify(step, fresh, run.typed, _draft_app(run))
             if judged in NEEDS_APPROVAL:
@@ -518,7 +516,7 @@ class Driver:
             if not elsewhere and approved.covers(card):
                 return None
             self._note_expired(attempt, elsewhere or approved.changes_to(card))
-            # A doubt only counts when the answer to it didn't settle it.
+            # A doubt only counts when the window changed again after it.
             if card.content == approved.content and (elsewhere != (DOUBT,) or had_doubt):
                 _count_expired(run, attempt)
             had_doubt = elsewhere == (DOUBT,)
