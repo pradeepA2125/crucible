@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ScreenControl, type CardView, type Countdown, type HeardAnswer } from "../src/screen/control.js";
 import { voiceCardFor } from "../src/driver/wiring.js";
+import { UserPresence } from "../src/screen/presence.js";
 import { voiceRequest } from "../src/voice/protocol.js";
 import { VoiceHost, type VoiceCard, type VoiceSnapshot, type VoiceThread } from "../src/voice/host.js";
 
@@ -677,7 +678,7 @@ describe("answering god mode's approval card by voice", () => {
   async function realCard() {
     const view: CardView = { id: "card-1", kind: "send", title: "Send this message?", approve: "Send", reject: "Don't send",
       app: "Slack", facts: [["Window", "Dana"]], content: ["See you at three"], rect: { x: 10, y: 20, width: 80, height: 24 }, note: "" };
-    const countdowns: Array<Countdown | null> = [], posted: string[] = [], state = { isOffline: false };
+    const countdowns: Array<Countdown | null> = [], posted: string[] = [], hints: boolean[] = [], state = { isOffline: false }, presence = new UserPresence();
     let since = Date.now() - 5_000;
     const control: ScreenControl = new ScreenControl({
       post: async path => {
@@ -687,14 +688,14 @@ describe("answering god mode's approval card by voice", () => {
       },
       helper: () => ({ running: true, request: async (type: string) => ({ type, ok: true }) }) as never,
       surface: { status: () => {}, cardShownSince: () => since,
-        card: (_view, countdown) => {
-          countdowns.push(countdown);
+        card: (_view, countdown, isVoice) => {
+          countdowns.push(countdown); hints.push(isVoice);
           if (posted.length) since = Date.now(); // it went with the answer, so it can only come back
         } },
-      log: () => {}, voiceApproval: () => true, isHoldToTalk: () => false });
+      log: () => {}, ...presence.ports(() => true), isHoldToTalk: () => false });
     await control.handle("screen.drive", { state: "on" });
     await control.handle("screen.card", { card: view });
-    return { control, countdowns, posted, state };
+    return { control, countdowns, posted, state, hints, presence };
   }
 
   it("send it starts the countdown without asking the backend", async () => {
@@ -853,6 +854,45 @@ describe("answering god mode's approval card by voice", () => {
     expect(await hold()).toEqual({}); expect(countdowns.at(-1)).toBeNull();
     await voice.say("Send it."); expect(countdowns.at(-1)).toMatchObject({ left: 3 });
     control.end();
+  });
+
+  describe("while the Mac is locked", () => {
+    const locked = async () => {
+      const real = await realCard(), voice = await listening(voiceCardFor("godMode", real.control)); real.control.listeningStarted();
+      return { ...real, voice, counted: () => real.countdowns.some(countdown => countdown !== null),
+        lock: () => { real.presence.left("lock-screen"); real.control.userLeft(); },
+        unlock: () => { real.presence.back("lock-screen"); real.control.voiceChoicesChanged(); } };
+    };
+    // As if the unlock was a while ago, so the card has been read again.
+    const later = () => { const now = Date.now(); vi.spyOn(Date, "now").mockImplementation(() => now + 700); };
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it("send it starts nothing and the hint offers no voice; after the unlock both work again", async () => {
+      const h = await locked(); expect(h.hints.at(-1)).toBe(true); h.lock();
+      await h.voice.say("Send it."); expect(h.counted()).toBe(false); expect(h.control.reading("card-1", "Send it.")).toBeNull();
+      await h.control.handle("screen.card", { card: { id: "card-1", kind: "send", title: "Send?", approve: "Send", reject: "Don't send", app: "Slack", facts: [], content: [], rect: { x: 1, y: 1, width: 1, height: 1 }, note: "" } });
+      expect(h.hints.at(-1)).toBe(false);
+      h.unlock(); expect(h.hints.at(-1)).toBe(true); later();
+      await h.voice.say("Send it."); expect(h.countdowns.at(-1)).toMatchObject({ left: 3 }); h.control.end();
+    });
+
+    it("don't send it still rejects", async () => {
+      const h = await locked(); h.lock(); await h.voice.say("Don't send it."); expect(h.posted).toEqual(["/v1/driver/screen/decision"]);
+    });
+
+    it.each(["before the lock", "while locked"])("words begun %s and committed after the unlock don't count", async when => {
+      const h = await locked(); if (when === "while locked") h.lock();
+      const { utteranceId } = await h.voice.begin(); if (when === "before the lock") h.lock();
+      h.unlock(); later();
+      const decision = await h.voice.decideWords(utteranceId, "Send it."); await h.voice.commitWords(utteranceId, decision.decisionId);
+      expect(h.counted()).toBe(false); expect(h.posted).toEqual([]);
+    });
+
+    it("words understood before the lock don't count after it either", async () => {
+      const h = await locked(), { utteranceId } = await h.voice.begin(), decision = await h.voice.decideWords(utteranceId, "Send it.");
+      h.lock(); h.unlock(); later(); await h.voice.commitWords(utteranceId, decision.decisionId);
+      expect(h.counted()).toBe(false);
+    });
   });
 
   it("a hold in a conversation's own session is no error and reaches no card", async () => {

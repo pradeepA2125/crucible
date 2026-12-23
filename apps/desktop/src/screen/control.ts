@@ -41,8 +41,12 @@ export interface ScreenControlPorts {
   post(path: ScreenBackendPath, body: Record<string, unknown>): Promise<BackendReply>;
   helper(): ScreenHelper | null;
   surface: ScreenSurface;
-  /** The user's setting. Asked at every use, so switching it off counts at once. */
+  /** The user's setting, off while they are away from the Mac. Asked at every use, so switching it
+   *  off counts at once. */
   voiceApproval(): boolean;
+  /** When the user last came back to the Mac. A card open then counts as shown anew, so words begun
+   *  before that are not an answer to it. */
+  userBackSince?(): number;
   /** God mode hears only while the talk key is held. */
   isHoldToTalk(): boolean;
   /** Never given anything read from the screen. */
@@ -202,7 +206,7 @@ export class ScreenControl {
     if (!card || card.isDecided) return null;
     const { surface } = this.ports, id = card.view.id;
     const since = surface.cardShownSince ? surface.cardShownSince(id) : card.since;
-    return since === null ? null : { id, since };
+    return since === null ? null : { id, since: Math.max(since, this.ports.userBackSince?.() ?? 0) };
   }
 
   /** The card that waits for an answer, also while `cardShown` tells of none. */
@@ -253,7 +257,7 @@ export class ScreenControl {
     this.nextTick(counting);
   }
 
-  /** The user changed the setting. Switched off, it ends a countdown at once; the hint follows. */
+  /** The user changed the setting, or came back to the Mac. Switched off, it ends a countdown at once; the hint follows. */
   voiceChoicesChanged(): void {
     if (!this.active) return;
     if (!this.ports.voiceApproval()) this.endCountdown("the setting was switched off");

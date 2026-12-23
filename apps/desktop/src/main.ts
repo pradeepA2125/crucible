@@ -51,6 +51,7 @@ import { DraftFlusher, projectReplyAllowed, quitFlushCommand } from "./draft-flu
 import { createProjectHost } from "./host.js";
 import { DriverBridge } from "./driver/bridge.js";
 import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
+import { UserPresence } from "./screen/presence.js";
 import { driverHandlerFor, driverProjects, enableGodMode, talkKeyPorts, voiceCardFor } from "./driver/wiring.js";
 import { ScreenWindows, panelNative, panelOptions } from "./screen-windows.js";
 import { ScreenHelper, screenHelperPath, type ScreenHelperEvent } from "./screen/helper.js";
@@ -84,6 +85,7 @@ const talkKey = new TalkKey({
   ...talkKeyPorts(() => driverId ? pool.get(driverId) : undefined, phase => { godModeView?.post({ type: "godMode/talk", phase }); }),
   log: text => { console.error(text.trimEnd()); },
 });
+const userPresence = new UserPresence();
 const screenOfDriver = () => driverId ? pool.get(driverId)?.screenControl : undefined;
 /** The strip and the approval card, while god mode operates an app. */
 let screenWindows: ScreenWindows | undefined;
@@ -356,7 +358,7 @@ function loadHost(id:string,root:string,profile:string,log:(text:string)=>void):
         ...(!app.isPackaged && process.env.CRUCIBLE_DEV_RUNTIME && isAbsolute(process.env.CRUCIBLE_DEV_RUNTIME)?{runtimeDir:process.env.CRUCIBLE_DEV_RUNTIME}:{}),
         ...(app.isPackaged?{runtimeDir:join(app.getPath("userData"),"runtime"),provisionRuntime:async(deps,progress)=>{await pool.pauseIdleForInstall(id=>registry.get(id).name);return provisioner.install(deps,progress);}}:{}),
         screenHelper:onEvent=>openScreenHelper(id===driverId?event=>{talkKey.helperEvent(event);onEvent(event);}:onEvent),
-        ...(id===driverId&&screenWindows?{screenSurface:screenWindows,voiceApproval:()=>godModePreferences.read().voiceApproval,isHoldToTalk:()=>godModePreferences.read().microphone==="hold"}:{}),
+        ...(id===driverId&&screenWindows?{screenSurface:screenWindows,...userPresence.ports(()=>godModePreferences.read().voiceApproval),isHoldToTalk:()=>godModePreferences.read().microphone==="hold"}:{}),
         canStartRuntime:()=>{if(provisioner.busy || closing)throw new Error("Wait for runtime installation or shutdown to finish before starting a backend.");},
         resources:__dirname,encryption:safeStorage,
         post:message=>{if(projectReplyAllowed(pool.isSelected(id) && host===selectedHost,closing,message.type))post(message);},viewIdentity:()=>slot.viewId,
@@ -724,7 +726,13 @@ else {
     });
     powerMonitor.on("suspend",()=>{voice?.end("The Mac went to sleep.");suspended=true;transitions.reset();releaseAwake();});
     // The key-up of a key held now may never be seen, and nobody could cancel a countdown.
-    for(const event of ["suspend","lock-screen","user-did-resign-active"] as const)(powerMonitor as import("node:events").EventEmitter).on(event,()=>{talkKey.letGo();screenOfDriver()?.userLeft();});
+    const letGo=()=>{talkKey.letGo();screenOfDriver()?.userLeft();},power=powerMonitor as import("node:events").EventEmitter;
+    power.on("suspend",letGo);
+    // Away before the countdown ends, so that the card shown then offers no voice.
+    for(const [left,back] of [["lock-screen","unlock-screen"],["user-did-resign-active","user-did-become-active"]] as const){
+      power.on(left,()=>{userPresence.left(left);letGo();});
+      power.on(back,()=>{userPresence.back(left);screenOfDriver()?.voiceChoicesChanged();});
+    }
     powerMonitor.on("resume",()=>{suspended=true;transitions.reset();void pool.refresh().then(values=>{suspended=false;updateLifecycle(values);});});
     meta = new JsonState(join(app.getPath("userData"), "preferences.json"));
     godModePreferences = new GodModePreferences(meta);

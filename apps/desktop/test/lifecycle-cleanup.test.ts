@@ -44,9 +44,13 @@ it("actual OS-shutdown handler retains its grace deadline even when cleanup is a
 it("the lock screen, another user, sleep and a shutdown end a countdown, the shutdown before anything else",async()=>{
  const source=readFileSync(new URL("../src/main.ts",import.meta.url),"utf8"),js=(from:string,to:string)=>{const start=source.indexOf(from);return transformSync(source.slice(start,source.indexOf(to,start)),{loader:"ts",target:"es2022"}).code;};
  const done:string[]=[],note=(what:string)=>()=>{done.push(what);},handlers=new Map<string,Function>(),on=(name:string,fn:Function)=>{const before=handlers.get(name);handlers.set(name,(...args:unknown[])=>{before?.(...args);fn(...args);});};
- const d={powerMonitor:{on},app:{on,quit:note("quit")},screenOfDriver:()=>({userLeft:note("countdown")}),talkKey:{letGo:note("key")},voice:{end:note("voice")},godMode:{leave:note("leave")},transitions:{reset(){}},lifecycleWindow:{close:note("window")},releaseAwake:note("awake"),finishQuit:note("cleanup"),restoreMainWindow(){},previewQuit:async()=>{},pool:{refresh:async()=>[]},updateLifecycle(){},setTimeout:()=>({unref(){}})};
+ const d={powerMonitor:{on},app:{on,quit:note("quit")},screenOfDriver:()=>({userLeft:note("countdown"),voiceChoicesChanged:note("hint")}),userPresence:{left:(why:string)=>{done.push(`left ${why}`);},back:(why:string)=>{done.push(`back ${why}`);}},talkKey:{letGo:note("key")},voice:{end:note("voice")},godMode:{leave:note("leave")},transitions:{reset(){}},lifecycleWindow:{close:note("window")},releaseAwake:note("awake"),finishQuit:note("cleanup"),restoreMainWindow(){},previewQuit:async()=>{},pool:{refresh:async()=>[]},updateLifecycle(){},setTimeout:()=>({unref(){}})};
  new Function("d",`let systemShutdown=false,closing=false,closed=false,suspended=false,projectOpenGeneration=0,openingLease,opening=false;const {${Object.keys(d).join(",")}}=d;${js('app.on("before-quit"',"if (!app.requestSingleInstanceLock")}${js("    // Electron 45 declarations","    meta = new JsonState")}`)(d);
  for(const event of["lock-screen","user-did-resign-active","suspend"]){done.length=0;handlers.get(event)!();expect(done,event).toContain("countdown");}
+ for(const [left,back] of[["lock-screen","unlock-screen"],["user-did-resign-active","user-did-become-active"]]as const){
+  done.length=0;handlers.get(left)!();expect(done).toEqual([`left ${left}`,"key","countdown"]); // away first: what is shown then follows it
+  done.length=0;handlers.get(back)!();expect(done).toEqual([`back ${left}`,"hint"]);
+ }
  const event={preventDefault(){}};done.length=0;handlers.get("shutdown")!(event);expect(done).toEqual(["countdown","window","awake","cleanup"]);
  done.length=0;handlers.get("before-quit")!(event);expect(done).toEqual(["countdown","cleanup"]);
 });

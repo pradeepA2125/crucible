@@ -629,6 +629,11 @@ describe("approving by voice", () => {
     expect(h.control.hear("card-1", "send it")).toBe("approving"); await later(3_000); expect(h.bodies(DECISION)).toHaveLength(1);
   });
 
+  it("the last tick approves nothing once the setting reads as off, though nobody ended the countdown", async () => {
+    const h = await asked(); h.control.hear("card-1", "send it"); await later(2_999); h.state.voiceApproval = false;
+    await later(10_000); expect(h.bodies(DECISION)).toEqual([]); expect(h.countdown()).toBeNull();
+  });
+
   it("tells apart that somebody listens and that words can approve", async () => {
     const h = harness(); await h.drive(); await h.show();
     const said = () => { const call = h.surface.card.mock.lastCall!; return { voice: call[2], isListening: call[4] }; };

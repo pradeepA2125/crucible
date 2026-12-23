@@ -61,6 +61,8 @@ export interface HostPorts {
   screenSurface?: ScreenSurface;
   /** The user's setting: spoken words may approve a card. Off without it. */
   voiceApproval?(): boolean;
+  /** When the user last came back to the Mac. */
+  userBackSince?(): number;
   /** The user's setting: god mode hears only while the talk key is held. */
   isHoldToTalk?(): boolean;
 }
@@ -151,7 +153,7 @@ export function createProjectHost(ports: HostPorts) {
   let screenHelper: ScreenHelper | null = null;
   const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.(event => screenControl.onHelperEvent(event)) ?? null;
   const screenControl = new ScreenControl({ helper: openScreen, log: ports.log, surface: ports.screenSurface ?? NO_SURFACE,
-    voiceApproval: () => ports.voiceApproval?.() ?? false, isHoldToTalk: () => ports.isHoldToTalk?.() ?? false,
+    voiceApproval: () => ports.voiceApproval?.() ?? false, userBackSince: () => ports.userBackSince?.() ?? 0, isHoldToTalk: () => ports.isHoldToTalk?.() ?? false,
     post: (path, body) => driverPort().request("POST", path, { body }) });
   const screenPoller = driver ? new DriverPoller({ ...pollerPorts((op, args) => screenControl.handle(op, args)),
     overtakes,

@@ -207,11 +207,11 @@ it("the card can be approved by voice only while the app's setting is on",async(
  const card={id:"c1",kind:"send",title:"Send this message?",approve:"Send",reject:"Don't send",app:"Slack",facts:[],content:["Hi"],rect:null,note:""};
  let isOn=false;const surface={status:vi.fn(),card:vi.fn()};
  const voiced=()=>surface.card.mock.lastCall![2];
- const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface,voiceApproval:()=>isOn});
+ const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface,voiceApproval:()=>isOn,userBackSince:()=>8e15});
  try{
   h.screenControl.listeningStarted();
   await h.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);
-  isOn=true;h.screenControl.voiceChoicesChanged();expect(voiced()).toBe(true);
+  isOn=true;h.screenControl.voiceChoicesChanged();expect(voiced()).toBe(true);expect(h.screenControl.cardShown()?.since).toBe(8e15);
  }finally{await h.dispose();}
  const other=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface});
  try{other.screenControl.listeningStarted();await other.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);}finally{await other.dispose();}
