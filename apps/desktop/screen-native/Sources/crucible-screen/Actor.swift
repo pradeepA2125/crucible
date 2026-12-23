@@ -114,6 +114,7 @@ struct Actor {
         // again isn't ignored. Should that bring up another process of it, this still isn't in front.
         let isForward = try wait(step, until: { isInFront(look) })
         if !isForward, let path = NSRunningApplication(processIdentifier: look.app.pid)?.bundleURL?.path {
+            try check(step)
             _ = try openInFront(path, step)
         }
         guard try isForward || wait(step, until: { isInFront(look) }) else {
