@@ -596,6 +596,17 @@ describe("desktop voice session", () => {
     if (action === "mute") voice.session.close();
   });
 
+  it("muting tells the host, so that a countdown by voice ends", async () => {
+    vi.clearAllMocks();
+    const voice = fixture();
+    voice.session.mute();
+    expect(voice.sent("muted")).toEqual([]); // no session yet
+    await voice.session.start("thread", "whisper-small", "system");
+    voice.session.mute();
+    expect(voice.sent("muted")).toEqual([{ type: "muted", sessionId: "session" }]);
+    voice.session.close();
+  });
+
   it("a backchannel at a pause never decides", async () => {
     vi.clearAllMocks();
     const voice = fixture("Mm-hmm.");

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { addsWords } from "./speechText";
+import { BARE_YES_TEXT } from "../../../../../desktop/src/screen/spoken";
+import { addsWords, spokenMessage } from "./speechText";
 
 describe("addsWords: did the speaker say something new?", () => {
   it.each([
@@ -13,5 +14,11 @@ describe("addsWords: did the speaker say something new?", () => {
     ["", "Hello there", true],
   ])("%j then %j → %s", (before, after, expected) => {
     expect(addsWords(before, after)).toBe(expected);
+  });
+});
+
+describe("spokenMessage", () => {
+  it.each(["Send it.", "Approve it."])("keeps %j right after the answer to a bare yes", words => {
+    expect(spokenMessage(words, BARE_YES_TEXT)).toBe(words);
   });
 });

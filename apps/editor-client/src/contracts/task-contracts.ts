@@ -844,6 +844,8 @@ export interface VoiceDecideRequest {
   expectedProcessId: string;
   /** The user's voice model for the current provider; absent = automatic. */
   voiceModel?: string;
+  /** God mode's approval card that was showing when the user began to speak; absent = none. */
+  cardId?: string;
 }
 
 export interface VoiceNarrateRequest {

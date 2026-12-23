@@ -467,7 +467,9 @@ describe("since when the card has been shown", () => {
   it("a card being changed is not one to answer aloud, until Back", async () => {
     const h = fixture(), revision = await h.showCard();
     await h.send("card", { type: "screen/editing", revision, open: true }); expect(h.windows.cardShownSince("card-1")).toBeNull();
+    expect(h.windows.isCardBeingChanged("card-1")).toBe(true); expect(h.windows.isCardBeingChanged("card-2")).toBe(false);
     await h.send("card", { type: "screen/editing", revision, open: false }); expect(h.windows.cardShownSince("card-1")).toBe(Date.now());
+    expect(h.windows.isCardBeingChanged("card-1")).toBe(false);
   });
   it("Change… opened at the last moment ends a countdown", async () => {
     const h = fixture(), view = card(); await h.showCard(view);

@@ -279,6 +279,9 @@ export class VoiceSession {
     this.clearCapture();
     this.audio.closeMicrophone();
     this.events.state({ microphone: "off" });
+    if (!this.sessionId || this.closed) return;
+    void voiceRequest(this.bridge, { type: "muted", sessionId: this.sessionId })
+      .catch(error => { if (!this.closed) this.events.error(messageOf(error, "Could not tell the app that the microphone is off.")); });
   }
 
   /** Takes effect on the next decision; null goes back to Automatic. */

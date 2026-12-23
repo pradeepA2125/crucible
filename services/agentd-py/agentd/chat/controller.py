@@ -495,6 +495,7 @@ class _VoiceDecisionEntry:
     created_at: float
     basis: str = ""
     card_id: str = ""  # change_card: the card the user spoke about
+    is_card_answer: bool = False  # words that would have approved a card are not kept
 
 
 def voice_request_block(request: str, basis: str) -> str:
@@ -816,8 +817,10 @@ class ChatController:
             self._voice_pending.popitem(last=False)
 
     async def voice_decide(self, thread_id: str, utterance: str, silence_ms: int,
-                           final_call: bool, voice_model: str = "") -> dict[str, object]:
-        """Side-effect free: the decision is only held until `voice_commit`."""
+                           final_call: bool, voice_model: str = "",
+                           card_id: str = "") -> dict[str, object]:
+        """Side-effect free: the decision is only held until `voice_commit`. `card_id` is the
+        approval card that was showing when the user began to speak."""
         thread = self._store.get_thread(thread_id)
         if thread is None:
             raise ConversationError(404, "Thread not found")
@@ -828,14 +831,15 @@ class ChatController:
             history=voice_history(thread.messages),
             progress=self._conversation.active_snapshot(thread_id),
             project=Path(self._workspace_path).name, model_override=voice_model,
-            card=card)
+            card=card, spoken_to=card_id)
         decision = await self._voice.decide(thread_id, ctx)
         decision_id = uuid4().hex
         self._voice_pending[decision_id] = _VoiceDecisionEntry(
             thread_id=thread_id, utterance=utterance, turn_id=turn_id,
             action=decision.action, say=decision.say, request=decision.request,
             created_at=self._clock(), basis=decision.basis,
-            card_id=card.id if card is not None and decision.action == "change_card" else "")
+            card_id=card_id if decision.action == "change_card" else "",
+            is_card_answer=decision.is_card_answer)
         self._prune_voice_decisions()
         # To the client a change is a spoken answer like any other; what it does stays here.
         action = "reply" if decision.action == "change_card" else decision.action
@@ -878,7 +882,8 @@ class ChatController:
             self._voice_basis[thread_id] = (entry.request, entry.basis)
             return {"action": "start_task", "message": entry.utterance,
                     "voice_request": entry.request}
-        self._save_voice_exchange(thread_id, decision_id, entry.utterance, entry.say)
+        if not entry.is_card_answer:
+            self._save_voice_exchange(thread_id, decision_id, entry.utterance, entry.say)
         return {"action": entry.action}
 
     def _change_screen_card(self, entry: _VoiceDecisionEntry) -> str:

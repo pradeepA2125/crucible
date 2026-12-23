@@ -31,6 +31,8 @@ export type VoiceCommand =
   | { type: "install" | "remove"; model: VoiceModelAsset }
   | { type: "start"; threadId: string; stt: VoiceRecognizer; tts: VoiceSynthesizer; voiceModel?: string | null }
   | ({ type: "stop" | "interrupt" } & SessionCommand)
+  /** The microphone was turned off: a countdown by voice ends, as "stop" would not be heard. */
+  | ({ type: "muted" } & SessionCommand)
   | ({ type: "voiceModel"; model: string | null } & SessionCommand)
   /** `overPlayback`: the words began while a reply was being played, so they may be its own. */
   | ({ type: "snapshot"; overPlayback: boolean } & UtteranceCommand)

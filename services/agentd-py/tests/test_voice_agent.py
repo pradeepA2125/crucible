@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import replace
+from itertools import product
 
 import pytest
 
@@ -658,12 +659,15 @@ def _offers_change(call: dict[str, object]) -> tuple[bool, bool]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rules", ["", "Extra rules."])
-async def test_change_card_is_offered_only_while_a_send_card_is_open(rules: str) -> None:
-    for card in (None, *(OpenCard("card-1", kind) for kind in _CARD_KINDS)):
+async def test_change_card_is_offered_only_for_words_said_to_the_open_send_card(
+        rules: str) -> None:
+    cards = (None, *(OpenCard("card-1", kind) for kind in _CARD_KINDS))
+    for card, spoken_to in product(cards, ("card-1", "card-0", "")):
         transport = Scripted(_reply())
         agent = VoiceAgent(lambda t=transport: (t, "m"), decide_rules=rules)
-        await agent.decide("t1", replace(_ctx("say 3:15 instead"), card=card))
-        is_offered = card is not None and card.kind == "send"
+        await agent.decide("t1", replace(
+            _ctx("say 3:15 instead"), card=card, spoken_to=spoken_to))
+        is_offered = card is not None and card.kind == "send" and spoken_to == "card-1"
         assert _offers_change(transport.calls[0]) == (is_offered, is_offered)
         prompt = str(transport.calls[0]["system_instructions"])
         assert prompt.endswith(_DECIDE_CLOSING) and rules in prompt
@@ -676,11 +680,11 @@ async def test_a_change_card_says_its_own_words_and_waits_for_an_unfinished_turn
     card = OpenCard("card-1", "send")
     reply = _reply(action="change_card", say="Sent!", request="x")
     finished = await _agent(FakeJson(reply)).decide(
-        "t1", replace(_ctx("say 3:15 instead"), card=card))
+        "t1", replace(_ctx("say 3:15 instead"), card=card, spoken_to=card.id))
     assert (finished.action, finished.say, finished.request) == (
         "change_card", "I'll change it.", "")
     unfinished = await _agent(FakeJson(_reply("cut_off", "change_card", ""))).decide(
-        "t1", replace(_ctx("but say"), card=card))
+        "t1", replace(_ctx("but say"), card=card, spoken_to=card.id))
     assert unfinished.action == "listen"
 
 

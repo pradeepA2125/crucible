@@ -4,6 +4,10 @@ import type { CardView } from "./views.js";
 
 export type SpokenAnswer = { kind: "approve"; phrase: string } | { kind: "reject" } | { kind: "bare_yes" } | null;
 
+/** Said to a bare yes. No approving phrase may be in it: the voice session drops words that repeat
+ *  what it has just said, and the user answers this right away. */
+export const BARE_YES_TEXT = "I need more than a yes. Use the card, or say it in full.";
+
 const MAX_PHRASE_CHARS = 60;
 const YES = "ok|okay|yes|yeah|yep|yup|sure|alright";
 const FILLERS = new RegExp(`\\b(?:please|just|now|then|thanks|thank you|hey|crucible|${YES})\\b`, "g");

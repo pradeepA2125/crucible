@@ -212,11 +212,14 @@ class VoiceContext:
     project: str = ""  # the open project's folder name
     model_override: str = ""  # the user's voice model choice for this provider, "" = automatic
     card: OpenCard | None = None
+    # The card that was showing when they began to speak. The open one may have come since.
+    spoken_to: str = ""
 
     @property
     def can_change_card(self) -> bool:
-        """Only a message can be put differently."""
-        return self.card is not None and self.card.kind == "send"
+        """Only a message can be put differently, and only by words that were said to it."""
+        return (self.card is not None and self.card.kind == "send"
+                and self.card.id == self.spoken_to)
 
 
 @dataclass
@@ -227,6 +230,8 @@ class VoiceDecision:
     request: str
     # The quoted exchange the request rests on; "" when it needs none.
     basis: str = ""
+    # The fixed answer to a yes or no at an open card. Neither is kept in the conversation.
+    is_card_answer: bool = False
 
 
 def _timeout(name: str, default: float) -> float:
@@ -443,7 +448,8 @@ class VoiceAgent:
     async def decide(self, thread_id: str, ctx: VoiceContext) -> VoiceDecision:
         if ctx.card is not None and _is_only_yes_or_no(ctx.utterance, ctx.card):
             logger.info("[voice] a yes or no while an approval card is open")
-            return VoiceDecision("complete", "reply", VOICE_USE_THE_CARD_TEXT, "")
+            return VoiceDecision(
+                "complete", "reply", VOICE_USE_THE_CARD_TEXT, "", is_card_answer=True)
         timeout = _timeout("CRUCIBLE_VOICE_DECIDE_TIMEOUT_SEC", VOICE_DECIDE_TIMEOUT_SEC)
         started = time.monotonic()
         try:

@@ -187,6 +187,8 @@ export class ScreenWindows implements ScreenSurface {
     return this.cardView?.id === id && !this.isEditing ? this.cardSince ?? null : null;
   }
 
+  isCardBeingChanged(id: string): boolean { return this.cardView?.id === id && this.isEditing; }
+
   private tick(kind: PanelKind, countdown: Countdown | null): void {
     const panel = this.panels.get(kind);
     if (panel?.isReady && countdown) this.post(panel, { type: "screen/countdown", revision: panel.revision, left: countdown.left });

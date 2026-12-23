@@ -543,6 +543,7 @@ describe("approving by voice", () => {
 
   it.each([
     ["speech begins", (h: Harness) => { h.control.speechBegan(); }],
+    ["nobody listens any more", (h: Harness) => { h.control.listeningEnded(); }],
     ["Cancel is clicked", (h: Harness) => { h.control.cancelCountdown("card-1"); }],
     ["the setting is switched off", (h: Harness) => { h.state.voiceApproval = false; }],
   ])("ends the countdown and keeps the card when %s", async (_when, act) => {
@@ -666,6 +667,15 @@ describe("approving by voice", () => {
     expect(h.control.cardShown()).toBeNull(); expect(h.control.hear("card-1", "send it")).toBeNull();
     cardShownSince.mockReturnValue(since + 100); expect(h.control.cardShown()).toEqual({ id: "card-1", since: since + 100 });
     await h.control.handle("screen.card_clear", {}); expect(h.control.cardShown()).toBeNull();
+  });
+
+  it("tells an open card that can't be answered now from none", async () => {
+    const h = await asked(); Object.assign(h.surface, { cardShownSince: () => null });
+    expect(h.control.openCard()).toEqual({ id: "card-1", isBeingChanged: false });
+    const isCardBeingChanged = vi.fn(() => true); Object.assign(h.surface, { isCardBeingChanged });
+    expect(h.control.openCard()).toEqual({ id: "card-1", isBeingChanged: true });
+    void h.control.decide("card-1", "approve"); expect(h.control.openCard()).toBeNull(); // answered
+    await later(0); expect(h.control.openCard()).toBeNull();
   });
 
   it("the user's own input meanwhile is no take-over, as at any card", async () => {

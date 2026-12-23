@@ -31,6 +31,8 @@ export interface ScreenSurface {
   /** Since when the user can see that card and answer it; null while they can't. Without this the
    *  card counts as shown from when it was given. */
   cardShownSince?(id: string): number | null;
+  /** The user is typing a change into that card. */
+  isCardBeingChanged?(id: string): boolean;
   /** The control about to be acted on: nothing of ours may lie over it, or the click is refused. */
   target?(rect: ScreenRect): void;
 }
@@ -196,6 +198,13 @@ export class ScreenControl {
     return since === null ? null : { id, since };
   }
 
+  /** The card that waits for an answer, also while `cardShown` tells of none. */
+  openCard(): { id: string; isBeingChanged: boolean } | null {
+    if (!this.card || this.card.isDecided) return null;
+    const { id } = this.card.view;
+    return { id, isBeingChanged: this.ports.surface.isCardBeingChanged?.(id) ?? false };
+  }
+
   /** What these words would do to that card, without doing it. */
   reading(cardId: string, text: string): HeardAnswer {
     return meaningOf(this.understand(cardId, text));
@@ -213,6 +222,9 @@ export class ScreenControl {
 
   /** Somebody speaks, and it may be "stop" or a change, so a countdown doesn't go on. */
   speechBegan(): void { this.breakOff("the user spoke"); }
+
+  /** The microphone is off: a "stop" would not be heard any more. */
+  listeningEnded(): void { this.breakOff("nobody was listening any more"); }
 
   cancelCountdown(cardId: string): void {
     if (this.card?.view.id === cardId) this.breakOff("cancelled");

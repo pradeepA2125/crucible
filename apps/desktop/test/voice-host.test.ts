@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ScreenControl, type CardView, type Countdown, type HeardAnswer } from "../src/screen/control.js";
+import { voiceCardFor } from "../src/driver/wiring.js";
+import { voiceRequest } from "../src/voice/protocol.js";
 import { VoiceHost, type VoiceCard, type VoiceSnapshot, type VoiceThread } from "../src/voice/host.js";
 
 const mocks = vi.hoisted(() => ({
@@ -632,15 +634,17 @@ describe("answering god mode's approval card by voice", () => {
     "Send it.": "approving", "Don't send it.": "rejected", "Yes.": "bare_yes", "Pay for it.": "pay" };
   /** The open card, as ScreenControl reports it. */
   function openCard() {
-    const state: { id: string | null; since: number; answers: Record<string, HeardAnswer> } =
-      { id: "card-1", since: Date.now() - 5_000, answers: { ...WORDS } };
+    const state: { id: string | null; since: number; isBeingChanged: boolean; answers: Record<string, HeardAnswer> } =
+      { id: "card-1", since: Date.now() - 5_000, isBeingChanged: false, answers: { ...WORDS } };
     const calls: string[] = [];
     const reading = (id: string, text: string) => id === state.id ? state.answers[text] ?? null : null;
     const card = {
-      shown: vi.fn(() => state.id ? { id: state.id, since: state.since } : null),
+      shown: vi.fn(() => state.id && !state.isBeingChanged ? { id: state.id, since: state.since } : null),
+      open: vi.fn(() => state.id ? { id: state.id, isBeingChanged: state.isBeingChanged } : null),
       reading: vi.fn(reading),
       hear: vi.fn((id: string, text: string) => { calls.push(`hear ${id}`); return reading(id, text); }),
       speechBegan: vi.fn(() => { calls.push("speechBegan"); }),
+      listeningEnded: vi.fn(() => { calls.push("listeningEnded"); }),
     };
     return { state, calls, card };
   }
@@ -668,12 +672,36 @@ describe("answering god mode's approval card by voice", () => {
       said: () => base.events.filter(event => event.type === "reply").map(event => event.text) };
   }
 
+  /** A real ScreenControl with a card that has been on the screen for five seconds. */
+  async function realCard() {
+    const view: CardView = { id: "card-1", kind: "send", title: "Send this message?", approve: "Send", reject: "Don't send",
+      app: "Slack", facts: [["Window", "Dana"]], content: ["See you at three"], rect: { x: 10, y: 20, width: 80, height: 24 }, note: "" };
+    const countdowns: Array<Countdown | null> = [], posted: string[] = [], state = { isOffline: false };
+    let since = Date.now() - 5_000;
+    const control: ScreenControl = new ScreenControl({
+      post: async path => {
+        posted.push(path);
+        if (state.isOffline) throw new Error("offline");
+        return { status: 200, body: {} };
+      },
+      helper: () => ({ running: true, request: async (type: string) => ({ type, ok: true }) }) as never,
+      surface: { status: () => {}, cardShownSince: () => since,
+        card: (_view, countdown) => {
+          countdowns.push(countdown);
+          if (posted.length) since = Date.now(); // it went with the answer, so it can only come back
+        } },
+      log: () => {}, voiceApproval: () => true });
+    await control.handle("screen.drive", { state: "on" });
+    await control.handle("screen.card", { card: view });
+    return { control, countdowns, posted, state };
+  }
+
   it("send it starts the countdown without asking the backend", async () => {
     const { card, calls } = openCard(), voice = await listening(card);
     const { utteranceId } = await voice.begin();
     const decision = await voice.decideWords(utteranceId, "Send it.");
     expect(decision).toMatchObject({ turn: "complete", action: "reply", say: "", request: "" });
-    expect((await voice.decideWords(utteranceId, "Yes.")).say).toBe("Say “send it”, or use the card.");
+    expect((await voice.decideWords(utteranceId, "Yes.")).say).toBe("I need more than a yes. Use the card, or say it in full.");
     Object.assign(decision, await voice.decideWords(utteranceId, "Send it."));
     expect(card.hear).not.toHaveBeenCalled(); // deciding changes nothing: they may go on speaking
     expect(await voice.commitWords(utteranceId, decision.decisionId)).toEqual({ action: "reply" });
@@ -686,7 +714,7 @@ describe("answering god mode's approval card by voice", () => {
 
   it.each([
     ["Don't send it.", []],
-    ["Yes.", ["Say “send it”, or use the card."]],
+    ["Yes.", ["I need more than a yes. Use the card, or say it in full."]],
     ["Pay for it.", ["Paying needs a click on the card."]],
   ])("%s is answered here, and says %j", async (words, said) => {
     const { card } = openCard(), voice = await listening(card);
@@ -825,19 +853,8 @@ describe("answering god mode's approval card by voice", () => {
   });
 
   it("send it, a pause, then but say 3:15: the countdown ends and the rest becomes a change", async () => {
-    const view: CardView = { id: "card-1", kind: "send", title: "Send this message?", approve: "Send", reject: "Don't send",
-      app: "Slack", facts: [["Window", "Dana"]], content: ["See you at three"], rect: { x: 10, y: 20, width: 80, height: 24 }, note: "" };
-    const countdowns: Array<Countdown | null> = [], posted: string[] = [];
-    const control: ScreenControl = new ScreenControl({
-      post: async path => { posted.push(path); return { status: 200, body: {} }; },
-      helper: () => ({ running: true, request: async (type: string) => ({ type, ok: true }) }) as never,
-      surface: { status: () => {}, cardShownSince: () => Date.now() - 5_000,
-        card: (_view, countdown) => { countdowns.push(countdown); } },
-      log: () => {}, voiceApproval: () => true });
-    await control.handle("screen.drive", { state: "on" });
-    await control.handle("screen.card", { card: view });
-    const voice = await listening({ shown: () => control.cardShown(), reading: (id, text) => control.reading(id, text),
-      hear: (id, text) => control.hear(id, text), speechBegan: () => control.speechBegan() });
+    const { control, countdowns, posted } = await realCard();
+    const voice = await listening(voiceCardFor("godMode", control));
     await voice.say("Send it.");
     expect(countdowns.at(-1)).toEqual({ left: 3, phrase: "Send it." });
     const { utteranceId } = await voice.begin();
@@ -850,6 +867,85 @@ describe("answering god mode's approval card by voice", () => {
     expect(voice.decide).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ utterance: "but say 3:15" }), expect.any(AbortSignal));
     expect(voice.said()).toEqual(["I'll change it."]);
     expect(posted).toEqual([]); // nothing was approved
+  });
+
+  it("the backend is told which card the words were said to", async () => {
+    const { state, card } = openCard(), voice = await listening(card);
+    const sent = () => voice.decide.mock.lastCall![0].cardId;
+    await voice.say("make it friendlier");
+    expect(sent()).toBe("card-1");
+    // The card came in the middle of the sentence.
+    state.id = null;
+    const before = await voice.begin();
+    Object.assign(state, { id: "card-2", since: Date.now() - 5_000 });
+    await voice.decideWords(before.utteranceId, "and tell Bob it moved to three");
+    expect(sent()).toBeUndefined();
+    // It was there, but not long enough to have been read.
+    state.since = Date.now() - 300;
+    await voice.say("make it friendlier");
+    expect(sent()).toBeUndefined();
+  });
+
+  it.each([
+    ["another card came", { id: "card-2" }],
+    ["the same card came back", { since: Date.now() }],
+    ["it is being changed by hand", { isBeingChanged: true }],
+    ["it closed", { id: null }],
+  ])("a change said to a card names none when %s before the pause", async (_when, next) => {
+    const { state, card } = openCard(), voice = await listening(card);
+    const { utteranceId } = await voice.begin();
+    Object.assign(state, next);
+    await voice.decideWords(utteranceId, "make it friendlier");
+    expect(voice.decide.mock.lastCall![0]).not.toHaveProperty("cardId");
+  });
+
+  it.each([true, false])("an approval doesn't count for the same card shown again (decided first: %s)", async isDecidedFirst => {
+    const { state, card } = openCard(), voice = await listening(card);
+    const { utteranceId } = await voice.begin();
+    const early = isDecidedFirst ? await voice.decideWords(utteranceId, "Send it.") : undefined;
+    state.since = Date.now();
+    const { decisionId } = early ?? await voice.decideWords(utteranceId, "Send it.");
+    await voice.commitWords(utteranceId, decisionId);
+    expect(card.hear).not.toHaveBeenCalled();
+    expect(voice.decide).not.toHaveBeenCalled();
+    expect(voice.said()).toEqual(["Please use the buttons on the card."]);
+  });
+
+  it("while a change is being typed, words for the card ask to finish it", async () => {
+    const { state, card } = openCard(), voice = await listening(card);
+    const early = await voice.begin();
+    const decision = await voice.decideWords(early.utteranceId, "Send it.");
+    state.isBeingChanged = true;
+    await voice.commitWords(early.utteranceId, decision.decisionId); // opened after the decision
+    const { utteranceId } = await voice.begin(); // and before the words
+    await voice.commitWords(utteranceId, (await voice.decideWords(utteranceId, "Don't send it.")).decisionId);
+    expect(voice.said()).toEqual(Array(2).fill("Finish typing your change first."));
+    expect(card.hear).not.toHaveBeenCalled();
+    expect(voice.decide).not.toHaveBeenCalled();
+    await voice.say("open Slack");
+    expect(voice.decide).toHaveBeenCalledOnce();
+  });
+
+  it.each(["the session ends", "the microphone is muted"])("a countdown ends when %s", async how => {
+    const { card, calls } = openCard(), voice = await listening(card);
+    await voice.say("Send it.");
+    calls.length = 0;
+    if (how === "the session ends") await voice.host.end();
+    else expect(await voice.host.request(voiceRequest.parse({ type: "muted", sessionId: voice.sessionId }))).toEqual({});
+    expect(calls).toEqual(["listeningEnded"]);
+  });
+
+  it("send it, and a click on Send that fails: the words said before the warning approve nothing", async () => {
+    const { control, countdowns, posted, state } = await realCard();
+    const voice = await listening(voiceCardFor("godMode", control));
+    const { utteranceId } = await voice.begin();
+    const decision = await voice.decideWords(utteranceId, "Send it.");
+    state.isOffline = true;
+    await control.decide("card-1", "approve");
+    await voice.commitWords(utteranceId, decision.decisionId);
+    expect(countdowns.filter(countdown => countdown !== null)).toEqual([]);
+    expect(posted).toEqual(["/v1/driver/screen/decision"]); // the click's own
+    expect(voice.said()).toEqual(["Please use the buttons on the card."]);
   });
 
   it("the diagnostics keep nothing that was said about a card", async () => {

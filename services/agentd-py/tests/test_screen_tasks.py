@@ -747,9 +747,11 @@ class _VoiceTransport:
         self.action = action
         self.calls = 0
 
-    async def generate_json(self, **_kwargs: object) -> dict[str, object]:
+    async def generate_json(self, **kwargs: object) -> dict[str, object]:
         self.calls += 1
-        return {"turn": "complete", "action": self.action, "say": "On it.",
+        is_offered = self.action != "change_card" or self.action in str(kwargs["schema"])
+        return {"turn": "complete", "action": self.action if is_offered else "start_task",
+                "say": "On it.",
                 "request": self.request, "basis": ""}
 
 
@@ -840,7 +842,8 @@ async def test_a_spoken_change_gives_the_users_words_not_the_models_reading(
         tmp_path: Path) -> None:
     voice = _VoiceTransport("Tell Anna it is cancelled", action="change_card")
     async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
-        decided = await ctrl.voice_decide(tid, "but say 3:15", 700, False)
+        decided = await ctrl.voice_decide(
+            tid, "but say 3:15", 700, False, card_id="card-1")
         # Nothing happens before the commit, and the client hears of a plain reply.
         assert (decided["action"], decided["say"], decisions) == ("reply", "I'll change it.", [])
         assert "cancelled" not in str(decided)
@@ -854,7 +857,8 @@ async def test_a_spoken_change_gives_the_users_words_not_the_models_reading(
 async def test_a_change_for_a_card_that_closed_meanwhile_changes_nothing(tmp_path: Path) -> None:
     voice = _VoiceTransport("Say 3:15", action="change_card")
     async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
-        decided = await ctrl.voice_decide(tid, "but say 3:15", 700, False)
+        decided = await ctrl.voice_decide(
+            tid, "but say 3:15", 700, False, card_id="card-1")
         tasks.decide("card-1", Decision("reject"))
         await _ended(tasks, tid)
         committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
@@ -866,11 +870,47 @@ async def test_a_change_for_a_card_that_closed_meanwhile_changes_nothing(tmp_pat
 async def test_a_spoken_change_that_is_too_long_leaves_the_card_open(tmp_path: Path) -> None:
     voice = _VoiceTransport("Say more", action="change_card")
     async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
-        decided = await ctrl.voice_decide(tid, "say " + "more " * 500, 700, False)
+        decided = await ctrl.voice_decide(tid, "say " + "more " * 500, 700, False, card_id="card-1")
         committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
         assert committed["say"] == "That was too long. Please use Change on the card."
         view = tasks.view(tid)
         assert view is not None and view["card"] is not None and decisions == []
+
+
+@pytest.mark.asyncio
+async def test_words_begun_before_the_card_cannot_change_it(tmp_path: Path) -> None:
+    voice = _VoiceTransport("Tell Bob it moved to three", action="change_card")
+    async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
+        decided = await ctrl.voice_decide(
+            tid, "and tell Bob it moved to three", 700, False)
+        assert decided["action"] == "start_task"
+        committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
+        assert (committed["action"], decisions) == ("start_task", [])
+
+
+@pytest.mark.asyncio
+async def test_a_change_said_to_the_card_before_does_not_reach_the_next_one(
+        tmp_path: Path) -> None:
+    voice = _VoiceTransport("Make it friendlier", action="change_card")
+    async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
+        decided = await ctrl.voice_decide(
+            tid, "make it friendlier", 700, False, card_id="card-0")
+        assert decided["action"] == "start_task"
+        ctrl.voice_commit(tid, str(decided["decision_id"]))
+        assert decisions == []
+
+
+@pytest.mark.asyncio
+async def test_words_that_got_the_cards_fixed_answer_are_not_kept(tmp_path: Path) -> None:
+    voice = _VoiceTransport("Say 3:15", action="change_card")
+    async with _open_card(tmp_path, voice) as (ctrl, _tasks, tid, _decisions):
+        for words, card_id in (("Send it.", "card-1"), ("Yes.", "")):
+            decided = await ctrl.voice_decide(tid, words, 700, False, card_id=card_id)
+            assert decided["say"] == "Please use the buttons on the card."
+            assert ctrl.voice_commit(tid, str(decided["decision_id"])) == {"action": "reply"}
+        thread = ctrl._store.get_thread(tid)
+        assert thread is not None
+        assert [m.content for m in thread.messages if m.metadata.get("voice")] == []
 
 
 # --- what the Stage shows ----------------------------------------------------------------

@@ -26,6 +26,13 @@ describe("voice agent client", () => {
     expect(seen[0].body).toEqual({ utterance: "add a readme", silence_ms: 700, final_call: false, expected_process_id: "p" });
   });
 
+  it("sends the card the words were said to", async () => {
+    const seen: Seen[] = [];
+    await client({ decision_id: "d1", turn: "complete", action: "reply", say: "", request: "", turn_id: null }, 200, seen)
+      .voiceDecide("t", { utterance: "say 3:15", silenceMs: 700, finalCall: false, expectedProcessId: "p", cardId: "card-1" });
+    expect(seen[0].body).toMatchObject({ card_id: "card-1" });
+  });
+
   it("maps each commit result", async () => {
     const seen: Seen[] = [];
     expect(await client({ action: "reply" }, 200, seen).voiceCommit("t", "d1", "p")).toEqual({ action: "reply" });
