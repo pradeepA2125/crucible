@@ -398,9 +398,10 @@ async def test_a_slow_app_gets_time_to_show_the_text() -> None:
 
 
 @pytest.mark.asyncio
-async def test_typing_that_never_gets_through_stops_the_run() -> None:
+@pytest.mark.parametrize("text", [DRAFT, "Hi\nAnna"])
+async def test_typing_that_never_gets_through_stops_the_run(text: str) -> None:
     mac = _Mac(_chat(), acts=[BROKE_OFF] * 9)
-    outcome = await _run(_Model(OBSERVE, *[_type()] * 9), mac)
+    outcome = await _run(_Model(OBSERVE, *[_type(text)] * 9), mac)
     assert outcome.state == "failed" and len(mac.acts) == 2
 
 

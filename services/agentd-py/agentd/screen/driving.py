@@ -509,10 +509,12 @@ class Driver:
                 await asyncio.sleep(SETTLE_SEC[-1])
                 after = await self._look_once(run)
             told = _settle_typing(run, attempt, after, was_paused=reason in _PAUSES)
-            if attempt.result == "not_done":
-                self._count_unchanged(run)
-            else:
-                run.unchanged = 0
+            if reason in _STALE:
+                before = attempt.look
+                if before and after and not is_changed(before, after):
+                    self._count_unchanged(run)
+                else:
+                    run.unchanged = 0
             return _Result(f"{said}\n{told}", after)
         if reason in _PAUSES:
             return _Result(said, await self._look_once(run))
