@@ -294,7 +294,7 @@ export class VoiceSession {
     this.tellHost("muted", "Could not tell the app that the microphone is off.");
   }
 
-  private tellHost(type: "listening" | "muted", failure: string) {
+  private tellHost(type: "listening" | "muted" | "holding", failure: string) {
     if (!this.sessionId || this.closed) return;
     void voiceRequest(this.bridge, { type, sessionId: this.sessionId })
       .catch(error => { if (!this.closed) this.events.error(messageOf(error, failure)); });
@@ -329,6 +329,7 @@ export class VoiceSession {
   beginHold(): boolean {
     if (!this.pushToTalk || this.holding || !this.isMicrophoneOpen || this.closed) return false;
     this.setHolding(true);
+    this.tellHost("holding", "Could not tell the app that you are talking.");
     if (this.audio.playing) this.stopSpeaking();
     return true;
   }

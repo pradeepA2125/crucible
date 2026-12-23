@@ -15,6 +15,9 @@
   --r-card: 10px;
   --r-composer: 16px;
   --r-round: 999px;
+  /* The border of what is filled with the accent. High contrast, where that fill may be as black
+     as the page, gives it a color. */
+  --fill-edge: transparent;
 
   /* Derived tints. Recomputed on <html> from whichever accent and status values apply there. */
   --accent-bg: color-mix(in srgb, var(--accent-fill) 14%, transparent);
@@ -144,6 +147,7 @@
 }
 
 :root[data-theme="hc"] {
+  --fill-edge: var(--border-strong);
   --hue-blue: var(--accent);
   --hue-violet: var(--accent);
   --hue-ember: var(--accent);

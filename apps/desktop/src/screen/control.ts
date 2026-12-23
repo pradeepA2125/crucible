@@ -27,8 +27,8 @@ export interface ScreenSurface {
   /** Called for every second of a countdown too, with the same `phrase`. */
   status(view: StripView, countdown: Countdown | null): void;
   /** `voice`: spoken words can approve this card now, while the talk key is held if
-   *  `isHoldToTalk`; for its hint only. */
-  card(view: CardView | null, countdown: Countdown | null, voice: boolean, isHoldToTalk: boolean): void;
+   *  `isHoldToTalk`. `isListening`: somebody hears a "stop" at all. For its hint only. */
+  card(view: CardView | null, countdown: Countdown | null, voice: boolean, isHoldToTalk: boolean, isListening: boolean): void;
   /** Since when the user can see that card and answer it; null while they can't. Without this the
    *  card counts as shown from when it was given. */
   cardShownSince?(id: string): number | null;
@@ -229,6 +229,12 @@ export class ScreenControl {
 
   /** Somebody speaks, and it may be "stop" or a change, so a countdown doesn't go on. */
   speechBegan(): void { this.breakOff("the user spoke"); }
+
+  /** The user is about to speak, which counts before they do. Muted, the key does nothing. */
+  talkKeyDown(): void { if (this.isListening) this.breakOff("the talk key was pressed"); }
+
+  /** The screen is locked, another user came, or the Mac sleeps or shuts down: nobody could cancel. */
+  userLeft(): void { this.breakOff("the user left the Mac"); }
 
   listeningStarted(): void { this.setListening(true); }
 
@@ -549,7 +555,7 @@ export class ScreenControl {
     try {
       const view = this.card && !this.card.isDecided ? this.card.view : null, countdown = this.counting?.countdown ?? null;
       this.ports.surface.status(this.strip(), countdown);
-      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.isListening && this.ports.voiceApproval(), this.ports.isHoldToTalk());
+      this.ports.surface.card(view, countdown, view !== null && view.kind !== "buy" && this.isListening && this.ports.voiceApproval(), this.ports.isHoldToTalk(), this.isListening);
       return true;
     } catch {
       this.note("the strip or the card could not be shown");

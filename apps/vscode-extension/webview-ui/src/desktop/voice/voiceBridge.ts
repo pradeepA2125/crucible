@@ -35,6 +35,8 @@ export type VoiceCommand =
   | ({ type: "listening" } & SessionCommand)
   /** The microphone was turned off: a countdown by voice ends, as "stop" would not be heard. */
   | ({ type: "muted" } & SessionCommand)
+  /** Push to talk began: a countdown by voice ends before anything is said. */
+  | ({ type: "holding" } & SessionCommand)
   | ({ type: "voiceModel"; model: string | null } & SessionCommand)
   /** `overPlayback`: the words began while a reply was being played, so they may be its own. */
   | ({ type: "snapshot"; overPlayback: boolean } & UtteranceCommand)

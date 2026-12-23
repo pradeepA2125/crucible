@@ -31,6 +31,6 @@ export function ScreenApp({ send }: { send: Send }) {
   const countdown = message?.countdown ? { ...message.countdown, left: left ?? message.countdown.left } : null;
   if (message?.type === "screen/strip") return <ScreenStrip strip={message.strip} countdown={countdown} revision={message.revision} max={message.max} visibleSince={visibleSince} painted={painted} send={send} />;
   if (message?.type === "screen/card" && message.card)
-    return <ScreenCard key={message.revision} card={message.card} countdown={countdown} voice={message.voice} isHoldToTalk={message.isHoldToTalk} approveInMs={message.approveInMs} revision={message.revision} max={message.max} visibleSince={visibleSince} painted={painted} send={send} />;
+    return <ScreenCard key={message.revision} card={message.card} countdown={countdown} voice={message.voice} isHoldToTalk={message.isHoldToTalk} isListening={message.isListening} approveInMs={message.approveInMs} revision={message.revision} max={message.max} visibleSince={visibleSince} painted={painted} send={send} />;
   return null;
 }

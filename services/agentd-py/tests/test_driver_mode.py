@@ -360,6 +360,8 @@ def test_driver_prompt_covers_the_screen_and_its_three_modes() -> None:
     # A bare yes or no never gets this far while a card is open (voice_agent.py).
     assert "yes or no" not in DRIVER_VOICE_RULES
     assert "Never say that an approval card was approved or refused" in DRIVER_VOICE_RULES
+    # The user's voice can answer a card too when they turned that on.
+    assert "buttons" not in DRIVER_VOICE_RULES
 
 
 # --- a bounded driver turn (god mode plan 7, task 2) -----------------------------------

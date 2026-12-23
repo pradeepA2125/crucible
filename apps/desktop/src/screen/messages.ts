@@ -12,9 +12,9 @@ export const MAX_CHANGE_CHARS = 2_000;
 /** App to document. `max` is the room there is, in the document's own pixels. */
 export interface StripMessage { type: "screen/strip"; revision: number; strip: StripView; max: Size; countdown: Countdown | null }
 /** `voice`: spoken words can approve this card now, so its hint says so; `isHoldToTalk`: only while
- *  the talk key is held. `approveInMs`: how long its
- *  approving button is disabled from when the card is visible. */
-export interface CardMessage { type: "screen/card"; revision: number; card: CardView | null; max: Size; countdown: Countdown | null; voice: boolean; isHoldToTalk: boolean; approveInMs: number }
+ *  the talk key is held; `isListening`: somebody hears a "stop" at all. `approveInMs`: how long
+ *  its approving button is disabled from when the card is visible. */
+export interface CardMessage { type: "screen/card"; revision: number; card: CardView | null; max: Size; countdown: Countdown | null; voice: boolean; isHoldToTalk: boolean; isListening: boolean; approveInMs: number }
 /** One second less, on both windows. The revision stays, or the buttons would start their wait again
  *  and Cancel could never be clicked; so nothing may move or change its size for it either. */
 export interface CountdownMessage { type: "screen/countdown"; revision: number; left: Countdown["left"] }

@@ -846,6 +846,22 @@ describe("answering god mode's approval card by voice", () => {
     await flush();
   });
 
+  it("a hold that begins ends the countdown before anything is said, and send it in it counts anew", async () => {
+    const { control, countdowns } = await realCard(), voice = await listening(voiceCardFor("godMode", control)); control.listeningStarted();
+    const hold = () => voice.host.request(voiceRequest.parse({ type: "holding", sessionId: voice.sessionId }));
+    await voice.say("Send it."); expect(countdowns.at(-1)).toMatchObject({ left: 3 });
+    expect(await hold()).toEqual({}); expect(countdowns.at(-1)).toBeNull();
+    await voice.say("Send it."); expect(countdowns.at(-1)).toMatchObject({ left: 3 });
+    control.end();
+  });
+
+  it("a hold in a conversation's own session is no error and reaches no card", async () => {
+    const { control, countdowns } = await realCard(); control.hear("card-1", "Send it.");
+    const voice = await listening(voiceCardFor("view", control));
+    expect(await voice.host.request(voiceRequest.parse({ type: "holding", sessionId: voice.sessionId }))).toEqual({});
+    expect(countdowns.at(-1)).toMatchObject({ left: 3 }); control.end();
+  });
+
   it("the snapshot tells the renderer that a card is showing", async () => {
     const { state, card } = openCard(), voice = await listening(card);
     expect((await voice.begin()).answer).toEqual({ cardShown: true });

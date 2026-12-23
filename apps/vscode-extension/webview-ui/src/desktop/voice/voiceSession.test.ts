@@ -743,6 +743,15 @@ describe("desktop voice session", () => {
     return { ...voice, answerLate, isCapturing: () => voice.callbacks.state.mock.calls.some(([patch]) => patch.capturing === true) };
   }
 
+  it("a hold that begins tells the host at once; one that is refused, or runs already, doesn't", async () => {
+    vi.clearAllMocks(); const voice = fixture(); voice.session.setPushToTalk(true);
+    await voice.session.start("thread", "whisper-small", "system"); await settle(); expect(voice.sent("holding")).toEqual([]);
+    voice.session.beginHold(); expect(voice.sent("holding")).toEqual([{ type: "holding", sessionId: "session" }]);
+    voice.session.beginHold(); voice.session.sendNow(); expect(voice.sent("holding")).toHaveLength(1);
+    voice.session.mute(); voice.session.beginHold(); expect(voice.sent("holding")).toHaveLength(1);
+    voice.session.close();
+  });
+
   it("speech the detector answers for after the switch to push to talk is dropped, and no hold sends it", async () => {
     const voice = await slowDetector();
     frames(14, 0.03); voice.session.setPushToTalk(true); await voice.answerLate();

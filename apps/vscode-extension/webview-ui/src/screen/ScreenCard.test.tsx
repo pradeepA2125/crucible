@@ -11,7 +11,7 @@ const DELETE: Card = { ...SEND, kind: "delete", title: "Delete 3 items?", approv
 
 const post = (message: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: message })); });
 const show = (card: Card | null, revision = 1, more: Partial<CardMessage> = {}) =>
-  post({ type: "screen/card", revision, card, max: { width: 400, height: 480 }, countdown: null, voice: false, isHoldToTalk: false, approveInMs: 0, ...more });
+  post({ type: "screen/card", revision, card, max: { width: 400, height: 480 }, countdown: null, voice: false, isHoldToTalk: false, isListening: true, approveInMs: 0, ...more });
 const visible = (revision = 1) => post({ type: "screen/visible", revision });
 const pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const button = (name: string) => screen.getByRole("button", { name });
@@ -241,6 +241,14 @@ describe("ScreenCard, approved by voice", () => {
     show(DELETE, 4, hold); expect(screen.getByText("Only a click approves this. You can still hold ⌥ and say “stop”.")).toBeInTheDocument();
     show(SEND, 5, { voice: true, ...hold, countdown: { left: 3, phrase: "send it", doing: "Sending" } });
     expect(screen.getByText("Heard “send it”. Hold ⌥ and say “stop”, or click Cancel, if that wasn’t you.")).toBeInTheDocument();
+  });
+
+  it("the hint offers no word while nobody listens", () => {
+    for (const [index, isHoldToTalk] of [false, true].entries()) {
+      show(SEND, 1 + index * 3, { isListening: false, isHoldToTalk }); expect(screen.getByText("Only a click sends it, or use Change…")).toBeInTheDocument();
+      show(DELETE, 2 + index * 3, { isListening: false, isHoldToTalk }); expect(screen.getByText("Only a click approves this.")).toBeInTheDocument();
+      show({ ...SEND, kind: "buy", title: "Pay for this?", approve: "Pay" }, 3 + index * 3, { isListening: false, isHoldToTalk }); expect(screen.getByText("Only a click approves this.")).toBeInTheDocument();
+    }
   });
 
   it("the hint names voice only when it is on, and never on a card that buys", () => {

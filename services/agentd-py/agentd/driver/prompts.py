@@ -85,8 +85,8 @@ DRIVER_VOICE_RULES = (
     "or chats; any request to look at something on the user's screen, to do something in an app "
     "(open one, click, write or send something), or to stop; and any question about what was "
     "found or done there. Never say that something was sent, deleted or done on the screen. "
-    "Never say that an approval card was approved or refused: only its own buttons do that. Use "
-    "start_task, or steer when a turn is running.")
+    "Never say that an approval card was approved or refused: the app "
+    "decides that, not you. Use start_task, or steer when a turn is running.")
 
 
 # Tells the driver whether a screen task is still running: the end of one is deliberately not
@@ -96,8 +96,8 @@ SCREEN_ENDED_LINE = (
     "new operate_screen call.")
 # By a task's state; also said by screen_result.
 SCREEN_NEEDS_USER = {
-    "waiting": " It is waiting for the user to answer its approval card. Only the card's own "
-               "buttons count: if they tell you yes or no, ask them to answer there.",
+    "waiting": " It is waiting for the user to answer its approval card. Nothing they "
+               "tell you answers it: if they say yes or no, ask them to answer the card itself.",
     "paused": " It is paused while the user uses the Mac themselves or types a password. You "
               "can't resume it: it goes on by itself after a password, and otherwise when they "
               "press Continue on the strip.",

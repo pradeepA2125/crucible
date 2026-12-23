@@ -617,12 +617,12 @@ _PAUSED = (" It is paused while the user uses the Mac themselves or types a pass
            "Continue on the strip.")
 
 
-def test_a_waiting_task_says_only_the_card_counts() -> None:
+def test_a_waiting_task_says_that_no_word_to_the_driver_answers_the_card() -> None:
     assert screen_running_line(3, "running") == _running_line(3)
     assert screen_running_line(3, "paused") == _running_line(3) + _PAUSED
     assert screen_running_line(3, "waiting") == _running_line(3) + (
-        " It is waiting for the user to answer its approval card. Only the card's own buttons "
-        "count: if they tell you yes or no, ask them to answer there.")
+        " It is waiting for the user to answer its approval card. Nothing they tell "
+        "you answers it: if they say yes or no, ask them to answer the card itself.")
 
 
 @pytest.mark.asyncio

@@ -51,7 +51,7 @@ import { DraftFlusher, projectReplyAllowed, quitFlushCommand } from "./draft-flu
 import { createProjectHost } from "./host.js";
 import { DriverBridge } from "./driver/bridge.js";
 import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
-import { driverHandlerFor, driverProjects, enableGodMode, voiceCardFor } from "./driver/wiring.js";
+import { driverHandlerFor, driverProjects, enableGodMode, talkKeyPorts, voiceCardFor } from "./driver/wiring.js";
 import { ScreenWindows, panelNative, panelOptions } from "./screen-windows.js";
 import { ScreenHelper, screenHelperPath, type ScreenHelperEvent } from "./screen/helper.js";
 import { TalkKey } from "./screen/talk-key.js";
@@ -81,10 +81,10 @@ let godModeView: GodModeView | undefined;
 let godMode: GodModeSession | undefined;
 /** Holding right ⌥ to talk to god mode; watched only while god mode is on and set to that. */
 const talkKey = new TalkKey({
-  watch: async on => { await (driverId ? pool.get(driverId) : undefined)?.watchTalkKey(on); },
-  post: phase => { godModeView?.post({ type: "godMode/talk", phase }); },
+  ...talkKeyPorts(() => driverId ? pool.get(driverId) : undefined, phase => { godModeView?.post({ type: "godMode/talk", phase }); }),
   log: text => { console.error(text.trimEnd()); },
 });
+const screenOfDriver = () => driverId ? pool.get(driverId)?.screenControl : undefined;
 /** The strip and the approval card, while god mode operates an app. */
 let screenWindows: ScreenWindows | undefined;
 let driverId: string | undefined, driverPath: string | undefined, beforeDriver: string | undefined;
@@ -696,7 +696,7 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
 });
 app.on("before-quit", event => {
   if(closed)return;event.preventDefault();
-  if(systemShutdown){void finishQuit();return;}
+  if(systemShutdown){screenOfDriver()?.userLeft();void finishQuit();return;}
   if(closing)return;closing=true;godMode?.leave();voice?.end();projectOpenGeneration++;openingLease=undefined;opening=false;
   if(!lifecycleWindow){void finishQuit();return;}
   restoreMainWindow();
@@ -715,15 +715,16 @@ else {
   void app.whenReady().then(async () => {
     // Electron 45 declarations omit the documented shutdown Event argument.
     (powerMonitor as import("node:events").EventEmitter).on("shutdown", (event?:Electron.Event) => {
-      event?.preventDefault();systemShutdown=true;closing=true;projectOpenGeneration++;openingLease=undefined;opening=false;lifecycleWindow?.close();releaseAwake();
+      // First: nobody could cancel a spoken approval any more, and the rest can take seconds.
+      event?.preventDefault();screenOfDriver()?.userLeft();systemShutdown=true;closing=true;projectOpenGeneration++;openingLease=undefined;opening=false;lifecycleWindow?.close();releaseAwake();
       // OS logout has a bounded grace period; no interactive preview can delay it forever.
       const deadline=setTimeout(()=>{console.error("OS shutdown grace expired; cleanup could not be verified.");closed=true;app.quit();},16000);
       deadline.unref();
       void finishQuit();
     });
     powerMonitor.on("suspend",()=>{voice?.end("The Mac went to sleep.");suspended=true;transitions.reset();releaseAwake();});
-    // The key-up of a key held now may never be seen.
-    for(const event of ["suspend","lock-screen","user-did-resign-active"] as const)(powerMonitor as import("node:events").EventEmitter).on(event,()=>{talkKey.letGo();});
+    // The key-up of a key held now may never be seen, and nobody could cancel a countdown.
+    for(const event of ["suspend","lock-screen","user-did-resign-active"] as const)(powerMonitor as import("node:events").EventEmitter).on(event,()=>{talkKey.letGo();screenOfDriver()?.userLeft();});
     powerMonitor.on("resume",()=>{suspended=true;transitions.reset();void pool.refresh().then(values=>{suspended=false;updateLifecycle(values);});});
     meta = new JsonState(join(app.getPath("userData"), "preferences.json"));
     godModePreferences = new GodModePreferences(meta);
@@ -757,7 +758,7 @@ else {
         observe:(op,args,ok)=>{feed.noteOp(op,args);godMode?.observed(op,ok);}});
       screenWindows=new ScreenWindows({
         create:kind=>panelNative(new BrowserWindow(panelOptions(kind,{...WINDOW_SECURITY,preload:join(__dirname,"preload.cjs"),session:session.fromPartition("persist:crucible-desktop"),devTools:!app.isPackaged}))),
-        control:()=>driverId?pool.get(driverId)?.screenControl:undefined,
+        control:screenOfDriver,
         theme:themeMessage,cursor:()=>screen.getCursorScreenPoint(),workAreaAt:point=>screen.getDisplayNearestPoint({x:Math.round(point.x),y:Math.round(point.y)}).workArea,
         log:text=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600}),
       });
@@ -825,7 +826,7 @@ else {
       },
       platform: process.platform,
       architecture: process.arch,
-      card: () => voiceCardFor(voiceOwner.owner()?.scope, driverId ? pool.get(driverId)?.screenControl : undefined),
+      card: () => voiceCardFor(voiceOwner.owner()?.scope, screenOfDriver()),
       thread: async id => {
         // God mode's session belongs to the driver's own conversation, whatever the window shows.
         if (voiceOwner.owner()?.scope === "godMode") {

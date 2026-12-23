@@ -264,6 +264,8 @@ export class VoiceHost {
       case "interrupt": this.interrupt(session); return {};
       case "listening": session.card?.listeningStarted(); return {};
       case "muted": session.card?.listeningEnded(); return {};
+      // Before a word is said: a countdown must not run out while the user takes a breath.
+      case "holding": session.card?.speechBegan(); return {};
       case "voiceModel": session.voiceModel = request.model ?? undefined; return {};
       case "snapshot": return this.snapshot(session, request.utteranceId, request.overPlayback);
       case "decode": return this.decode(session, request, request.pcm, request.final);

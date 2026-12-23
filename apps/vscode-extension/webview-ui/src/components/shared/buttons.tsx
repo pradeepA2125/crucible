@@ -29,7 +29,7 @@ export function BtnPrimary({ onClick, disabled, flex, icon, className = "", chil
       className={[
         "inline-flex items-center justify-center gap-1.5 px-3 py-[6px]",
         "rounded-control text-caption font-[550] cursor-pointer",
-        "border border-transparent bg-[var(--accent-fill)] hover:bg-[var(--accent-fill-hover)]",
+        "border border-[var(--fill-edge)] bg-[var(--accent-fill)] hover:bg-[var(--accent-fill-hover)]",
         "disabled:opacity-50 disabled:cursor-default",
         flex ? "flex-1" : "",
         className,

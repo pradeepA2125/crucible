@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { driverHandlerFor, driverProjects, enableGodMode, voiceCardFor } from "../src/driver/wiring.js";
+import { driverHandlerFor, driverProjects, enableGodMode, talkKeyPorts, voiceCardFor } from "../src/driver/wiring.js";
 
 afterEach(() => enableGodMode(undefined));
 const port = (running = true) => ({
@@ -29,6 +29,21 @@ describe("god mode wiring", () => {
     expect(control.listeningStarted).toHaveBeenCalledOnce(); expect(control.listeningEnded).not.toHaveBeenCalled();
     card.listeningEnded();
     expect(control.listeningEnded).toHaveBeenCalledOnce();
+  });
+
+  it("the talk key's press ends a countdown without waiting for the page; nothing else about it does", () => {
+    const done: string[] = [], screenControl = { talkKeyDown: () => { done.push("countdown"); } };
+    const ports = talkKeyPorts(() => ({ watchTalkKey: async () => {}, screenControl }), phase => { done.push(phase); });
+    ports.post("down"); expect(done).toEqual(["countdown", "down"]);
+    ports.post("up"); ports.post("cancelled"); expect(done).toEqual(["countdown", "down", "up", "cancelled"]);
+    expect(() => { talkKeyPorts(() => undefined, () => {}).post("down"); }).not.toThrow();
+  });
+
+  it("nobody watches the talk key without god mode's project, so it is asked again", async () => {
+    let host: { watchTalkKey(on: boolean): Promise<void>; screenControl: { talkKeyDown(): void } } | undefined;
+    const { watch } = talkKeyPorts(() => host, () => {}), watchTalkKey = vi.fn(async (_on: boolean) => {});
+    await expect(watch(true)).rejects.toThrow("God mode’s project is not open."); await expect(watch(false)).resolves.toBeUndefined();
+    host = { watchTalkKey, screenControl: { talkKeyDown: () => {} } }; await watch(true); expect(watchTalkKey).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it("lists every recent project except god mode's own, delegating to its host", async () => {

@@ -342,6 +342,13 @@ describe("holding a key or a button to talk to god mode", () => {
     fireEvent.click(screen.getByRole("button", { name: "Mute microphone" })); act(() => { vi.advanceTimersByTime(60_000); }); expect(screen.queryByText(text)).toBeNull();
   });
 
+  it("a voice error is shown before a hold that was too long", async () => {
+    const h = await holding(); vi.useFakeTimers(); talk("down"); act(() => { vi.advanceTimersByTime(60_000); });
+    expect(screen.getByTestId("stage-notice")).toHaveTextContent("That was too long.");
+    h.emit({ type: "error", sessionId: "s1", message: "The voice could not be played." });
+    expect(screen.getByTestId("stage-notice")).toHaveTextContent("The voice could not be played.");
+  });
+
   it("pressed only as a click it starts the hold, and the next one sends; a mouse click starts no second hold", async () => {
     const h = await holding(); expect(button()).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(button(), { detail: 0 }); expect(isOpen()).toBe(true); expect(button()).toHaveAttribute("aria-pressed", "true"); speak();

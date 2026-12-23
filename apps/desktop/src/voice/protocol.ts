@@ -25,6 +25,7 @@ export const voiceRequest = z.discriminatedUnion("type", [
   z.object({ type: z.literal("interrupt"), ...session }).strict(),
   z.object({ type: z.literal("listening"), ...session }).strict(),
   z.object({ type: z.literal("muted"), ...session }).strict(),
+  z.object({ type: z.literal("holding"), ...session }).strict(),
   z.object({ type: z.literal("snapshot"), ...utterance, overPlayback: z.boolean() }).strict(),
   z.object({ type: z.literal("decode"), ...utterance, pcm, final: z.boolean() }).strict(),
   z.object({ type: z.literal("submit"), ...utterance, text: z.string().trim().min(1).max(4000),

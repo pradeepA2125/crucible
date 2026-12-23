@@ -24,7 +24,7 @@ export function Switch({ checked, onChange, disabled, label }: SwitchProps) {
         background: checked
           ? "var(--accent-fill)"
           : "var(--color-surface-3)",
-        borderColor: checked ? "transparent" : "var(--color-border-strong)",
+        borderColor: checked ? "var(--fill-edge)" : "var(--color-border-strong)",
         transition:
           "background var(--dur-base) var(--ease-out)",
       }}

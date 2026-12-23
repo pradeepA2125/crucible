@@ -491,6 +491,12 @@ describe("a countdown, with the real control", () => {
     const h = await wired(); expect(h.last("card", "screen/card")).toMatchObject({ voice: true, isHoldToTalk: false });
     h.hold.isOn = true; h.control.voiceChoicesChanged(); expect(h.last("card", "screen/card")).toMatchObject({ voice: true, isHoldToTalk: true });
   });
+  it("says whether anybody listens, also when that changes while it is open", async () => {
+    const h = await wired(); expect(h.last("card", "screen/card")).toMatchObject({ isListening: true });
+    h.control.listeningEnded(); expect(h.last("card", "screen/card")).toMatchObject({ voice: false, isListening: false });
+    const f = fixture(), view = card(); await f.showCard(view); // approving by voice is off
+    f.windows.card(view, null, false, false, true); expect(f.last("card", "screen/card")).toMatchObject({ voice: false, isListening: true });
+  });
   it("a card back because its spoken approval didn't get through waits too: Cancel was just there", async () => {
     const h = await wired(); h.post.mockResolvedValueOnce({ status: 500, body: {} });
     h.control.hear("card-1", "send it"); await h.paint("card"); await h.pass(3_300);

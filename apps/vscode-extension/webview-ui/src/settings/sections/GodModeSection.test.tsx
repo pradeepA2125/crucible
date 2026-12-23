@@ -163,8 +163,9 @@ describe("Settings › God mode › Approve by voice", () => {
 
   it("says where the key works while Accessibility is off", () => {
     const line = "The key works only while Crucible is in front until Accessibility is on.";
-    render(<GodModeSection />); settings({ screenAccess: "missing" }); expect(screen.getByText(line)).toBeInTheDocument();
-    settings({ screenAccess: "granted" }); expect(screen.queryByText(line)).toBeNull();
+    render(<GodModeSection />); settings({ screenAccess: "missing", microphone: "hold" }); expect(screen.getByText(line)).toBeInTheDocument();
+    settings({ screenAccess: "granted", microphone: "hold" }); expect(screen.queryByText(line)).toBeNull();
+    settings({ screenAccess: "missing", microphone: "open" }); expect(screen.queryByText(line)).toBeNull(); // no key means anything
   });
 
   it("a microphone choice that could not be saved says so in its own card", () => {

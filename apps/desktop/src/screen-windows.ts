@@ -127,7 +127,9 @@ export class ScreenWindows implements ScreenSurface {
   private canApproveByVoice = false;
   /** That needs the talk key. */
   private isHoldToTalk = false;
-  /** What its document was last told about both. */
+  /** Somebody hears what is said. */
+  private isListening = false;
+  /** What its document was last told about these. */
   private toldVoice = "";
   /** The card whose countdown ended, which takes no approving click until `until`; null before its
    *  own buttons are painted again. */
@@ -174,9 +176,9 @@ export class ScreenWindows implements ScreenSurface {
   }
 
   /** What the card's hint says about voice, to be compared. */
-  private get voiceHint(): string { return `${this.canApproveByVoice} ${this.isHoldToTalk}`; }
+  private get voiceHint(): string { return `${this.canApproveByVoice} ${this.isHoldToTalk} ${this.isListening}`; }
 
-  card(view: CardView | null, countdown: Countdown | null = null, voice = false, isHoldToTalk = false): void {
+  card(view: CardView | null, countdown: Countdown | null = null, voice = false, isHoldToTalk = false, isListening = false): void {
     const change = countdownChange(this.cardCountdown, countdown), voiceHint = this.voiceHint;
     const panel = this.panels.get("card");
     if (countdown) this.hold = undefined;
@@ -185,6 +187,7 @@ export class ScreenWindows implements ScreenSurface {
     this.cardCountdown = countdown;
     this.canApproveByVoice = voice;
     this.isHoldToTalk = isHoldToTalk;
+    this.isListening = isListening;
     if (view === this.cardView) {
       if (!view) return;
       if (change === "tick") this.tick("card", countdown);
@@ -405,7 +408,7 @@ export class ScreenWindows implements ScreenSurface {
     const zoom = panel.native.contents.zoomFactor(), max = this.room(panel.kind);
     const common = { revision: panel.revision, max: { width: Math.floor(max.width / zoom), height: Math.floor(max.height / zoom) } };
     this.post(panel, panel.kind === "strip" ? { type: "screen/strip", ...common, strip: this.strip, countdown: this.stripCountdown }
-      : { type: "screen/card", ...common, card: this.cardView, countdown: this.cardCountdown, voice: this.canApproveByVoice, isHoldToTalk: this.isHoldToTalk, approveInMs: this.approveInMs });
+      : { type: "screen/card", ...common, card: this.cardView, countdown: this.cardCountdown, voice: this.canApproveByVoice, isHoldToTalk: this.isHoldToTalk, isListening: this.isListening, approveInMs: this.approveInMs });
   }
 
   private get approveInMs(): number {

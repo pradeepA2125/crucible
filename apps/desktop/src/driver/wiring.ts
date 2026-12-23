@@ -1,5 +1,6 @@
 /** Connects god mode's bridge to the app's projects (god mode plan 4), without Electron. */
 import type { ScreenControl } from "../screen/control.js";
+import type { TalkPhase } from "../screen/talk-key.js";
 import type { VoiceCard } from "../voice/host.js";
 import type { VoiceScope } from "../voice/owner.js";
 import type { Answer, DriverProject } from "./bridge.js";
@@ -44,6 +45,27 @@ export function voiceCardFor(scope: VoiceScope | undefined,
   return { shown: () => control.cardShown(), open: () => control.openCard(), reading: (id, text) => control.reading(id, text),
     hear: (id, text) => control.hear(id, text), speechBegan: () => control.speechBegan(),
     listeningStarted: () => control.listeningStarted(), listeningEnded: () => control.listeningEnded() };
+}
+
+interface DriverHost { watchTalkKey(on: boolean): Promise<void>; screenControl: Pick<ScreenControl, "talkKeyDown"> }
+
+/** What the talk key reaches: the helper and the countdown of god mode's own project, and `page`,
+ *  god mode's document. The project is looked up each time, as it can be reopened. */
+export function talkKeyPorts(driver: () => DriverHost | undefined, page: (phase: TalkPhase) => void):
+{ watch(on: boolean): Promise<void>; post(phase: TalkPhase): void } {
+  return {
+    watch: async on => {
+      const host = driver();
+      if (host) await host.watchTalkKey(on);
+      // Told as a failure, or the key would count as watched and nobody would ask again.
+      else if (on) throw new Error("God mode’s project is not open.");
+    },
+    post: phase => {
+      // Here too, though the page says it as well: the last second may be running.
+      if (phase === "down") driver()?.screenControl.talkKeyDown();
+      page(phase);
+    },
+  };
 }
 
 interface GodMode {

@@ -88,7 +88,7 @@ export function GodModeSection() {
             <option value="open">Always listening</option>
             <option value="hold">Only while I hold ⌥ (right Option)</option>
           </select>
-          {settings.screenAccess === "missing" && <p>The key works only while Crucible is in front until Accessibility is on.</p>}
+          {settings.microphone === "hold" && settings.screenAccess === "missing" && <p>The key works only while Crucible is in front until Accessibility is on.</p>}
           {settings.microphoneError && <p role="alert" style={{ color: "var(--danger)" }}>{settings.microphoneError}</p>}
         </div>
       </CardShell>
