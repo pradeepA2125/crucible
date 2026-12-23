@@ -15,11 +15,11 @@ export type ScreenBackendPath = "/v1/driver/screen/pause" | "/v1/driver/screen/r
   | "/v1/driver/screen/stop" | "/v1/driver/screen/decision";
 export type { CardView, Countdown, PauseReason, StripView };
 export type CardDecision = "approve" | "reject" | "change";
-/** What words said to a card mean for it, as far as it is carried out here: a change is committed at
- *  the backend, and words that are no answer never get this far. `too_early`: a yes or a no begun
- *  before the user could have read the card. `asked_elsewhere`: a yes when the last thing Crucible
- *  had asked was something else. null: nobody could tell. */
-export type CardMeaning = Exclude<VoiceMeaning, "change" | "other"> | "too_early" | "asked_elsewhere" | null;
+/** What words said to a card mean for it. Those that are no answer never get this far, and a change is
+ *  carried out at the backend: here it only counts as understood. `too_early`: a yes or a no begun
+ *  before the user could have read the card. `asked_elsewhere`: a yes while something else Crucible
+ *  had asked was open. null: nobody could tell. */
+export type CardMeaning = Exclude<VoiceMeaning, "other"> | "too_early" | "asked_elsewhere" | null;
 
 const cardArgs = z.object({ card: cardView }).strict();
 
@@ -258,6 +258,7 @@ export class ScreenControl {
       card.wasNotUnderstood = true;
       return say;
     }
+    if (meaning === "change") return "";
     const { kind } = card.view, canApprove = this.ports.voiceApproval() && this.isListening;
     if (meaning === "too_early") return canApprove && kind !== "buy" ? TOO_EARLY : TOO_EARLY_FOR_THE_CARD;
     if (!this.cardShown()) return USE_THE_CARD;

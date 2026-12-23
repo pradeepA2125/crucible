@@ -905,6 +905,8 @@ describe("approving by voice", () => {
     h.control.hear("card-1", null, "Hm."); expect(hasMissed()).toBe(true);
     h.control.hear("card-1", null, "Hm."); expect(hasMissed()).toBe(true);
     h.control.hear("card-1", "unsure", "Hm."); expect(hasMissed()).toBe(false);
+    // Carried out at the backend, so there is nothing to say; that the card was missed no longer holds.
+    h.control.hear("card-1", null, "Hm."); expect(h.control.hear("card-1", "change", "Make it friendlier.")).toBe(""); expect(hasMissed()).toBe(false);
     h.control.hear("card-1", null, "Hm."); await h.control.handle("screen.card", { card: { ...card, id: "card-2" } }); expect(hasMissed()).toBe(false);
     expect(h.control.hear("card-1", null, "Hm.")).toBe(""); expect(hasMissed()).toBe(false); // that one is gone
   });
