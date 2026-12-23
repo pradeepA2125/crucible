@@ -5,13 +5,12 @@ A look leaves out unnamed groups and only says where they were; here they are pu
 apps and all web pages in Chrome give no groups at all, so where things stand counts as well."""
 from __future__ import annotations
 
-import re
-import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 
+from agentd.screen.passing import is_passing
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     CONTROL_ROLES,
@@ -35,13 +34,6 @@ STATE_ROLES = frozenset({
     "AXSplitter", "AXValueIndicator", "AXProgressIndicator", "AXBusyIndicator"})
 DIALOG_ROLES = frozenset({"AXSheet", "AXDialog", "AXSystemDialog"})
 _BULLET_ROLE = "AXListMarker"
-# A text of these words, fillers and numbers beside a Send button says how the draft is doing.
-_STATUS_WORDS = frozenset((
-    "saving saved draft unsaved typing edited syncing synced uploading uploaded loading offline "
-    "online connecting connected characters character").split())
-_STATUS_FILLERS = frozenset((
-    "changes all not is last just now at a an few seconds second sec s ago min mins minute "
-    "minutes m hour hours h am pm left remaining").split())
 _EDGE = 1.0  # points neighbours may overlap
 _SAME_GAP = 2.0  # points two gaps may differ and still look equal
 
@@ -155,23 +147,6 @@ def with_groups(look: Observation) -> Observation:
             element = element.model_copy(update={"parent": element.group})
         elements.append(element)
     return look.model_copy(update={"elements": elements})
-
-
-def covers_half(look: Observation, holder: Element) -> bool:
-    """Whether it covers more than half of the window."""
-    window, place = place_of(look.elements[0]), place_of(holder)
-    if window is None or place is None:
-        return False
-    shared = window.shared_with(place)
-    return shared is not None and 2 * shared.area > window.area
-
-
-def is_status(text: str) -> bool:
-    if any(unicodedata.category(char) == "Sc" for char in text):
-        return False
-    words = re.findall(r"[^\W\d_]+", text.casefold())
-    return (any(word in _STATUS_WORDS for word in words)
-            and all(word in _STATUS_WORDS | _STATUS_FILLERS for word in words))
 
 
 def _is_on_line(one: Rect | None, other: Rect | None) -> bool:
@@ -540,7 +515,7 @@ class _Search:
         else:
             text = part_text(element)
         line = one_line(text)
-        return (_Text(element, line, self._is_message and is_status(line)),) if line else ()
+        return (_Text(element, line, self._is_message and is_passing(line)),) if line else ()
 
     def _texts(self, elements: Iterable[Element]) -> list[_Text]:
         return [text for element in elements for text in self._text(element)]
@@ -602,7 +577,11 @@ class _Search:
                 or self._covers_half(holder))
 
     def _covers_half(self, holder: Element) -> bool:
-        return covers_half(self._look, holder)
+        window, place = place_of(self._look.elements[0]), place_of(holder)
+        if window is None or place is None:
+            return False
+        shared = window.shared_with(place)
+        return shared is not None and 2 * shared.area > window.area
 
     def _is_shared(self, holder: Element) -> bool:
         return holder.role in LIST_ROLES or self._holds_control[holder.id] > 1

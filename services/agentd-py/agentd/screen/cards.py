@@ -27,6 +27,7 @@ from agentd.screen.effects import (
     press_target,
 )
 from agentd.screen.names import repeatable_name
+from agentd.screen.passing import without_unread_count
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     LIST_ROLES,
@@ -47,7 +48,6 @@ from agentd.screen.reading import (
     read_field,
     row_of,
     selected_items,
-    without_unread_count,
 )
 from agentd.trust.invisible import render_visible
 

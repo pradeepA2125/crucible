@@ -190,11 +190,11 @@ export class ScreenControl {
     this.isResuming = false;
     if (this.epoch !== task) return;
     if (!isResumed) {
+      this.isUserPaused = true;
       this.note("the task could not continue");
       await this.stop();
       return;
     }
-    this.isUserPaused = false;
     this.render();
     await this.tellPause();
   }
@@ -342,11 +342,11 @@ export class ScreenControl {
     const isResumed = await this.resumeHelper();
     if (this.card !== card) return false;
     if (!isResumed) {
+      this.isUserPaused = true;
       this.note("the task could not continue");
       await this.stop();
       return false;
     }
-    this.isUserPaused = false;
     // A pause still on its way would arrive after its end.
     await this.telling;
     if (this.card === card && this.told !== null && this.pause === null) {
@@ -463,7 +463,10 @@ export class ScreenControl {
     try { this.ports.surface.target?.(rect); } catch { this.note("the strip could not be moved"); }
   }
 
+  /** Ends the user's pause in the helper. The flag goes down before it is asked: new input can arrive
+   *  together with the answer, and that pauses again. The caller puts it back when this fails. */
   private async resumeHelper(): Promise<boolean> {
+    this.isUserPaused = false;
     const helper = this.ports.helper();
     if (!helper?.running) return false;
     try {
@@ -561,7 +564,7 @@ export class ScreenControl {
   private async tellPauseInOrder(): Promise<void> {
     this.isTelling = true;
     try {
-      while (this.active && !this.isHeldBack && this.told !== this.pause) {
+      while (this.active && !this.isHeldBack && !this.isResuming && this.told !== this.pause) {
         const task = this.epoch, reason = this.pause;
         const heard = reason ? await this.post("/v1/driver/screen/pause", { reason }, "a pause did not reach the task")
           : await this.post("/v1/driver/screen/resume", {}, "a Continue did not reach the task");

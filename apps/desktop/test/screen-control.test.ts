@@ -515,6 +515,24 @@ describe("an answer to a card after a takeover", () => {
     expect(h.bodies(RESUME)).toHaveLength(2); expect(h.strip()!.state).toBe("driving");
   });
 
+  it.each(["a Continue", "an approval"])("input that arrives together with the helper's answer to %s still pauses", async which => {
+    const h = which === "a Continue" ? harness() : await pausedThenAsked();
+    if (which === "a Continue") { await h.drive(); h.control.onHelperEvent("user_input", "key"); await settle(); }
+    const before = h.bodies(PAUSE).length;
+    let answer!: (reply: Record<string, unknown>) => void;
+    h.answers.resume = new Promise(resolve => { answer = resolve; });
+    const going = which === "a Continue" ? h.control.resume() : h.control.decide("card-1", "approve");
+    await settle();
+    // Both lines in one chunk: nothing awaited runs between them.
+    answer({}); h.control.onHelperEvent("user_input", "click");
+    await going; if (which === "an approval") await goOn(h);
+    await settle();
+    expect(h.strip()).toMatchObject({ state: "paused", reason: "user_input" });
+    // The backend waits: it was never told to go on, or was told of the new pause.
+    expect(h.bodies(RESUME).length).toBe(h.bodies(PAUSE).length - before);
+    expect(h.log).toHaveBeenLastCalledWith("[god mode] paused: click\n");
+  });
+
   it("logs what kind of input paused the task, once", async () => {
     const h = harness(); await h.drive();
     h.control.onHelperEvent("user_input", "click"); h.control.onHelperEvent("user_input", "key"); await settle();

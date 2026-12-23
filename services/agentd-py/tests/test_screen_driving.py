@@ -917,10 +917,11 @@ PAGE_SEND = _on_page(_element("e2", "AXButton", "Send", y=150))
 async def test_an_address_typed_after_a_send_is_no_unsent_draft(has_return: bool) -> None:
     ready = _browser("", {**FIELD, "value": DRAFT}, PAGE_SEND, focused="e1")
     typed = _browser("example.org", FIELD, PAGE_SEND)
-    mac = _Mac(ready, ready, _browser("", FIELD, PAGE_SEND), typed, typed, _browser("x"))
+    mac = _Mac(ready, ready, ready, _browser("", FIELD, PAGE_SEND), typed, typed, _browser("x"))
     more = [_key("return")] if has_return else []
     model = _Model(OBSERVE, _press(), _type("example.org", "a"), *more, _done("I sent it."))
-    outcome = await _run(model, mac, _User(APPROVE, APPROVE))
+    # Nothing on this page names the conversation, so the send is asked about twice.
+    outcome = await _run(model, mac, _User(APPROVE, APPROVE, APPROVE))
     assert outcome.summary.endswith("I sent it.") and "not sent" not in outcome.summary
 
 

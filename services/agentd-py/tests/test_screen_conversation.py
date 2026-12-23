@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from agentd.screen.conversation import conversation_changes, find_field_again
+from agentd.screen.conversation import DOUBT, conversation_changes
 from agentd.screen.prompts import Element, Observation
 from tests.test_screen_driving import (
     APPROVE,
@@ -80,11 +80,14 @@ def _scrolled(by: int = 2) -> Sequence[str]:
 
 
 # A longer title would hide a mistake: this is what an app without names in it shows.
+DM = {"title": "Priya (DM) - Acme - Chatter", "label": "Message to Priya", "header": "Priya"}
+CHEN = {"title": "陈丽 - Chatter", "label": "发送给 陈丽", "header": "陈丽"}
+CHINESE = ("中午一起吃饭吗", "明天下午见面吧", "带上你的笔记本", "没问题我会准时到")
 PLAIN = {"title": "Chatter", "label": GENERIC, "header": "Messages"}
 SAME = {
     "nothing changed": (chat(), chat()),
     "scrolled": (chat(), chat(_scrolled())),
-    "scrolled all the way": (chat(MESSAGES[:4]), chat(MESSAGES[8:])),
+    "a little of it is still there": (chat(), chat(MESSAGES[8:])),
     "a new message": (chat(), chat((*MESSAGES[2:10], "See you there"))),
     "a new message pushed one out": (chat(), chat(MESSAGES[3:11])),
     "an unread count": (chat(), chat(title=f"(2) {TITLE}")),
@@ -97,28 +100,143 @@ SAME = {
     "generic, another chat has news": (
         chat(**PLAIN), chat(chats=("Cy", "Ana: hello", "Ben"), **PLAIN)),
 }
+
+
+def _with(look: Look, *parts: dict[str, object], after: str = "head", **changes: object) -> Look:
+    """More parts after this one, and other attributes for the parts of that id."""
+    elements = look["elements"]
+    assert isinstance(elements, list)
+    changed = [{**each, **changes.get(each["id"], {})} for each in elements]  # type: ignore[dict-item]
+    at = next(at for at, each in enumerate(changed) if each["id"] == after) + 1
+    return {**look, "elements": [*changed[:at], *parts, *changed[at:]]}
+
+
+def _beside_head(value: str) -> dict[str, object]:
+    return _part("state", "AXStaticText", 290, 80, 200, 18, parent="main", value=value)
+
+
+def _button(label: str, y: int, parent: str = "main") -> dict[str, object]:
+    return _part("extra", "AXButton", 600, y, 120, 30, parent=parent, label=label)
+
+
+def _text(value: str) -> dict[str, object]:
+    return _part("text", "AXStaticText", 290, 770, 300, 20, parent="box", value=value)
+
+
+LATER = chat(_scrolled(), **DM)
+SAME |= {
+    "named, a button floats over the history": (
+        chat(**DM), _with(LATER, _button("Jump to latest", 600), after="box")),
+    "named, typing": (chat(**DM), _with(chat(**DM), _text("Priya is typing…"), after="send")),
+    "named, presence": (_with(chat(**DM), _beside_head("Active")),
+                        _with(chat(**DM), _beside_head("Away"))),
+    "named, a new item": (chat(**DM), chat(
+        **{**DM, "title": "* Priya (DM) - Acme - 1 new item - Chatter"})),
+    "generic, times go on": (chat(("Hi", "2 min ago", *MESSAGES[:7]), **PLAIN),
+                             chat(("Hi", "3 min ago", *MESSAGES[:7]), **PLAIN)),
+    "generic, it was read": (chat((*MESSAGES[:7], "Delivered"), **PLAIN),
+                             chat((*MESSAGES[:7], "Read 9:12 PM"), **PLAIN)),
+    "generic, unread": (_with(chat(**PLAIN), _beside_head("3 unread")),
+                        _with(chat(**PLAIN), _beside_head("4 unread messages"))),
+    "an empty chat with a name": (chat((), **DM), chat((), **DM)),
+    "Chinese": (chat(CHINESE[:3], **CHEN), chat(CHINESE[1:], **CHEN)),
+}
+# These come only one way: what goes away again, or a button that was there, does count.
+# A Send button is found again by what it belongs to, and without a box that holds the history: the
+# approval ends, and the model has to look and ask again.
+NOT_FOUND_AGAIN = {
+    "scrolled", "a little of it is still there", "a new message pushed one out",
+    "generic, scrolled", "generic, a new message pushed one out",
+    "named, a button floats over the history", "Chinese"}
+ONE_WAY = {"named, a button floats over the history"}
+
+
+def _only_the_history(title: str, label: str, header: str = "") -> tuple[str, Look, Look]:
+    names = {"title": title, "label": label, "header": header}
+    return "history", chat(**names), chat(OTHERS[:8], **names)
+
+
+def _header_outside(name: str, messages: Sequence[str]) -> Look:
+    """The name stands beside the big part with the conversation, not in it."""
+    look = _with(chat(messages, **{**PLAIN, "header": name}), head={"parent": "page"})
+    return look
+
+
+def _mail(to: str) -> Look:
+    return {"app": {"name": "Mail", "pid": 4}, "window": {"title": "Re: Lunch"},
+            "truncated": False, "focused": "field", "elements": [
+                _part("w", "AXWindow", 0, 0, 1000, 800, parent=""),
+                _part("to", "AXStaticText", 90, 30, 300, 20, parent="w", value=to),
+                _part("send", "AXButton", 900, 0, 80, 25, parent="w", label="Send"),
+                _part("page", "AXScrollArea", 0, 100, 1000, 700, parent="w"),
+                _part("field", "AXTextArea", 0, 100, 1000, 690, parent="page",
+                      label="Message body", value=DRAFT)]}
+
+
 BOATS = {"title": "boats (Channel) - Acme - Chatter", "header": "boats"}
+WORDS_IN_BOTH = {
+    "two threads of a channel": (TITLE, "Reply to thread in garden-club", "Thread"),
+    "two people of one name": tuple(DM.values()),
+    "a common word": ("Acme Team Chat", "Message the team", "Messages"),
+    "Korean, a generic word": ("메시지", "메시지"),
+    "Hindi, one sign": ("संवाद", "संदेश लिखें"),
+    "one letter": ("Today's chats", "What's up?"),
+    "a number": ("Window 1", "Message 1 of 2"),
+    "Arabic, a name": ("ليلى - Chatter", "رسالة إلى ليلى", "ليلى"),
+}
 OTHER = {
     "another title": ("window title", chat(), chat(OTHERS[:8], title=BOATS["title"])),
     "another title, same history": ("window title", chat(), chat(title=BOATS["title"])),
     "generic title, another header": ("surroundings", chat(title="Chatter", label=GENERIC), chat(
         title="Chatter", label=GENERIC, header="boats")),
     "named, another header": ("surroundings", chat(), chat(header="garden-club thread")),
-    "generic title and header, another history": (
-        "history", chat(**PLAIN), chat(OTHERS[:8], **PLAIN)),
+    **{f"only the history: {name}": _only_the_history(*names)
+       for name, names in WORDS_IN_BOTH.items()},
+    "only the history: generic": _only_the_history(*PLAIN.values()),
+    "named, one text and the times in common": (
+        "history", chat(("Today", *MESSAGES[:6], "Thanks!"), **DM),
+        chat(("Thanks!", "Today", *OTHERS[:6]), **DM)),
+    "named, scrolled out of sight": ("history", chat(MESSAGES[:4]), chat(MESSAGES[8:])),
     "generic, a few short texts in common": (
         "history", chat((*MESSAGES[:7], "OK"), **PLAIN), chat(("OK", *OTHERS[:7]), **PLAIN)),
     "generic, an empty chat": ("history", chat(**PLAIN), chat((), **PLAIN)),
     "generic, scrolled out of sight": (
         "history", chat(MESSAGES[:4], **PLAIN), chat(MESSAGES[8:], **PLAIN)),
-    "a generic word in both title and label": (
-        "history", chat(title="Messages - Chatter", label="Message in Chatter", header="Messages"),
-        chat(OTHERS[:8], title="Messages - Chatter", label="Message in Chatter",
-             header="Messages")),
+    "a name outside, both empty": (
+        "surroundings", _header_outside("Ana", ()), _header_outside("Ben", ())),
+    "a name outside, the same greeting": ("surroundings", _header_outside("Ana", MESSAGES[:3]),
+                                          _header_outside("Ben", MESSAGES[:3])),
+    "the recipient of a mail": ("surroundings", _mail("Ana"), _mail("Ben")),
+    "both empty, another chat is selected": (
+        "selected chat", _with(chat((), **PLAIN), c0={"selected": True}),
+        _with(chat((), **PLAIN), c1={"selected": True})),
+    "both empty, nothing names them": (DOUBT, chat((), **PLAIN), chat((), **PLAIN)),
+    "a look that was cut": (DOUBT, chat(), {**chat(), "truncated": True}),
     "a new name beside the field": ("surroundings", chat(), chat(beside="Replying to Ben")),
+    "a button with a name beside the field": (
+        "surroundings", chat(**DM), _with(chat(**DM), _button("Replying to Ben", 750, "box"),
+                                          after="box")),
+    "a generic chat, a button floats over it": (
+        "surroundings", chat(**PLAIN),
+        _with(chat(**PLAIN), _button("Jump to latest", 600), after="box")),
     "another recipient": ("surroundings", chat(recipients=("Ana",)), chat(recipients=("Ben",))),
+    "one more recipient": (
+        "surroundings", chat(recipients=("Ana",)), chat(recipients=("Ana", "Ben"))),
     "another app": ("app", chat(), chat(app="Mailer")),
 }
+
+
+def _open_box(look: Look) -> Look:
+    """The shape of some apps: the field and its buttons stand beside the history, with no part of
+    their own around them."""
+    elements = look["elements"]
+    assert isinstance(elements, list)
+    return {**look, "elements": [
+        {**each, "parent": "main"} if each["parent"] == "box" else each
+        for each in elements if each["id"] != "box"]}
+
+
+SHAPES = {"in a box": lambda look: look, "without a box": _open_box}
 
 
 def _field(look: Observation) -> Element:
@@ -126,47 +244,89 @@ def _field(look: Observation) -> Element:
 
 
 def _failed(before: Look, after: Look) -> tuple[str, ...]:
-    first = Observation.model_validate(before)
-    return find_field_again(_field(first), first, Observation.model_validate(after)).failed
+    first, second = Observation.model_validate(before), Observation.model_validate(after)
+    return conversation_changes(_field(first), first, _field(second), second, can_grow=False)
 
 
 REPLACE = _type(NEW, "field", replace=True)
 SEND, RETURN = _press("send"), _key("return")
+DELETE = _key("cmd+delete", "destructive")
+STEPS = {"type": REPLACE, "send": SEND, "return": RETURN, "delete": DELETE}
 
 
+@pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("name", SAME)
-def test_the_same_conversation(name: str) -> None:
-    before, after = SAME[name]
-    assert _failed(before, after) == () and _failed(after, before) == ()
+def test_the_same_conversation(name: str, shape: str) -> None:
+    before, after = map(SHAPES[shape], SAME[name])
+    assert _failed(before, after) == ()
+    assert name in ONE_WAY or _failed(after, before) == ()
 
 
+@pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("name", OTHER)
-def test_another_conversation(name: str) -> None:
-    check, before, after = OTHER[name]
+def test_another_conversation(name: str, shape: str) -> None:
+    check, *looks = OTHER[name]
+    before, after = map(SHAPES[shape], looks)
     assert check in _failed(before, after) and check in _failed(after, before)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", [REPLACE, SEND], ids=["type", "send"])
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("kind", STEPS)
 @pytest.mark.parametrize("name", SAME)
-async def test_an_approval_holds_while_the_history_moves(name: str, step: Step) -> None:
-    if name == "without the cursor" and step is SEND:
-        pytest.skip("then it isn't known which field is sent, and the card says so")
-    before, after = SAME[name]
+async def test_an_approval_holds_while_the_history_moves(
+        name: str, kind: str, shape: str) -> None:
+    if name == "without the cursor" and kind != "type":
+        pytest.skip("then it isn't known which field the step acts on")
+    before, after = map(SHAPES[shape], SAME[name])
     mac, user = _Mac(before, after, chat(draft=NEW)), _User(APPROVE, REJECT)
-    await _run(_Model(OBSERVE, step, _done("Ready.")), mac, user)
-    assert len(user.cards) == 1 and len(mac.acts) == 1
+    await _run(_Model(OBSERVE, STEPS[kind], _done("Ready."), _done("Ready.")), mac, user)
+    if kind == "send" and shape == "without a box" and name in NOT_FOUND_AGAIN:
+        assert mac.acts == []
+        return
+    assert len(mac.acts) == 1 and len(user.cards) == 1
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", [REPLACE, SEND, RETURN], ids=["type", "send", "return"])
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("kind", STEPS)
 @pytest.mark.parametrize("name", OTHER)
-async def test_an_approval_is_none_for_another_conversation(name: str, step: Step) -> None:
-    if name == "a new name beside the field" and step is RETURN:
-        pytest.skip("only a button is compared with what stands beside it")
-    _, before, after = OTHER[name]
-    mac, user = _Mac(before, after), _User(APPROVE, REJECT)
-    await _run(_Model(OBSERVE, step, _done("Not done.")), mac, user)
+async def test_an_approval_is_none_for_another_conversation(
+        name: str, kind: str, shape: str) -> None:
+    _, *looks = OTHER[name]
+    mac, user = _Mac(*map(SHAPES[shape], looks)), _User(APPROVE, REJECT)
+    model = _Model(OBSERVE, STEPS[kind], _done("Not done."), _done("Not done."))
+    await _run(model, mac, user)
+    assert mac.acts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "note"), [
+    ("type", "This may be another conversation or window now, so nothing was done."),
+    ("send", "This may be another conversation or window now, so nothing was sent.")])
+async def test_the_card_says_that_the_conversation_changed(kind: str, note: str) -> None:
+    _, before, after = OTHER["only the history: two people of one name"]
+    user = _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, STEPS[kind]), _Mac(before, after), user)
+    assert [card.note for card in user.cards] == ["", note]
+
+
+@pytest.mark.asyncio
+async def test_a_doubt_is_asked_about_once_more_and_then_the_answer_counts() -> None:
+    cut = {**chat(), "truncated": True}
+    mac, user = _Mac(cut), _User(APPROVE, APPROVE)
+    await _run(_Model(OBSERVE, REPLACE, _done("Ready."), _done("Ready.")), mac, user)
+    assert len(mac.acts) == 1 and len(user.cards) == 2
+    assert "Please check it once more." in user.cards[1].note
+    # Each step asks for itself, and a second one doesn't end the task as a changing window would.
+    mac, user = _Mac(cut), _User(*[APPROVE] * 4)
+    outcome = await _run(_Model(OBSERVE, REPLACE, REPLACE, _done("Ready."), _done("Ready.")),
+                         mac, user)
+    assert len(mac.acts) == 2 and "keeps changing" not in outcome.summary
+    # But not for another conversation.
+    mac, user = _Mac(cut, cut, {**cut, **chat(header="boats"), "truncated": True}), _User(
+        APPROVE, APPROVE)
+    await _run(_Model(OBSERVE, REPLACE), mac, user)
     assert mac.acts == []
 
 
@@ -200,10 +360,6 @@ async def test_the_log_names_the_failed_check_and_nothing_read(
     _, before, after = OTHER["another title"]
     await _run(_Model(OBSERVE, REPLACE, _done("Not done.")), _Mac(before, after), _User(APPROVE))
     (line,) = [each.getMessage() for each in caplog.records if "approved" in each.getMessage()]
-    assert line == "[screen] an approved type wasn't carried out: window title"
+    assert line == ("[screen] an approved type wasn't carried out: "
+                    "window title, surroundings, history")
     assert not any(word in caplog.text for word in ("garden", "boats", "Lunch"))
-
-
-def test_changes_are_judged_by_the_field_that_was_found() -> None:
-    first, second = (Observation.model_validate(chat(draft=text)) for text in (DRAFT, NEW))
-    assert conversation_changes(_field(first), first, _field(second), second) == ("text",)

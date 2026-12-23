@@ -4,7 +4,6 @@ names its parent. Whatever can't be told is reported as such instead of as empty
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass
 
 from agentd.screen.prompts import Element, Observation, one_line
@@ -27,8 +26,6 @@ ITEM_ROLES = _LIST_ROW_ROLES | {"AXGroup", "AXCell"}
 LIST_ROLES = frozenset({"AXTable", "AXOutline", "AXList", "AXGrid", "AXBrowser"})
 _ATTACHMENT = "\ufffc"  # stands in a value for something that isn't text
 _TAKEN = "\0"
-_LEADING_UNREAD = re.compile(r"^\(\d+\) ")
-_NEW_ITEMS = re.compile(r" - \d+ new items?(?= - |$)")
 _EDGE = 1.0  # points neighbours may overlap, or an element stick out of the one it is in
 
 Point = tuple[float, float]
@@ -96,10 +93,6 @@ def element_by_id(observation: Observation, element_id: object) -> Element | Non
 def focused_element(observation: Observation) -> Element | None:
     """None when it isn't known where the cursor is."""
     return element_by_id(observation, observation.focused)
-
-
-def without_unread_count(title: str) -> str:
-    return _NEW_ITEMS.sub("", _LEADING_UNREAD.sub("", title))
 
 
 def is_editable(element: Element) -> bool:

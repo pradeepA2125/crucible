@@ -22,7 +22,7 @@ from agentd.screen.cards import (
     message_to_send,
     what_they_belong_to,
 )
-from agentd.screen.conversation import find_field_again, is_only_one, send_changes
+from agentd.screen.conversation import DOUBT, conversation_changes
 from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord
 from agentd.screen.names import name_or_kind, repeatable_name
 from agentd.screen.prompts import (
@@ -83,6 +83,10 @@ NO_EFFECT = "That didn't work, so I stopped."
 NOT_SENT = "I didn't send it. The draft is still there."
 LEFT_ALONE = "I left it as it was."
 _MESSAGE_CHANGED = "The message changed after you approved, so nothing was sent."
+_ELSEWHERE = "This may be another conversation or window now, so nothing was {done}."
+_NOT_SURE_IT_IS_THE_SAME = (
+    "I can't tell whether this is still the same place, so nothing was {done}. "
+    "Please check it once more.")
 _CHANGED = "This changed after you approved, so nothing was done."
 _EARLIER_TRY = {
     "uncertain": "An earlier try was cut off, so this may already have happened. Check the app.",
@@ -255,13 +259,15 @@ def _moved_to(
     element = element_by_id(before, step["element_id"])
     if element is None:
         return _Moved(None, ("control",))
-    if step["type"] == "type" and is_editable(element) and is_only_one(element, before):
-        there = find_field_again(element, before, after)
-        found, failed = there.field, there.failed
-    else:
-        found = find_again(run, element, before, after)
-        failed = () if found else _why_not_found(run, element, before, after)
-    return _Moved({**step, "element_id": found.id} if found else None, failed)
+    equals = equal_controls(before, element, after)
+    # What stands around a field is compared as a whole afterwards (`_other_conversation`).
+    is_only_one = len(equals) == 1 and len(equal_controls(before, element, before)) == 1
+    if step["type"] == "type" and is_only_one and _is_in_a_conversation(before, element):
+        return _Moved({**step, "element_id": equals[0].id})
+    found = find_again(run, element, before, after)
+    if found is None:
+        return _Moved(None, _why_not_found(run, element, before, after))
+    return _Moved({**step, "element_id": found.id})
 
 
 def _is_same_focus(run: ScreenRun, before: Observation, after: Observation) -> bool:
@@ -278,24 +284,33 @@ def _is_same_focus(run: ScreenRun, before: Observation, after: Observation) -> b
     return field_key(old) == field_key(new)
 
 
-def _sent_field(run: ScreenRun, step: dict[str, object], look: Observation) -> Element | None:
-    """The field with the message that the step sends, where that is known."""
+def _written_field(run: ScreenRun, step: dict[str, object], look: Observation) -> Element | None:
+    """The field that the step types into, sends or changes with a key, where that is known."""
     if step["type"] == "key":
-        focused = focused_element(look)
-        return focused if focused is not None and is_editable(focused) else None
-    element = element_by_id(look, step["element_id"])
-    return message_to_send(look, element, run.last_typed, run.typed) if element else None
+        field = focused_element(look)
+    else:
+        element = element_by_id(look, step["element_id"])
+        if element is None:
+            return None
+        field = element if step["type"] == "type" else message_to_send(
+            look, element, run.last_typed, run.typed)
+    return field if field is not None and _is_in_a_conversation(look, field) else None
+
+
+def _is_in_a_conversation(look: Observation, field: Element) -> bool:
+    """Or in a document. The address bar belongs to neither."""
+    return is_editable(field) and not is_address_bar(look, field)
 
 
 def _other_conversation(
     run: ScreenRun, old_step: dict[str, object], before: Observation,
     step: dict[str, object], after: Observation,
 ) -> tuple[str, ...]:
-    """The checks that say a message would now go somewhere else."""
-    field, later = _sent_field(run, old_step, before), _sent_field(run, step, after)
+    """The checks that say the step would now act in another conversation."""
+    field, later = _written_field(run, old_step, before), _written_field(run, step, after)
     if field is None or later is None:  # then the cards differ, or say that it isn't known
         return ()
-    return send_changes(field, before, later, after)
+    return conversation_changes(field, before, later, after, can_grow=step["type"] != "type")
 
 
 def _acted_on(attempt: _Attempt, look: Observation) -> Element | None:
@@ -473,7 +488,7 @@ class Driver:
         """None once the user approved exactly what is there now."""
         look = attempt.look
         assert look is not None  # only opening an app goes without, and that never asks
-        card = self._card(run, attempt, look)
+        card, is_asked_again = self._card(run, attempt, look), False
         while True:
             decision = await _or_end(self._gate.ask(card))
             if decision.kind == "change":
@@ -492,8 +507,10 @@ class Driver:
                 if _is_still_there(attempt, look, fresh):
                     _count_expired(run, attempt)
                 return _Result(_NOT_FOUND, fresh)
-            elsewhere = (_other_conversation(run, attempt.step, look, step, fresh)
-                         if card.kind == "send" else ())
+            elsewhere = _other_conversation(run, attempt.step, look, step, fresh)
+            # The user was asked once more, and nothing they saw then is any different now.
+            if elsewhere == (DOUBT,) and is_asked_again:
+                elsewhere = ()
             attempt.step, attempt.look, look = step, fresh, fresh
             judged = classify(step, fresh, run.typed, _draft_app(run))
             if judged in NEEDS_APPROVAL:
@@ -502,10 +519,10 @@ class Driver:
             if not elsewhere and approved.covers(card):
                 return None
             self._note_expired(attempt, elsewhere or approved.changes_to(card))
-            if card.content == approved.content:
+            # A doubt is asked about only once, so it can't go on asking.
+            if card.content == approved.content and elsewhere != (DOUBT,):
                 _count_expired(run, attempt)
-            card = _with_note(
-                card, _MESSAGE_CHANGED if approved.kind == "send" else _CHANGED)
+            card, is_asked_again = _with_note(card, _why_again(approved, elsewhere)), True
 
     @staticmethod
     def _note_expired(attempt: _Attempt, failed: tuple[str, ...]) -> None:
@@ -671,6 +688,14 @@ def _check_text(step: dict[str, object], element: Element) -> None:
         raise UnusableReply(_NOT_A_FIELD, step)
     if "\n" in str(step["text"]) and element.role != "AXTextArea":
         raise UnusableReply(_NO_LINE_BREAK, step)
+
+
+def _why_again(approved: ApprovalCard, elsewhere: tuple[str, ...]) -> str:
+    is_send = approved.kind == "send"
+    if elsewhere:
+        note = _NOT_SURE_IT_IS_THE_SAME if elsewhere == (DOUBT,) else _ELSEWHERE
+        return note.format(done="sent" if is_send else "done")
+    return _MESSAGE_CHANGED if is_send else _CHANGED
 
 
 def _with_note(card: ApprovalCard, note: str) -> ApprovalCard:

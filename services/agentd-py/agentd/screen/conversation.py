@@ -1,24 +1,17 @@
-"""Whether a text field is still the one the user saw on the card: the same field, in the same
-conversation or document, with the same text in it.
+"""Whether a text field is still in the conversation, or the document, that the user saw on the
+card.
 
-What stands around the message field of a chat is mostly its history, and that moves all the time:
-somebody scrolls, or a message comes in. So the history doesn't count like the rest. Everything
-outside it (the title of the window, the header, the names beside the field) must be as it was. And
-unless the field's own name says whose conversation it is, the history has to go on from where it
-was: another chat has another one."""
+There is one rule: everything around the field, up to the window or the dialog, must be as it was,
+except for what changes by itself (see `passing`). Only a list over the field that is high enough
+to scroll is compared differently, since it is the history of a chat: it may have moved, but some
+of it must visibly go on from where it was. Where the window shows nothing that could tell one
+conversation from another, that is a doubt, and the user is asked once more."""
 from __future__ import annotations
 
-import re
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections import Counter
 
-from agentd.screen.belonging import (
-    DIALOG_ROLES,
-    STATE_ROLES,
-    covers_half,
-    is_status,
-    with_groups,
-)
+from agentd.screen.belonging import DIALOG_ROLES, STATE_ROLES, with_groups
+from agentd.screen.passing import is_passing, without_unread_count, words_of
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     LIST_ROLES,
@@ -27,177 +20,195 @@ from agentd.screen.reading import (
     element_by_id,
     elements_around,
     elements_inside,
-    equal_controls,
-    field_key,
-    has_same_text,
     is_editable,
     part_text,
     place_of,
-    read_field,
-    without_unread_count,
 )
 
+# Nothing says that it is another conversation, and nothing that it is the same.
+DOUBT = "no evidence"
+
 _SCROLLING_ROLES = LIST_ROLES | {"AXScrollArea"}
-# A list at least this part of the window high is one that scrolls. A lower one, such as the
-# recipients of a mail, says whom a text is for, so it counts like the rest.
+# A lower list, such as the recipients of a mail, doesn't scroll.
 _MIN_HISTORY_HEIGHT = 0.25
-# At least this part of a history must still be there, and this many texts of it.
-_MIN_OVERLAP = 0.5
-_MIN_OVERLAP_TEXTS = 3
-# In the name of a field or a window these don't say whose conversation it is.
+# So many telling texts must go on, and in a window that names nobody half of the history too:
+# one message can be the same in two chats, but hardly two that stand in the same place.
+_MIN_TELLING, _MIN_TELLING_UNNAMED = 2, 3
+_MIN_SHARE_UNNAMED = 0.5
+# In a title or a field these name no conversation.
 _GENERIC_WORDS = frozenset((
-    "a an the to for in on of at with and your you new my no here "
-    "type write enter compose send reply start add say something someone anything "
+    "a an the to for in on of at with and or your you my no here "
+    "type write enter compose send reply start add say something someone anything search "
     "message messages text chat chats conversation comment comments direct dm group channel "
-    "thread body subject note notes mail email inbox draft post edit untitled window main "
-    "nachricht nachrichten neue neuer an schreiben antworten kommentar "
-    "nouveau nouvelle votre un une à écrire répondre commentaire discussion "
-    "mensaje mensajes nuevo nueva un una escribe escribir responder comentario "
-    "messaggio messaggi nuovo nuova scrivi rispondi commento "
-    "mensagem mensagens novo nova escreva comentário "
-    "bericht berichten nieuw nieuwe een aan typ schrijf reactie").split())
+    "thread body subject from cc bcc note notes mail email inbox draft post edit untitled new "
+    "window main").split())
+
 _Said = tuple[str, str]  # the role, and what it says
 
 
-@dataclass(frozen=True)
-class Found:
-    """The field in the later look, or the names of the checks that failed. They are for the log,
-    so they never say what was read."""
-    field: Element | None
-    failed: tuple[str, ...] = ()
-
-
-def is_only_one(field: Element, look: Observation) -> bool:
-    return len(equal_controls(look, field, look)) == 1
-
-
-def find_field_again(field: Element, before: Observation, after: Observation) -> Found:
-    """For a field that nothing else in the first look equals."""
-    equals = equal_controls(before, field, after)
-    if not equals:
-        is_named_alike = any(field_key(each) == field_key(field) for each in after.elements)
-        return Found(None, ("text" if is_named_alike else "field",))
-    if len(equals) > 1:
-        return Found(None, ("several alike",))
-    failed = conversation_changes(field, before, equals[0], after)
-    return Found(None if failed else equals[0], failed)
-
-
 def conversation_changes(
-    field: Element, before: Observation, later: Element, after: Observation,
+    field: Element, before: Observation, later: Element, after: Observation, *, can_grow: bool,
 ) -> tuple[str, ...]:
-    """The checks that say it may be another conversation; none when it is the same."""
+    """The checks that failed, by name only: they are for the log. `can_grow` is for a window whose
+    history is no list: whether a text more around the field may be a new message in it."""
     old, new = _Around(before, field), _Around(after, later)
+    can_grow = can_grow and old.history is None and new.history is None
     checks = {
         "app": (before.app.bundle_id or before.app.name) == (after.app.bundle_id or after.app.name),
         "window title": old.title == new.title,
-        "text": has_same_text(read_field(before, field).text, read_field(after, later).text),
-        "surroundings": old.fixed == new.fixed,
-        "history": old.is_named or _go_on(old.histories, new.histories),
+        "surroundings": _is_same(old.fixed, new.fixed_as_in(old), can_grow=can_grow),
+        "selected chat": old.selected == new.selected,
+        "history": _goes_on(old, new),
     }
-    return tuple(name for name, is_same in checks.items() if not is_same)
-
-
-def send_changes(
-    message: Element, before: Observation, later: Element, after: Observation,
-) -> tuple[str, ...]:
-    """The checks that say a press on Send would now send into another conversation. The card
-    shows the title and the message, and what the button belongs to is compared already, so this
-    asks for less than `conversation_changes`: outside a list a history can grow too."""
-    old, new = _Around(before, message), _Around(after, later)
-    rest = iter(new.fixed)
-    checks = {
-        "surroundings": all(text in rest for text in old.fixed),
-        "history": old.is_named or _go_on(old.histories, new.histories),
-    }
-    return tuple(name for name, is_same in checks.items() if not is_same)
-
-
-def _words(text: str) -> set[str]:
-    return set(re.findall(r"[^\W_]+", text.casefold()))
+    failed = tuple(name for name, is_same in checks.items() if not is_same)
+    if failed:
+        return failed
+    has_evidence = _telling(old.history or [], new.history or []) >= _MIN_TELLING or old.names_it
+    return () if has_evidence and not (before.truncated or after.truncated) else (DOUBT,)
 
 
 class _Around:
-    """What stands around a field, up to the part of the window that covers more than half of it,
-    or the dialog it is in."""
+    """What stands around a field."""
 
     def __init__(self, look: Observation, field: Element) -> None:
         look = with_groups(look)
         own = element_by_id(look, field.id)
         assert own is not None
+        window = look.elements[0]
         self.title = one_line(without_unread_count(look.window.title or ""))
-        # A name in the label alone could still be a generic word of another language.
-        named = _words(field.label or "") & _words(self.title)
-        self.is_named = bool(named - _GENERIC_WORDS - _words(look.app.name))
+        self._app = set(words_of(look.app.name))
+        self.is_named = bool(self._names(field.label or "") & self._names(self.title))
 
-        holders = elements_around(look, own)[::-1]
-        outermost = next((each for each in holders if each.role in DIALOG_ROLES or each.dialog
-                          or covers_half(look, each)), look.elements[0])
+        around = elements_around(look, own)
+        outermost = next((each for each in reversed(around)
+                          if each.role in DIALOG_ROLES or each.dialog), window)
         inside = elements_inside(look, outermost)
-        skipped = {own.id, *(part.id for part in elements_inside(look, own))}
-        holding = {holder.id for holder in holders}
-        window, column = place_of(look.elements[0]), place_of(own)
-        histories: list[tuple[Rect | None, list[_Said]]] = []
+        lists: list[tuple[Element, list[Element]]] = []
+        taken = {own.id, *(part.id for part in elements_inside(look, own))}
+        holding = {each.id for each in around}
         for part in inside:  # the outermost list comes first
-            if (part.id in skipped or part.id in holding or part.role not in _SCROLLING_ROLES
-                    or not _is_high(place_of(part), window)):
-                continue
-            held = elements_inside(look, part)
-            histories.append((place_of(part), _said(look, held)))
-            skipped |= {part.id, *(each.id for each in held)}
-        # Not the name of the outermost part: it can have a count of unread messages in it.
-        self.fixed = _said(look, [part for part in inside if part.id not in skipped])
-        # The list of chats beside the conversation changes with every message to any of them.
-        same_column = [texts for place, texts in histories if _shares_column(place, column)]
-        self.histories = same_column or [texts for _, texts in histories]
+            if (part.id not in taken | holding and part.role in _SCROLLING_ROLES
+                    and _is_high(part, window)):
+                held = elements_inside(look, part)
+                lists.append((part, held))
+                taken |= {part.id, *(each.id for each in held)}
+        # Without a list over the field none of them is known to be the history, so all count.
+        histories = [held for part, held in lists if _shares_column(part, own)]
+        beside = [held for part, held in lists if not _shares_column(part, own)]
+        if not histories:
+            taken = {own.id, *(part.id for part in elements_inside(look, own))}
+        self._places = [place for part, _ in lists
+                        if _shares_column(part, own) and (place := place_of(part))]
+        self._fixed = [(part, text) for part in (outermost, *inside) if part.id not in taken
+                       and part.role != "AXWindow" for text in _said(look, part)]
+        # The names of the senders can be buttons, and other buttons are the same in every chat.
+        self.history = [text for held in histories for part in held
+                        if part.role not in PRESSABLE_ROLES - {"AXLink"}
+                        for text in _said(look, part)] if histories else None
+        # Of the chats beside it only which one is open: the first text of its row is its name.
+        self.selected = [next(iter(text for each in (part, *elements_inside(look, part))
+                                   for _, text in _said(look, each)), "")
+                         for held in beside for part in held if part.selected]
+
+    @property
+    def fixed(self) -> list[_Said]:
+        return [text for _, text in self._fixed]
+
+    def fixed_as_in(self, old: _Around) -> list[_Said]:
+        """In a named chat without a button that has come to float over the history, such as
+        "Jump to latest"."""
+        if not self.is_named:
+            return self.fixed
+        return [text for part, text in self._fixed if text in old.fixed
+                or part.role != "AXButton" or not self._floats(part)]
+
+    def _floats(self, button: Element) -> bool:
+        place = place_of(button)
+        return place is not None and any(each.holds(place) for each in self._places)
+
+    @property
+    def names_it(self) -> bool:
+        """Whether the title, the open chat or a text beside the field is a name."""
+        texts = [text for part, (_, text) in self._fixed
+                 if part.role not in PRESSABLE_ROLES and not is_editable(part)]
+        return any(self._names(text) for text in (self.title, *self.selected, *texts))
+
+    def _names(self, text: str) -> set[str]:
+        return {word for word in words_of(text) if len(word) > 1 and not word.isdecimal()
+                } - _GENERIC_WORDS - self._app
 
 
-def _is_high(place: Rect | None, window: Rect | None) -> bool:
-    return (place is not None and window is not None
-            and place.height >= _MIN_HISTORY_HEIGHT * window.height)
+def _is_high(part: Element, window: Element) -> bool:
+    place, whole = place_of(part), place_of(window)
+    return (place is not None and whole is not None
+            and place.height >= _MIN_HISTORY_HEIGHT * whole.height)
 
 
-def _shares_column(place: Rect | None, field: Rect | None) -> bool:
-    if place is None or field is None:
-        return True
-    shared = min(place.x + place.width, field.x + field.width) - max(place.x, field.x)
-    return 2 * shared >= field.width
+def _shares_column(part: Element, field: Element) -> bool:
+    place, own = place_of(part), place_of(field)
+    if place is None or own is None:
+        return False
+    shared = min(_right(place), _right(own)) - max(place.x, own.x)
+    return 2 * shared >= own.width
 
 
-def _said(look: Observation, parts: Iterable[Element]) -> list[_Said]:
-    """What they say, in order. The text in other fields is on the card already."""
-    said: list[_Said] = []
-    in_fields: set[str] = set()
-    for part in parts:
-        if part.id in in_fields or part.secure or part.role in STATE_ROLES | {"AXWindow"}:
+def _right(place: Rect) -> float:
+    return place.x + place.width
+
+
+def _said(look: Observation, part: Element) -> list[_Said]:
+    """What it says itself; nothing for what changes on its own. The text in another field is on
+    the card already."""
+    if (part.secure or part.role in STATE_ROLES
+            or any(is_editable(each) for each in elements_around(look, part))):
+        return []
+    # The value of a button can be its state.
+    is_control = is_editable(part) or part.role in PRESSABLE_ROLES
+    line = without_unread_count(one_line(part.label or "" if is_control else part_text(part)))
+    is_badge = line.isdecimal() and len(line) < 3 and part.role != "AXHeading"
+    return [] if not line or is_badge or is_passing(line) else [(part.role, line)]
+
+
+def _is_same(old: list[_Said], new: list[_Said], *, can_grow: bool) -> bool:
+    if not can_grow:
+        return old == new
+    rest = iter(new)
+    return all(text in rest for text in old)
+
+
+def _goes_on(old: _Around, new: _Around) -> bool:
+    """Whether the one history is the other moved up or down: what both show is the same without a
+    gap, and it is enough. One that didn't change at all is no other one."""
+    if old.history is None or new.history is None or old.history == new.history:
+        return old.history == new.history
+    one, other = old.history, new.history
+    is_named = old.is_named
+    for shift in range(1 - len(other), len(one)):
+        shared = one[max(shift, 0):shift + len(other)]
+        start = max(-shift, 0)
+        if shared != other[start:start + len(shared)]:
             continue
-        if is_editable(part):
-            in_fields |= {each.id for each in elements_inside(look, part)}
-            text = part.label or ""
-        elif part.role in PRESSABLE_ROLES:  # the value of one can be its state
-            text = part.label or ""
-        else:
-            text = part_text(part)
-        line = one_line(text)
-        if line and not is_status(line):
-            said.append((part.role, line))
-    return said
-
-
-def _go_on(old: list[list[_Said]], new: list[list[_Said]]) -> bool:
-    return len(old) == len(new) and all(
-        _overlaps(one, other) for one, other in zip(old, new, strict=True))
-
-
-def _overlaps(old: list[_Said], new: list[_Said]) -> bool:
-    """Whether the one is the other moved up or down: what both show is the same without a gap,
-    and is enough of them. A short "Today, 9:07, OK" can end one chat and begin another."""
-    if old == new:
-        return True
-    enough = max(_MIN_OVERLAP_TEXTS, _MIN_OVERLAP * min(len(old), len(new)))
-    for shift in range(1 - len(new), len(old)):
-        shared_old = old[max(shift, 0):shift + len(new)]
-        shared_new = new[max(-shift, 0):max(-shift, 0) + len(shared_old)]
-        if len(shared_old) >= enough and shared_old == shared_new:
+        telling = _telling(one, other, shared)
+        if telling >= _MIN_TELLING if is_named else (
+                telling >= _MIN_TELLING_UNNAMED
+                and len(shared) >= _MIN_SHARE_UNNAMED * min(len(one), len(other))):
             return True
     return False
+
+
+def _telling(old: list[_Said], new: list[_Said], shared: list[_Said] | None = None) -> int:
+    """How many of the shared texts tell one chat from another: neither a single word ("Thanks")
+    nor one that comes again and again, such as the name of a sender."""
+    in_old, in_new = Counter(old), Counter(new)
+    return sum(1 for text in (old if shared is None else shared)
+               if in_old[text] == in_new[text] == 1 and _word_count(text[1]) > 1)
+
+
+def _word_count(text: str) -> int:
+    """Chinese, Japanese and Thai have no spaces; there two signs count as a word."""
+    return sum(max(1, sum(_has_no_spaces(char) for char in word) // 2) for word in words_of(text))
+
+
+def _has_no_spaces(char: str) -> bool:
+    return any(first <= char <= last for first, last in (
+        ("\u0e00", "\u0eff"), ("\u3040", "\u30ff"), ("\u3400", "\u9fff")))
