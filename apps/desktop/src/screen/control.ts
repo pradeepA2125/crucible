@@ -55,6 +55,8 @@ const NO_STRIP: Answer = { ok: false, error: "The strip could not be shown." };
 /** What the strip says while a spoken approval counts down, which it never does for buying. */
 const COUNTING: Record<CardView["kind"], string> = { send: "Sending", delete: "Deleting", share: "Sharing", other: "Going on", buy: "" };
 const COUNTDOWN_TICK_MS = 1_000;
+/** A countdown no window has painted by then ends: nobody could cancel it. */
+const COUNTDOWN_PAINT_MS = 1_000;
 const REFUSED: Answer = { ok: false, error: BAD_ARGUMENTS };
 /** How long to wait before a stop the backend didn't hear is sent again; then each poll does. */
 const STOP_RETRY_MS = [1_000, 2_000, 5_000];
@@ -96,7 +98,7 @@ export class ScreenControl {
   private status: Status = IDLE;
   private card: OpenCard | undefined;
   /** A spoken approval of the open card, on its way. */
-  private counting: { countdown: Countdown; timer: NodeJS.Timeout } | undefined;
+  private counting: { countdown: Countdown; isPainted: boolean; timer: NodeJS.Timeout } | undefined;
   private hasRing = false;
   /** The helper rests for a card. */
   private isResting = false;
@@ -199,8 +201,10 @@ export class ScreenControl {
     return meaningOf(this.understand(cardId, text));
   }
 
-  /** The user said this to that card: an approval starts the countdown, a rejection counts at once. */
+  /** The user said this to that card: an approval starts the countdown, a rejection counts at once,
+   *  and whatever it was, it ends the countdown before it. */
   hear(cardId: string, text: string): HeardAnswer {
+    if (this.card?.view.id === cardId) this.breakOff("the user spoke");
     const card = this.card, answer = this.understand(cardId, text);
     if (card && answer?.kind === "approve" && !this.startCountdown(card.view.kind, answer.phrase)) return null;
     if (answer?.kind === "reject") void this.answer(cardId, "reject", { by: "voice" });
@@ -212,6 +216,21 @@ export class ScreenControl {
 
   cancelCountdown(cardId: string): void {
     if (this.card?.view.id === cardId) this.breakOff("cancelled");
+  }
+
+  /** A window with a Cancel button shows the countdown: from now on the seconds count. */
+  countdownPainted(cardId: string): void {
+    const { counting } = this;
+    if (!counting || counting.isPainted || this.card?.view.id !== cardId) return;
+    counting.isPainted = true;
+    this.nextTick(counting);
+  }
+
+  /** The user changed the setting. Switched off, it ends a countdown at once; the hint follows. */
+  voiceApprovalChanged(): void {
+    if (!this.active) return;
+    if (!this.ports.voiceApproval()) this.endCountdown("the setting was switched off");
+    this.render();
   }
 
   /** The click on "Send now". */
@@ -230,11 +249,16 @@ export class ScreenControl {
 
   /** False when it could not be shown: what the user can't see they can't cancel. */
   private startCountdown(kind: CardView["kind"], phrase: string): boolean {
-    this.endCountdown("said again");
     // Never the words: only that there were some.
     this.note(`an approval by voice was heard: ${kind}`);
-    this.counting = { countdown: { left: 3, phrase }, timer: setInterval(() => { this.tick(); }, COUNTDOWN_TICK_MS) };
+    this.counting = { countdown: { left: 3, phrase }, isPainted: false,
+      timer: setTimeout(() => { this.breakOff("no window showed it"); }, COUNTDOWN_PAINT_MS) };
     return this.showCountdown();
+  }
+
+  private nextTick(counting: NonNullable<typeof this.counting>): void {
+    clearTimeout(counting.timer);
+    counting.timer = setTimeout(() => { this.tick(); }, COUNTDOWN_TICK_MS);
   }
 
   private tick(): void {
@@ -244,6 +268,7 @@ export class ScreenControl {
     const { left, phrase } = counting.countdown;
     if (left === 1) { void this.answer(card.view.id, "approve", { by: "voice" }); return; }
     counting.countdown = { left: left === 3 ? 2 : 1, phrase };
+    this.nextTick(counting);
     this.showCountdown();
   }
 
@@ -260,7 +285,7 @@ export class ScreenControl {
 
   private endCountdown(how: string): boolean {
     if (!this.counting) return false;
-    clearInterval(this.counting.timer);
+    clearTimeout(this.counting.timer);
     this.counting = undefined;
     this.note(`the approval by voice ended: ${how}`);
     return true;

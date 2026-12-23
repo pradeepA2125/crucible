@@ -8,10 +8,11 @@ const says = (text: string, kind: CardView["kind"] = "send") => spokenAnswer(tex
 
 describe("an approval is the whole utterance", () => {
   it.each(["Send it.", "yeah, send it please", "Go for it!", "okay go ahead", "go ahead and send it", "Approve it", "approved",
-    "approve", "Hey Crucible, just send that now, thank you.", "Do it, then.", "SEND THIS", "“Send it”"])("%s approves a send", text => {
+    "approve", "Hey Crucible, just send that now, thank you.", "Do it, then.", "SEND THIS", "“Send it”",
+    "Go ahead. Send it.", "yes, go ahead, send it", "go ahead and approve it", "go ahead, do it"])("%s approves a send", text => {
     expect(says(text)).toBe("approve");
   });
-  it.each(["send it but say 3:15", "should I send it", "send it?", "send it？", "send", "I'll send it later", "delete it", "send it to Anna",
+  it.each(["send it but say 3:15", "should I send it", "send it?", "send it？", "send it؟", "go ahead, delete it", "go ahead, send it to Anna", "send", "I'll send it later", "delete it", "send it to Anna",
     "go ahead and", "go ahead and delete it", "send it 2", "send it, you", "no, send it", "not approved", "don't", "send it 明日", ""])("%s is no approval of a send", text => {
     expect(says(text)).toBeNull();
   });
@@ -22,7 +23,8 @@ describe("an approval is the whole utterance", () => {
     expect(says("send it", "delete")).toBeNull();
     for (const text of ["delete them", "remove it", "go ahead and remove that"]) expect(says(text, "delete")).toBe("approve");
     expect(says("share this", "share")).toBe("approve");
-    for (const text of ["send it", "delete it", "share it", "go ahead and do it"]) expect(says(text, "other")).toBeNull();
+    for (const text of ["send it", "delete it", "share it", "go ahead, send it"]) expect(says(text, "other")).toBeNull();
+    expect(says("go ahead and do it", "other")).toBe("approve");
     for (const kind of ["delete", "share", "other"] as const) expect(says("go for it", kind)).toBe("approve");
   });
 

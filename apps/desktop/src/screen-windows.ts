@@ -24,7 +24,7 @@ export interface PanelNative {
 }
 interface Event { sender: { id: number }; senderFrame: { url: string } | null }
 interface Control { stop(): Promise<void>; resume(): Promise<void>; decide(id: string, decision: CardDecision, text?: string): Promise<void>;
-  approveNow(id: string): Promise<void>; cancelCountdown(id: string): void }
+  approveNow(id: string): Promise<void>; cancelCountdown(id: string): void; countdownPainted(id: string): void }
 interface Ports {
   create(kind: PanelKind): PanelNative;
   control(): Control | undefined;
@@ -260,23 +260,35 @@ export class ScreenWindows implements ScreenSurface {
         if (this.strip.reason === "user_input" && this.canClick(panel, payload.revision)) await this.ports.control()?.resume();
         return;
       case "screen/cancelCountdown":
-        // On the strip it never waits, as Stop doesn't, and a late one does no harm.
-        if (this.cardView && this.cardCountdown && (panel.kind === "strip" || this.canClick(panel, payload.revision)))
-          this.ports.control()?.cancelCountdown(this.cardView.id);
+        this.breakOffCountdown();
         return;
       case "screen/approveNow":
-        if (this.cardCountdown) await this.answer(panel, payload.revision, (control, id) => control.approveNow(id));
+        if (this.cardCountdown && this.canClick(panel, payload.revision)) await this.answer(panel, (control, id) => control.approveNow(id));
         return;
       case "screen/editing":
-        if (payload.revision !== panel.revision || panel.shownAt === undefined || panel.lingerTimer) return;
-        // Nothing may be sent while the user is changing it.
-        if (this.cardView && this.cardCountdown) this.ports.control()?.cancelCountdown(this.cardView.id);
-        else this.edit(panel, payload.open === true);
+        if (this.breakOffCountdown()) return;
+        if (payload.revision === panel.revision && panel.shownAt !== undefined && !panel.lingerTimer) this.edit(panel, payload.open === true);
         return;
-      case "screen/approve": return this.decide(panel, payload.revision, "approve");
-      case "screen/reject": return this.decide(panel, payload.revision, "reject");
-      case "screen/change": return this.decide(panel, payload.revision, "change", payload.text as string);
+      case "screen/approve":
+        if (this.canClick(panel, payload.revision)) await this.decide(panel, "approve");
+        return;
+      case "screen/reject":
+        // While it counts, one for the buttons that were there before still refuses.
+        if (this.cardCountdown || this.canClick(panel, payload.revision)) await this.decide(panel, "reject");
+        return;
+      case "screen/change":
+        if (this.breakOffCountdown()) return;
+        if (this.canClick(panel, payload.revision)) await this.decide(panel, "change", payload.text as string);
+        return;
     }
+  }
+
+  /** The user clicked something that isn't an approval. Never waits and takes any revision: the
+   *  countdown changes the buttons under the pointer, and a lost click would send the message. */
+  private breakOffCountdown(): boolean {
+    if (!this.cardView || !this.cardCountdown) return false;
+    this.ports.control()?.cancelCountdown(this.cardView.id);
+    return true;
   }
 
   /** Only for the content the user could see when they clicked, and not in its first moment. */
@@ -284,13 +296,13 @@ export class ScreenWindows implements ScreenSurface {
     return revision === panel.revision && revision === panel.paintedRevision && panel.shownAt !== undefined && Date.now() - panel.shownAt >= CLICK_GUARD_MS;
   }
 
-  private decide(panel: Panel, revision: unknown, decision: CardDecision, text?: string): Promise<void> {
-    return this.answer(panel, revision, (control, id) => control.decide(id, decision, text));
+  private decide(panel: Panel, decision: CardDecision, text?: string): Promise<void> {
+    return this.answer(panel, (control, id) => control.decide(id, decision, text));
   }
 
-  private async answer(panel: Panel, revision: unknown, tell: (control: Control, id: string) => Promise<void>): Promise<void> {
+  private async answer(panel: Panel, tell: (control: Control, id: string) => Promise<void>): Promise<void> {
     const card = this.cardView;
-    if (!card || card === this.answered || panel.lingerTimer || !this.canClick(panel, revision)) return;
+    if (!card || card === this.answered || panel.lingerTimer) return;
     this.answered = card;
     this.linger(panel);
     const control = this.ports.control();
@@ -388,6 +400,8 @@ export class ScreenWindows implements ScreenSurface {
     this.arrange();
     if (panel.shownAt === undefined) this.show(panel);
     else if (panel.kind === "strip" || isNew) this.startGuard(panel); // it changed in place, and a button may be new
+    const countdown = panel.kind === "strip" ? this.stripCountdown : this.cardCountdown;
+    if (countdown && this.cardView && panel.native.isVisible()) this.ports.control()?.countdownPainted(this.cardView.id);
   }
 
   private show(panel: Panel): void {
