@@ -80,11 +80,14 @@ _DENIES_SENDING = re.compile(
     r"|\b(?:delivery|sending|posting|message|mail|email|reply)\s+(?:has\s+|have\s+)?failed\b",
     re.IGNORECASE)
 
-# "I can't tell whether it was sent", "I'm not sure if the message went through".
+# Anything in the model's words that says or may say that a message didn't go out. Broad on
+# purpose: then the user only hears that the button was pressed.
 _DOUBTS_SENDING = re.compile(
-    r"(?:n['’]t|\bnot|\bcannot|\bunable to)\s+(?:\w+\s+){0,3}?(?:whether|if|that)\s+"
-    r"(?:it|(?:the|your)\s+(?:message|text))\s+(?:(?:was|has|been|is|actually|really)\s+)*"
-    r"(?:sent|delivered|went\s+(?:through|out))\b", re.IGNORECASE)
+    r"\b(?:fail(?:ed|s|ure)?|error|retry|try again|resend|undelivered|unsent|pending|queued|"
+    r"sending|unsure|unclear|uncertain|cannot|unable|perhaps|maybe|probably|seems|stuck|"
+    r"not (?:sure|certain|sent|delivered)|"
+    r"(?:may|might|did|does|has|is|was|could|can) not|(?:may|might)(?: \w+)? have)\b|n['’]t\b",
+    re.IGNORECASE)
 # "I pressed send, and …", at the start of what the model says.
 _TELLS_THE_PRESS = re.compile(
     r"I\s+(?:(?:pressed|clicked|hit)\s+(?:the\s+)?[\"“]?(?:send(?:\s+now)?|return)[\"”]?"
@@ -316,7 +319,9 @@ def finished_summary(
     words that they back. What they can't tell is said to be so. `last_look` is where a text
     that the model quotes from the app must be. With `is_draft_untouched` nothing can have been
     sent, so that is only said to correct the model. `shown_as_sent` are the steps whose message
-    the chat then showed: that is known, whatever the model makes of it."""
+    the chat then showed: that is said, unless the model saw something that speaks against it."""
+    if _DOUBTS_SENDING.search(summary):
+        shown_as_sent = ()
     steps = _without_retried_typing(sent_steps(actions), actions)
     sent = _was_sent(steps, drafted_at, addresses_opened, shown_as_sent)
     parts = _sentences(summary)
@@ -341,14 +346,12 @@ def finished_summary(
     is_known = sent == "yes" and all(
         step.step in shown_as_sent for step in steps
         if step.action != "type" and _sends(step, has_draft=True) != "no")
-    if failed == _MAYBE_FAILED and (hedge or is_known):  # said already, or not in doubt
+    if failed == _MAYBE_FAILED and hedge:  # said already
         failed = ""
     lead = _approved_sentence(steps, shown_as_sent)
     is_one_message = len(steps) == 1 and steps[0].step in shown_as_sent
     if is_one_message:
         lead = _sent_sentence(steps[0])
-    if is_known:
-        kept = [part for part in kept if not _DOUBTS_SENDING.search(part)]
     told, is_joined = _without_the_press(kept, steps, was_sent=is_known)
     if is_joined and is_one_message:
         lead = f"{lead[:-1]}:"

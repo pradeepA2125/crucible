@@ -168,15 +168,15 @@ _EDITING_FILLERS = frozenset((
 
 # Buttons beside Send that change neither the message nor who gets it by being there.
 _TOOL_WORDS = frozenset((
-    "send schedule for later manage drafts more options formatting record video audio voice clip "
-    "message microphone camera sticker stickers shortcuts run using drive signature discard draft "
-    "delete cancel dictate dictation shift enter ctrl cmd now run shortcut set up time meet "
-    "meeting confidential mode copilot help me write app apps loop component components workflow "
+    "send schedule for later more options formatting record video audio voice clip message "
+    "microphone camera sticker stickers shortcuts run using drive signature discard draft delete "
+    "cancel dictate dictation shift enter ctrl cmd now run shortcut set up time meet meeting "
+    "confidential mode copilot help me write app apps loop component components workflow "
     "workflows create compose actions delivery insert").split())
 # Alone these are no tool: the chat of a meeting, a channel for help, a file that is attached.
 _MAY_NAME_WHAT_IS_SENT = frozenset((
-    "send a the me drafts meeting help app apps photo photos image images file files video "
-    "audio voice clip message").split())
+    "send a the me meeting help app apps photo photos image images file files video audio voice "
+    "clip message").split())
 # A tick on one of these changes how the message looks, not what it says or who gets it.
 _FORMATTING_WORDS = frozenset((
     "bold italic underline strikethrough list lists checklist quote blockquote code font fonts "
@@ -353,6 +353,8 @@ def is_plain_tool(name: str) -> bool:
     """Whether a button beside Send is known to be a tool. It does nothing until it is pressed, so
     it only matters when its name can say who gets the message or what goes with it: a person, a
     file. Whatever isn't a known tool may be that. What pressing it does is judged elsewhere."""
+    if is_drafts_button(name):
+        return True
     words = _words(_SHORTCUT.sub("", _plain(name)))
     if words[:1] == ["to"] or words[:2] == ["send", "to"]:
         return False
@@ -360,11 +362,15 @@ def is_plain_tool(name: str) -> bool:
             and (not words or not set(words) <= _MAY_NAME_WHAT_IS_SENT or words == ["send"]))
 
 
-def is_known_tool(name: str) -> bool:
-    """Whether a tool beside Send that comes or goes changes nothing for the message. Not one
-    without a name, which says nothing, and not Send itself."""
-    words = _words(_SHORTCUT.sub("", _plain(name)))
-    return bool(words) and "send" not in words and is_plain_tool(name)
+def is_drafts_button(name: str) -> bool:
+    """Slack shows this button beside Send as soon as there is a draft."""
+    return name.strip().casefold() == "manage drafts"
+
+
+def is_send_button(name: str) -> bool:
+    """By its whole name, and only in English: elsewhere the user is asked once more."""
+    return _words(_SHORTCUT.sub("", _plain(name))) in (
+        ["send"], ["send", "now"], ["send", "message"])
 
 
 def _is_file_name(text: str) -> bool:

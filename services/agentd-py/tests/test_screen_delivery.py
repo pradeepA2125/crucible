@@ -45,22 +45,59 @@ def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 SEEN = MESSAGES[2:7]
+ROW, LAST = f"r{len(SEEN)}", f"m{len(SEEN)}"  # of the new message
 
 
 def _dm(messages: Sequence[str] = SEEN, draft: str = "", **over: str) -> Look:
     return chat(messages, draft=draft, **{**DM, **over})
 
 
-def _note(text: str, y: int = 480) -> dict[str, object]:
-    return _part("note", "AXStaticText", 300, y, 300, 20, parent="history", value=text)
+def _note(text: str | None, role: str = "AXStaticText",
+          label: str | None = None) -> dict[str, object]:
+    return _part("note", role, 300, 480, 300, 20, parent="history", value=text, label=label)
+
+
+def _outside(text: str) -> dict[str, object]:
+    return _part("outside", "AXStaticText", 290, 780, 100, 18, parent="page", value=text)
+
+
+def _who(name: str) -> dict[str, object]:
+    return _part("who", "AXLink", 300, 460, 50, 20, parent=ROW, label=name)
 
 
 BEFORE = _dm(draft=DRAFT)
 SENT = _dm((*SEEN, DRAFT))
-LAST = f"m{len(SEEN)}"
 CASES: dict[str, tuple[Look, Look, Delivery]] = {
     "a new entry": (BEFORE, SENT, "sent"),
-    "the first message of a chat": (_dm((), draft=DRAFT), _dm((DRAFT,)), "sent"),
+    "the first message of a chat, or one that was still loading": (
+        _dm((), draft=DRAFT), _dm((DRAFT,)), "unknown"),
+    "nothing was loaded before": (_dm((), draft=DRAFT), _dm((*SEEN, DRAFT)), "unknown"),
+    "only a part was loaded before": (
+        _dm(SEEN[:3], draft=DRAFT), _dm((*SEEN, DRAFT)), "unknown"),
+    "older ones were loaded too": (
+        _dm(SEEN[2:], draft=DRAFT), _dm((*SEEN, DRAFT)), "unknown"),
+    "it was still connecting": (
+        _with(BEFORE, _outside("Connecting…"), after="send"), SENT, "unknown"),
+    "a look that was cut": (BEFORE, {**SENT, "truncated": True}, "unknown"),
+    "someone else's": (BEFORE, _with(SENT, _who("Priya Rao"), after=ROW), "unknown"),
+    "with the user's name": (BEFORE, _with(SENT, _who("Kim Example"), after=ROW), "sent"),
+    "an icon without a name": (BEFORE, _with(SENT, _note(None, "AXImage"), after=LAST), "unknown"),
+    **{f"a button {name}": (BEFORE, _with(SENT, _note(None, "AXButton", name), after=LAST),
+                            "failed")
+       for name in ("Retry", "Try again", "Tap to retry", "Resend", "Undelivered",
+                    "Not delivered", "Error: retry", "Failed")},
+    **{f"{said} before it": (BEFORE, _with(SENT, _note(said), after=ROW), result)
+       for said, result in (("Not delivered", "failed"), ("Failed", "failed"),
+                            ("Sending…", "unknown"), ("Pending", "unknown"))},
+    **{f"an unknown {role} after it: {name}": (
+        BEFORE, _with(SENT, _note(None, role, name), after=LAST), "unknown")
+       for role in ("AXButton", "AXImage")
+       for name in ("Waiting for network", "Queued", "Clock icon")},
+    **{f"{name}, and the text again in a list of chats": (
+        BEFORE, _with(_with(SENT, note, after=LAST), _outside(DRAFT), after="send"), result)
+       for name, note, result in (
+           ("sending", _note("Sending…"), "unknown"),
+           ("not delivered", _note(None, "AXButton", "Not delivered"), "failed"))},
     "the older ones moved up": (BEFORE, _dm((*SEEN[2:], DRAFT)), "sent"),
     "the same text as before": (
         _dm((*SEEN, DRAFT), draft=DRAFT), _dm((*SEEN, DRAFT, DRAFT)), "sent"),
@@ -83,22 +120,26 @@ CASES: dict[str, tuple[Look, Look, Delivery]] = {
     "a failure told beside the field": (BEFORE, _with(SENT, _part(
         "alert", "AXStaticText", 290, 770, 300, 20, parent="box",
         value="Your message couldn't be sent."), after="send"), "failed"),
-    "a failure of an earlier message": (
-        _dm((*SEEN, "Not delivered"), draft=DRAFT), _dm((*SEEN, "Not delivered", DRAFT)), "sent"),
+    # Some apps write it above the message, so it isn't known which one it is about.
+    "a failure right before it, there already": (
+        _dm((*SEEN, "Not delivered"), draft=DRAFT), _dm((*SEEN, "Not delivered", DRAFT)),
+        "failed"),
+    "a reaction to the message before it": (
+        _with(BEFORE, _note(None, "AXButton", "1 heart"), after=f"m{len(SEEN) - 1}"),
+        _with(SENT, _note(None, "AXButton", "1 heart"), after=f"m{len(SEEN) - 1}"), "sent"),
 }
 
 
 @pytest.mark.parametrize("name", CASES)
 def test_only_a_new_entry_shows_that_it_was_sent(name: str) -> None:
     looks = [Observation.model_validate(look) for look in CASES[name][:2]]
-    assert delivery_of(_field(looks[0]), looks[0], looks[1]) == CASES[name][2]
+    assert delivery_of(_field(looks[0]), looks[0], looks[1], "Kim Example") == CASES[name][2]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("step", [SEND, RETURN])
 async def test_a_message_that_shows_up_is_said_to_be_sent_once(step: dict[str, object]) -> None:
-    said = (f'I pressed send, and "{DRAFT}" now shows in the chat, with the message box empty. '
-            "I can't tell whether it was sent.")
+    said = f'I pressed send, and "{DRAFT}" now shows in the chat, with the message box empty.'
     model = _Model(OBSERVE, step, _done(said))
     outcome = await _run(model, _Mac(BEFORE, BEFORE, SENT), _User(APPROVE))
     assert outcome.summary == (
@@ -144,8 +185,7 @@ def _sent(step: int = 3, target: str = "Send now", **over: str) -> ActionRecord:
     ("I sent it.", ""), ("I sent the message.", ""),
     ("I pressed “Send now” and it shows in the chat.", ": it shows in the chat."),
     ("I sent it, and it shows in the chat.", ": it shows in the chat."),
-    ("I sent the message to Anna at noon.", " I sent the message to Anna at noon."),
-    ("It wasn't sent.", "")])
+    ("I sent the message to Anna at noon.", " I sent the message to Anna at noon.")])
 def test_the_press_is_said_once(said: str, heard: str) -> None:
     start = "I sent it in Slack, with your approval"
     assert finished_summary(said, [_sent()], drafted_at=2, shown_as_sent={3}) == (
@@ -166,6 +206,37 @@ def test_code_names_every_step_with_who_agreed() -> None:
     late = ActionRecord(3, "press", "outward", "Slack", "Skicka", "uncertain", "AXButton",
                         approved_by="click")
     assert "can't tell" not in finished_summary("", [late], drafted_at=2, shown_as_sent={3})
+
+
+@pytest.mark.parametrize("said", [
+    "The message couldn't be sent: Chatter shows Retry next to it.",
+    "Chatter says it was not delivered.", "I can't tell whether it was sent.",
+    "I'm not sure it went out.", "The message failed.", "It may not have gone through.",
+    "Slack shows “Retry” beside it.", "It is still sending.", "It wasn't sent.", "Not sent.",
+    "It seems to be stuck."])
+def test_the_models_own_doubt_wins(said: str) -> None:
+    heard = finished_summary(said, [_sent()], drafted_at=2, shown_as_sent={3})
+    assert heard.startswith("With your approval I pressed “Send now” in Slack.")
+    assert "I sent" not in heard
+
+
+@pytest.mark.asyncio
+async def test_a_failed_message_is_never_said_to_be_sent() -> None:
+    failed = _with(SENT, _note(None, "AXButton", "Retry"), after=LAST)
+    model = _Model(OBSERVE, SEND, _done("The message is in the chat."))
+    outcome = await _run(model, _Mac(BEFORE, BEFORE, failed), _User(APPROVE))
+    assert outcome.summary == ("With your approval I pressed “Send” in Chatter. "
+                               "The message is in the chat.")
+    assert "so it was sent" not in _result(model)
+
+
+@pytest.mark.asyncio
+async def test_one_entry_counts_for_one_press() -> None:
+    outcome = await _run(_Model(OBSERVE, SEND, SEND, _done("Done.")),
+                         _Mac(*[BEFORE] * 7, SENT), _User(APPROVE, APPROVE))
+    assert outcome.summary == (
+        "With your approval I pressed “Send” in Chatter, but I saw nothing change. "
+        "I also sent a message in Chatter. Done.")
 
 
 def test_one_proven_send_says_nothing_about_another() -> None:

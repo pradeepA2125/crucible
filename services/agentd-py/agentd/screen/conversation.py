@@ -3,23 +3,26 @@ card.
 
 A window in which nothing readable changed is the same one. Otherwise there is one rule: everything
 around the field, up to the window or the dialog, must be as it was. Only the history of the
-conversation may have moved, but then some of it must visibly go on from where it was. For
-sending, a few entries of it may also have been loaded or have gone, and a known tool beside the
-field may have come or gone: apps do both right after a text was typed. Where something changed
-and nothing left could tell one conversation from another, that is a doubt, and the user is asked
-once more."""
+conversation may have moved, but then some of it must visibly go on from where it was. Where
+something changed and nothing left could tell one conversation from another, that is a doubt.
+
+One button may come or go before a message is sent: see `without_drafts_button`."""
 from __future__ import annotations
 
 import re
 import unicodedata
 from collections import Counter
-from typing import Literal
 
-from agentd.screen.belonging import DIALOG_ROLES, STATE_ROLES, is_status, with_groups
-from agentd.screen.effects import is_known_tool
+from agentd.screen.belonging import (
+    DIALOG_ROLES,
+    STATE_ROLES,
+    is_on_line,
+    is_status,
+    with_groups,
+)
+from agentd.screen.effects import is_drafts_button, is_send_button
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
-    EDITABLE_ROLES,
     LIST_ROLES,
     PRESSABLE_ROLES,
     Rect,
@@ -63,29 +66,27 @@ _LIVE = re.compile(r"\S.* (?:is|are) typing\W*|\d+\+? (?:new|unread)(?: (?:messa
 _PRESENCE = frozenset(("active", "away", "online", "offline", "busy", "idle"))
 
 _Said = tuple[str, str]  # the role, and what it says
-# What the approved step does with the field.
-Act = Literal["typing", "sending", "other"]
 _ROLE_NAME = re.compile(r"AX[A-Za-z]{1,30}")  # the app chooses it, so it could say anything
 
 
 def conversation_changes(
-    field: Element, before: Observation, later: Element, after: Observation, *, act: Act,
+    field: Element, before: Observation, later: Element, after: Observation, *,
+    is_typing: bool,
 ) -> dict[str, str]:
     """The checks that failed, by name, each with how much changed: for the log, so never with
     anything that was read. How a draft is doing ("Saving…") counts only when typing: the card for
     sending it doesn't count it either."""
     if _readable(before, field) == _readable(after, later):
         return {}
-    is_typing, is_sending = act == "typing", act == "sending"
-    old = _Around(before, field, is_typing=is_typing, is_sending=is_sending)
-    new = _Around(after, later, is_typing=is_typing, is_sending=is_sending)
+    old = _Around(before, field, is_typing=is_typing)
+    new = _Around(after, later, is_typing=is_typing)
     fixed = new.fixed_after(old, is_typing=is_typing)
     checks = {
         "app": (before.app.bundle_id or before.app.name) == (after.app.bundle_id or after.app.name),
         "window title": old.title == new.title,
         "surroundings": old.fixed == fixed,
         "selected chat": old.selected == new.selected,
-        "history": _goes_on(old, new) or is_sending and _was_loaded(old, new),
+        "history": _goes_on(old, new),
     }
     details = {"surroundings": _roles_changed(old.fixed, fixed),
                "history": _entries_changed(old.history, new.history)}
@@ -97,10 +98,64 @@ def conversation_changes(
     return {} if is_sure else {DOUBT: ""}
 
 
-def history_around(look: Observation, field: Element) -> list[str]:
-    """What the history of the conversation with this field says, without times and states."""
-    around = _Around(look, field, is_typing=False, is_sending=False)
-    return [text for _, text in around.history]
+def without_drafts_button(
+    field: Element, before: Observation, later: Element, after: Observation,
+) -> tuple[Observation, Observation]:
+    """The two looks without "Manage drafts", when that button is in only one of them: Slack adds
+    it some time after a text was typed. It must stand alone on the line of Send, with nothing in
+    it, and nothing unnamed may have come or gone with it, since that can be a file. What has a
+    name is compared as always."""
+    one, other = _drafts_button(before, field), _drafts_button(after, later)
+    if (one is None) == (other is None) or _count_drafts(before) + _count_drafts(after) != 1:
+        return before, after
+    old, new = _without(before, one), _without(after, other)
+    if (_Around(old, field, is_typing=False).unnamed
+            != _Around(new, later, is_typing=False).unnamed):
+        return before, after
+    return old, new
+
+
+def _name_of(part: Element) -> str:
+    return one_line(part.label or "")
+
+
+def _count_drafts(look: Observation) -> int:
+    return sum(is_drafts_button(text) for part in look.elements
+               for text in {part.label or "", part.value or ""})
+
+
+def _drafts_button(look: Observation, field: Element) -> Element | None:
+    look = with_groups(look)
+    own = element_by_id(look, field.id)
+    assert own is not None
+    for holder in elements_around(look, own):  # the innermost one with a Send is its box
+        inside = elements_inside(look, holder)
+        sends = [part for part in inside
+                 if part.role == "AXButton" and is_send_button(_name_of(part))]
+        if not sends:
+            continue
+        found = [part for part in inside if part.role == "AXButton" and not part.value
+                 and not part.selected and is_drafts_button(_name_of(part))
+                 and not elements_inside(look, part)]
+        is_beside = (len(sends) == len(found) == 1
+                     and is_on_line(place_of(found[0]), place_of(sends[0])))
+        return found[0] if is_beside else None
+    return None
+
+
+def _without(look: Observation, part: Element | None) -> Observation:
+    if part is None:
+        return look
+    return look.model_copy(update={
+        "elements": [each for each in look.elements if each.id != part.id]})
+
+
+def history_parts(look: Observation, field: Element) -> list[tuple[Element, str]]:
+    """All that is in the history of the conversation with this field, in order. The text is
+    empty where it isn't part of what someone wrote: a control, a time or a state."""
+    around = _Around(look, field, is_typing=False)
+    return [(part, "".join(text for _, text in _said_in_history(look, part)))
+            for part in around.history_parts]
 
 
 def _roles_changed(old: list[_Said], new: list[_Said]) -> str:
@@ -128,8 +183,7 @@ def _readable(look: Observation, field: Element) -> list[object]:
 class _Around:
     """What stands around a field."""
 
-    def __init__(self, look: Observation, field: Element, *, is_typing: bool,
-                 is_sending: bool) -> None:
+    def __init__(self, look: Observation, field: Element, *, is_typing: bool) -> None:
         look = with_groups(look)
         own = element_by_id(look, field.id)
         assert own is not None
@@ -155,30 +209,23 @@ class _Around:
         # Without a history none of the lists is known to be beside one, so all count.
         beside = [part for part in lists if not _shares_column(part, own)] if histories else []
 
-        # Where it stands and how it is called: the panel of a thread has another place.
-        self.history_frames = [
-            (one_line(part.label or ""), place.x, place.width) for part in histories
-            if (place := place_of(part))]
-
         taken = set(in_field)
         held: dict[str, list[Element]] = {}
         for part in (*histories, *beside):
             if part.id not in taken:  # one inside another comes later
                 held[part.id] = elements_inside(look, part)
                 taken |= {part.id, *(each.id for each in held[part.id])}
-        self.history = [text for part in histories for each in held.get(part.id, ())
+        self.history_parts = [each for part in histories for each in held.get(part.id, ())]
+        self.history = [text for each in self.history_parts
                         for text in _said_in_history(look, each)]
-        self.has_times = any(
-            _TIME.search(text) for part in histories for each in held.get(part.id, ())
-            for _, text in _said(look, each))
         # Which chat is open, in any list: the first text of its row is its name.
-        in_history = {each.id for part in histories for each in held.get(part.id, ())}
+        in_history = {each.id for each in self.history_parts}
         self.selected = [next((text for inner in (row, *elements_inside(look, row))
                                for _, text in _said(look, inner)), "")
                          for row in inside if row.selected and row.id not in in_history | in_field]
-        if is_sending:
-            taken |= {each for part in inside if _is_tool_below(look, part, histories)
-                      for each in (part.id, *(inner.id for inner in elements_inside(look, part)))}
+        # Groups say nothing, but what is in them does.
+        self.unnamed = Counter(part.role for part in inside if part.id not in taken
+                               and part.role != "AXGroup" and not _said(look, part))
         fixed = [(part, said) for part in (outermost, *inside)
                  if part.id not in taken and part.role != "AXWindow"
                  for said in _said(look, part) if not (_is_plain(look, part) and (
@@ -205,24 +252,6 @@ class _Around:
     def _names(self, text: str) -> set[str]:
         return {word for word in _words_of(text) if len(word) > 1 and not word.isdecimal()
                 } - _GENERIC_WORDS - self._app
-
-
-def _is_tool_below(look: Observation, part: Element, histories: list[Element]) -> bool:
-    """Whether this is a known tool of the box with the field, under the history. Higher up, or in
-    a list, the same name can be that of a chat or of a person."""
-    place = place_of(part)
-    if part.role != "AXButton" or part.value or part.selected or place is None:
-        return False
-    captions = [text for inner in elements_inside(look, part) for _, text in _said(look, inner)]
-    name = one_line(part.label or " ".join(captions))
-    return (is_known_tool(name) and all(text == name for text in captions)
-            and not _is_in_a_list(look, part)
-            and any(_is_under(place, above) for each in histories if (above := place_of(each))))
-
-
-def _is_under(place: Rect, above: Rect) -> bool:
-    return (place.y >= above.y + above.height
-            and place.x >= above.x and _right(place) <= _right(above))
 
 
 def _is_high(part: Element, window: Element) -> bool:
@@ -262,7 +291,7 @@ def _said_in_history(look: Observation, part: Element) -> list[_Said]:
     that plays moves its slider."""
     if part.role in (PRESSABLE_ROLES | STATE_ROLES) - {"AXLink"}:
         return []
-    return [said for said in _said(look, part) if not _is_state(said[1])]
+    return [said for said in _said(look, part) if not is_state(said[1])]
 
 
 def _is_plain(look: Observation, part: Element) -> bool:
@@ -275,7 +304,7 @@ def _is_live(text: str, is_named: bool) -> bool:
     return bool(_LIVE.fullmatch(text)) or is_named and text.casefold() in _PRESENCE
 
 
-def _is_state(text: str) -> bool:
+def is_state(text: str) -> bool:
     has_time = bool(_TIME.search(text))
     words = [word for word in _words_of(_TIME.sub(" ", text)) if not word.isdecimal()]
     return (all(word in _STATES | _STATE_FILLERS for word in words)
@@ -299,24 +328,6 @@ def _goes_on(old: _Around, new: _Around) -> bool:
                 and (is_list or len(shared) == len(one))):
             return True
     return False
-
-
-def _was_loaded(old: _Around, new: _Around) -> bool:
-    """Whether the one history is the other with a few entries more, between those that were there:
-    Slack loads them after it was offline. Every entry of the shorter one must be in the longer
-    one, in order, so a thread with a reply of its own, or another chat, never passes. A thread
-    with nothing but messages of its channel has far fewer of them, in a place of its own."""
-    short, long = sorted((old.history, new.history), key=len)
-    more = Counter(long) - Counter(short)
-    rest = iter(long)
-    return (old.can_scroll and new.can_scroll
-            and old.history_frames == new.history_frames
-            # A long list without a time can be the people who get the message.
-            and old.has_times and new.has_times
-            and all(said in rest for said in short)
-            and _telling(short, old.history, new.history) >= _MIN_TELLING
-            and 4 * len(short) >= 3 * len(long)
-            and not any(role in EDITABLE_ROLES for role, _ in more))
 
 
 def _telling(shared: list[_Said], old: list[_Said], new: list[_Said]) -> int:

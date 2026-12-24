@@ -734,23 +734,12 @@ async def test_a_message_that_was_not_checked_did_not_change_during_the_check() 
 @pytest.mark.asyncio
 async def test_a_place_that_cannot_be_told_apart_is_not_called_another_one(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("agentd.screen.driving._other_conversation", lambda *_, **__: {DOUBT: ""})
+    found: list[dict[str, str]] = [{}, {DOUBT: ""}, {}]  # only in the look after the yes
+    monkeypatch.setattr("agentd.screen.driving._other_conversation", lambda *_: found.pop(0))
     mac, user = _Mac(_chat(DRAFT), modes=["never"]), _User(REJECT)
     await _run(_Model(OBSERVE, _press(), check=YES), mac, user)
     assert [card.note for card in user.cards] == [
         "I can't tell whether this is still the same place."]
-
-
-@pytest.mark.asyncio
-async def test_a_place_that_changed_before_the_check_gets_a_card(
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", (0.0,) * 4)
-    mac = _Mac(_chat(DRAFT, title="Tom"), _chat(DRAFT), modes=["never"])
-    model, user = _Model(OBSERVE, _press(), check=YES), _User(REJECT)
-    await _run(model, mac, user)
-    assert [card.note for card in user.cards] == [
-        "This changed to another conversation or window while I was checking."]
-    assert model.checks == [] and mac.acts == []
 
 
 @pytest.mark.asyncio

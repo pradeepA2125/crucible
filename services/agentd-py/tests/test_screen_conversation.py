@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from agentd.screen.conversation import DOUBT, Act, conversation_changes
+from agentd.screen.conversation import DOUBT, conversation_changes
 from agentd.screen.prompts import Element, Observation
 from tests.test_screen_driving import (
     APPROVE,
@@ -20,6 +20,7 @@ from tests.test_screen_driving import (
     _Mac,
     _Model,
     _press,
+    _result,
     _run,
     _type,
     _User,
@@ -317,9 +318,10 @@ def _field(look: Observation) -> Element:
     return next(each for each in look.elements if each.id == "field")
 
 
-def _failed(before: Look, after: Look, act: Act = "typing") -> tuple[str, ...]:
+def _failed(before: Look, after: Look, *, is_typing: bool = True) -> tuple[str, ...]:
     first, second = Observation.model_validate(before), Observation.model_validate(after)
-    return tuple(conversation_changes(_field(first), first, _field(second), second, act=act))
+    return tuple(conversation_changes(_field(first), first, _field(second), second,
+                                      is_typing=is_typing))
 
 
 def _moved(look: Look) -> Look:
@@ -561,17 +563,72 @@ def _with_tool(label: str, look: Look | None = None, **over: object) -> Look:
 
 LOADED = (*MESSAGES[2:5], "Loaded a little later, about the pond", *MESSAGES[5:10])
 SENDS = {"send": SEND, "return": RETURN}
+DRAFTS = "Manage drafts"
 SAME_FOR_SENDING = {
-    "a known tool": (chat(**DM), _with_tool("Manage drafts")),
-    "a known tool with a caption": (chat(**DM), _with_tool("Emoji", caption="Emoji")),
-    "an entry was loaded": (chat(**DM), chat(LOADED, **DM)),
-    "several, also at the end": (
-        chat(MESSAGES[:6], **DM),
-        chat((*MESSAGES[:2], OTHERS[0], *MESSAGES[2:6], OTHERS[1]), **DM)),
+    "the button for drafts": (chat(**DM), _with_tool(DRAFTS)),
+    "in capitals": (chat(**DM), _with_tool("MANAGE DRAFTS")),
 }
 THREAD = {"title": TITLE, "label": NAMED, "header": "garden-club"}  # all like the channel
 WIDE = {"history": {"frame": {"x": 500, "y": 100, "width": 400, "height": 560}}}
+# Threads that a bot starts with the same texts differ in nothing else.
+BOTS = {"title": "alerts (Channel) - Acme - Chatter", "label": "Reply to thread",
+        "header": "Thread"}
+STANDUP = ("What did you do yesterday?", "What will you do today?", "Is anything blocking you?",
+           "Reply in this thread please")
+ALERT = ("Deploy of billing failed", "Stage: production checks", "Owner: the billing team",
+         "See the runbook for help")
+_IMAGE = _part("img", "AXImage", 300, 745, 60, 40, parent="box")
+_REPLY = chat(**{**DM, "title": "Re: Lunch - Mail"})
+_TO = _with(_REPLY, _part("chip1", "AXButton", 300, 665, 60, 20, parent="box", label="Priya Rao"),
+            after="box")
 OTHER_FOR_SENDING = {
+    **{f"a tool called {name}": ("surroundings", chat(**DM), _with_tool(name)) for name in (
+        "Emoji", "Drafts", "Schedule for later", f"{DRAFTS} for Ben", "Manage photo")},
+    **{f"a file with a button {name}": (
+        "surroundings", _REPLY, _with(_with_tool(name, _REPLY), _IMAGE, after="field"))
+       for name in ("Delete image", "Delete attachment", "Open image", "Expand image",
+                    "Attachment", "Signature image", "GIF", "Loop component")},
+    **{f"a file over the field with a button {name}": (
+        "surroundings", _REPLY, _with(_with_tool(name, _REPLY, x=360, y=665), {
+            **_IMAGE, "frame": {"x": 300, "y": 665, "width": 60, "height": 20}}, after="box"))
+       for name in ("Delete image", "Delete attachment", "Open image")},
+    **{f"one more recipient called {name}": ("surroundings", _TO, _with(_TO, _part(
+        "chip2", "AXButton", 370, 665, 60, 20, parent="box", label=name), after="chip1"))
+       for name in ("Emoji", "Drive", "Compose", "Actions", "List", "Ben Holt")},
+    "the button for drafts, with a file": (
+        "surroundings", chat(**DM), _with(_with_tool(DRAFTS), _IMAGE, after="field")),
+    "the button for drafts, with a text": (
+        "surroundings", chat(**DM), _with(_with_tool(DRAFTS), _text("garden.png"), after="send")),
+    "the button for drafts, with another button": (
+        "surroundings", chat(**DM), _with(_with_tool(DRAFTS), _button("Emoji", 750, "box"),
+                                          after="field")),
+    "the button for drafts, with a text in it": (
+        "surroundings", chat(**DM), _with_tool(DRAFTS, caption=DRAFTS)),
+    "the button for drafts, with an image in it": (
+        "surroundings", chat(**DM),
+        _with(_with_tool(DRAFTS), {**_IMAGE, "parent": "tool"}, after="tool")),
+    "the button for drafts, twice": (
+        "surroundings", _with_tool(DRAFTS),
+        _with(_with_tool(DRAFTS), _button(DRAFTS, 750, "box"), after="field")),
+    "the button for drafts, not on the line of Send": (
+        "surroundings", chat(**DM), _with_tool(DRAFTS, y=690)),
+    "the button for drafts, on": ("surroundings", chat(**DM), _with_tool(DRAFTS, value="1")),
+    "the button for drafts, selected": (
+        "surroundings", chat(**DM), _with(_with_tool(DRAFTS), tool={"selected": True})),
+    "a text called like it": (
+        "surroundings", chat(**DM), _with(_with_tool(DRAFTS), tool={
+            "role": "AXStaticText", "label": None, "value": DRAFTS})),
+    "an entry was loaded": ("history", chat(**DM), chat(LOADED, **DM)),
+    "the standup of another day": ("history", chat(STANDUP, **BOTS), chat(
+        (*STANDUP[:2], "Priya is on holiday this week", *STANDUP[2:]), **BOTS)),
+    "another alert": ("history", chat(ALERT, **BOTS), chat(
+        (*ALERT[:2], "Region: Frankfurt am Main", *ALERT[2:]), **BOTS)),
+    "another alert with the same reply": (
+        "history", chat((*ALERT, "I am on it"), **BOTS),
+        chat((*ALERT[:3], "Second failure this week", ALERT[3], "I am on it"), **BOTS)),
+    "someone was added in between": (
+        "history", chat(MESSAGES[:6], **DM),
+        chat((*MESSAGES[:4], "Ben Holt was added to the chat", *MESSAGES[4:6]), **DM)),
     "a person": ("surroundings", chat(**DM), _with_tool("Priya Rao")),
     "a file": ("surroundings", chat(**DM), _with_tool("garden.png")),
     "a tool that is on": ("surroundings", chat(**DM), _with_tool("Bold", value="1")),
@@ -622,19 +679,11 @@ OTHER_FOR_SENDING["one more person among those chosen"] = (
     _people("Ana Ruiz", "Ben Holt", "Cy Park", "Dee Lund", "Eva Moss"))
 
 
-@pytest.mark.parametrize("name", SAME_FOR_SENDING)
-def test_only_sending_allows_a_tool_or_loaded_entries(name: str) -> None:
-    before, after = SAME_FOR_SENDING[name]
-    for one, other in ((before, after), (after, before)):
-        assert _failed(one, other, "sending") == ()
-        assert _failed(one, other, "typing") != () and _failed(one, other, "other") != ()
-
-
 @pytest.mark.parametrize("name", OTHER_FOR_SENDING)
 def test_sending_allows_nothing_else(name: str) -> None:
     check, before, after = OTHER_FOR_SENDING[name]
-    assert check in _failed(before, after, "sending")
-    assert check in _failed(after, before, "sending")
+    assert check in _failed(before, after, is_typing=False)
+    assert check in _failed(after, before, is_typing=False)
 
 
 @pytest.mark.parametrize("shape", SHAPES)
@@ -642,8 +691,8 @@ def test_sending_allows_nothing_else(name: str) -> None:
 def test_another_conversation_is_one_for_sending_too(name: str, shape: str) -> None:
     check, *looks = OTHER[name]
     before, after = map(SHAPES[shape], looks)
-    assert check in _failed(before, after, "sending")
-    assert check in _failed(after, before, "sending")
+    assert check in _failed(before, after, is_typing=False)
+    assert check in _failed(after, before, is_typing=False)
 
 
 @pytest.mark.asyncio
@@ -670,8 +719,11 @@ async def test_any_other_step_asks_again_after_it(name: str, kind: str) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", SENDS)
 @pytest.mark.parametrize("name", OTHER_FOR_SENDING)
-async def test_a_send_asks_again_after_any_other_change(name: str, kind: str) -> None:
-    _, before, after = OTHER_FOR_SENDING[name]
+@pytest.mark.parametrize("is_back", [False, True])
+async def test_a_send_asks_again_after_any_other_change(
+        name: str, kind: str, is_back: bool) -> None:
+    _, *looks = OTHER_FOR_SENDING[name]
+    before, after = looks[::-1] if is_back else looks
     mac, user = _Mac(before, after), _User(APPROVE, REJECT)
     await _run(_Model(OBSERVE, SENDS[kind], _done("Not done.")), mac, user)
     assert mac.acts == []
@@ -679,7 +731,7 @@ async def test_a_send_asks_again_after_any_other_change(name: str, kind: str) ->
 
 @pytest.mark.asyncio
 async def test_a_changed_message_or_a_click_only_card_is_not_excused() -> None:
-    before, after = SAME_FOR_SENDING["a known tool"]
+    before, after = SAME_FOR_SENDING["the button for drafts"]
     mac, user = _Mac(before, _with_tool("Manage drafts", chat(draft="Other", **DM))), _User(
         APPROVE, REJECT)
     await _run(_Model(OBSERVE, SEND), mac, user)
@@ -701,3 +753,114 @@ async def test_the_log_counts_and_quotes_nothing(caplog: pytest.LogCaptureFixtur
     (line,) = [each.getMessage() for each in caplog.records if "approved" in each.getMessage()]
     assert line == ("[screen] an approved key wasn't carried out: "
                     "surroundings (+1 AXButton, +1 other), history (8 before, 9 after, 7 shared)")
+
+
+# ------------------------------------------------------------------ another chat before the card
+
+
+@pytest.fixture
+def settling(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", (0.0,) * 4)
+
+
+BEN = {"title": "Ben (DM) - Acme - Chatter", "label": "Message to Ben", "header": "Ben"}
+MOVED = {
+    "a generic title": (chat(**{**PLAIN, "header": "Priya"}),
+                        chat(OTHERS[:8], **{**PLAIN, "header": "Ben"})),
+    "a named title": (chat(**DM), chat(OTHERS[:8], **BEN)),
+    "only a doubt": (chat((), **PLAIN), chat((), chats=("Cy", "Ana: hello"), **PLAIN)),
+}
+_REPLACE = _type(NEW, "field", replace=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("settling")
+@pytest.mark.parametrize("mode", ["click", "voice", "never"])
+@pytest.mark.parametrize("kind", SENDS)
+@pytest.mark.parametrize("name", MOVED)
+async def test_no_card_for_a_chat_the_step_was_not_chosen_in(
+        name: str, kind: str, mode: str) -> None:
+    mac, user = _Mac(*MOVED[name], modes=[mode]), _User()
+    model = _Model(OBSERVE, SENDS[kind], _done("It's another chat now."))
+    await _run(model, mac, user)
+    assert user.cards == [] and mac.acts == [] and user.let_through_cards == []
+    # Return finds that the field with the cursor has another name, so it isn't there any more.
+    is_gone = name == "a named title" and kind == "return"
+    said = "no longer there" if is_gone else "another conversation"
+    assert said in _result(model) and "The window now:" in _result(model)
+    assert "approved" not in _result(model)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("settling")
+async def test_the_third_time_the_card_says_that_it_may_be_another_chat() -> None:
+    priya, ben = MOVED["a generic title"]
+    # The model chooses from what it saw, and by then the other chat is there: three times.
+    mac = _Mac(priya, ben, ben, priya, priya, ben, ben)
+    user = _User(REJECT)
+    outcome = await _run(_Model(OBSERVE, SEND, SEND, SEND), mac, user)
+    (card,) = user.cards
+    assert "This may be another conversation or window now." in card.note
+    assert mac.acts == [] and outcome.state == "stopped"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("settling")
+@pytest.mark.parametrize("names", [DM, PLAIN])
+@pytest.mark.parametrize("step", [_REPLACE, SEND])
+async def test_a_message_that_arrives_meanwhile_stops_nothing(
+        step: Step, names: dict[str, str]) -> None:
+    more = chat((*MESSAGES[2:10], "See you there"), **names)
+    mac, user = _Mac(chat(**names), more), _User(APPROVE)
+    await _run(_Model(OBSERVE, step, _done("Ready."), _done("Ready.")), mac, user)
+    assert len(user.cards) == 1 and user.cards[0].note == "" and len(mac.acts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("settling")
+async def test_the_button_for_drafts_that_comes_before_the_card_stops_nothing() -> None:
+    mac, user = _Mac(chat(**DM), _with_tool(DRAFTS)), _User(APPROVE)
+    await _run(_Model(OBSERVE, SEND, _done("Ready."), _done("Ready.")), mac, user)
+    assert len(user.cards) == 1 and len(mac.acts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("settling")
+async def test_another_chat_after_an_approval_that_ended_gets_no_card_either() -> None:
+    priya, ben = MOVED["a generic title"]
+    edited = chat(draft="Lunch at two?", **{**PLAIN, "header": "Priya"})
+    mac, user = _Mac(priya, priya, edited, ben), _User(APPROVE)
+    model = _Model(OBSERVE, SEND, _done("It's another chat now."))
+    await _run(model, mac, user)
+    assert len(user.cards) == 1 and mac.acts == []
+    assert "another conversation" in _result(model)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [DRAFTS, "Emoji", "Delete image", "Ben Holt"])
+async def test_without_a_card_only_the_button_for_drafts_may_come_too(name: str) -> None:
+    async def yes() -> object:
+        return {"reason": "r", "asked_for": "yes"}
+
+    mac = _Mac(chat(**DM), _with_tool(name), chat(draft="", **DM), modes=["never"])
+    user = _User(REJECT)
+    await _run(_Model(OBSERVE, SEND, _done("Ready."), check=yes), mac, user,
+               utterance="tell Priya lunch at one")
+    if name == DRAFTS:
+        assert user.cards == [] and len(mac.acts) == 1
+    else:
+        assert mac.acts == []
+
+
+@pytest.mark.asyncio
+async def test_the_note_stays_when_the_user_wants_to_be_asked_again() -> None:
+    async def yes() -> object:
+        return {"reason": "r", "asked_for": "yes"}
+
+    priya, ben = MOVED["a named title"]
+    # "Don't ask" is on until the chat has changed.
+    mac, user = _Mac(priya, ben, modes=["never", "never", "click"]), _User(REJECT)
+    await _run(_Model(OBSERVE, SEND, check=yes), mac, user, utterance="tell Priya lunch at one")
+    assert mac.acts == []
+    assert [card.note for card in user.cards] == [
+        "This changed to another conversation or window while I was checking."]

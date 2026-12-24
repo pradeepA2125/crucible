@@ -25,7 +25,7 @@ from agentd.screen.cards import (
     message_to_send,
     what_they_belong_to,
 )
-from agentd.screen.conversation import DOUBT, Act, conversation_changes
+from agentd.screen.conversation import DOUBT, conversation_changes, without_drafts_button
 from agentd.screen.delivery import delivery_of
 from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord
 from agentd.screen.names import name_or_kind, repeatable_name
@@ -84,6 +84,7 @@ _MAX_STEADY_SEC = 2.0
 _MAX_UNCHANGED = 2
 _MAX_REFUSALS = 2
 _MAX_EXPIRED = 2  # approvals for one control
+_MAX_MOVED = 2  # steps for one control that go back without a card
 _MAX_TARGET_CHARS = 60
 # This much of a typed text in a label is taken for an excerpt of it.
 _TELLING_WORDS = 3
@@ -139,6 +140,9 @@ _NOT_FOUND = ("Not carried out: once it was approved, that control was no longer
 _GONE_BEFORE_ASKING = (
     "Not carried out: the window was still changing, and that control is no longer there or can't "
     "be told from another one. Decide again what to do.")
+_MOVED_BEFORE_ASKING = (
+    "Not carried out, and the user wasn't asked: the window changed after you chose this step, and "
+    "it may show another conversation now. Look at the listing and decide again what to do.")
 _ASKED_TO_CHANGE = ("Not carried out: the user saw this step and wants something changed first. "
                     "Their words are the last entry of user_changes.")
 
@@ -343,22 +347,42 @@ def _is_in_a_conversation(look: Observation, field: Element) -> bool:
 
 def _other_conversation(
     run: ScreenRun, old_step: dict[str, object], before: Observation,
-    step: dict[str, object], after: Observation, *, act: Act,
+    step: dict[str, object], after: Observation,
 ) -> dict[str, str]:
     """The checks that say the step would now act in another conversation, with details for the
     log. They come on top of what the card compares, so they can only add a question."""
     field, later = _written_field(run, old_step, before), _written_field(run, step, after)
     if field is None or later is None:  # then the cards differ, or say that it isn't known
         return {}
-    return conversation_changes(field, before, later, after, act=act)
+    return conversation_changes(
+        field, before, later, after, is_typing=step["type"] == "type")
 
 
-def _act_of(step: dict[str, object], approved: ApprovalCard, card: ApprovalCard) -> Act:
-    if step["type"] == "type":
-        return "typing"
-    is_plain_send = step["type"] in _SENDING_ACTIONS and all(
-        each.kind == "send" and not each.needs_click for each in (approved, card))
-    return "sending" if is_plain_send else "other"
+def _without_drafts(
+    run: ScreenRun, step: dict[str, object], card: ApprovalCard, before: Observation,
+    after: Observation,
+) -> tuple[Observation, Observation]:
+    """The two looks as they are compared for this step. Only for a plain send may one button
+    come or go (conversation.py)."""
+    field = _written_field(run, step, before)
+    if (step["type"] not in _SENDING_ACTIONS or card.kind != "send" or card.needs_click
+            or field is None):
+        return before, after
+    later = [each for each in after.elements if field_key(each) == field_key(field)]
+    if len(later) != 1:
+        return before, after
+    return without_drafts_button(field, before, later[0], after)
+
+
+def _goes_back(run: ScreenRun, attempt: _Attempt, moved_on: Mapping[str, str]) -> bool:
+    """Whether the model must choose the step again, since it chose it for another conversation,
+    or may have. Not for ever: then the card says so."""
+    control = _control(attempt)
+    if not moved_on or run.moved_before_asking[control] >= _MAX_MOVED:
+        return False
+    run.moved_before_asking[control] += 1
+    logger.info("[screen] no card for a %s: %s", attempt.kind, ", ".join(_for_the_log(moved_on)))
+    return True
 
 
 def _is_only_a_doubt(elsewhere: Mapping[str, str]) -> bool:
@@ -450,9 +474,11 @@ def note_deliveries(run: ScreenRun) -> None:
     window, what an earlier look told stays."""
     if run.look is None:
         return
-    for step, (field, before) in run.sends.items():
-        shown = delivery_of(field, before, run.look)
-        if shown == "sent":
+    # The latest first: one new message counts for one press, and an earlier one that showed
+    # nothing until then may have come to nothing.
+    for step, (field, before) in sorted(run.sends.items(), key=lambda send: -send[0]):
+        shown = delivery_of(field, before, run.look, user_name())
+        if shown == "sent" and all(other <= step for other in run.shown_as_sent):
             run.shown_as_sent.add(step)
         elif shown == "failed":
             run.shown_as_sent.discard(step)
@@ -567,14 +593,15 @@ class Driver:
         look = attempt.look
         assert look is not None
         card, had_doubt, was_shown = self._card(run, attempt, look), False, False
-        # Why the check can't answer for the user: this isn't where the step was chosen for.
-        doubt = _doubt_about(_other_conversation(
-            run, chosen_step, chosen_look, attempt.step, look, act=_act_of(
-                attempt.step, card, card)))
+        moved_on = self._moved_on(run, chosen_step, chosen_look, attempt, card)
+        if _goes_back(run, attempt, moved_on):
+            return _Result(_MOVED_BEFORE_ASKING, look)
+        if moved_on:
+            card = _with_note(card, f"{_ELSEWHERE[0].upper()}{_ELSEWHERE[1:]}.")
         while True:
             # Once the user has seen it, the answer is theirs.
             decision = (await _or_end(self._gate.ask(card)) if was_shown
-                        else await self._decision_on(run, attempt, card, doubt))
+                        else await self._decision_on(run, attempt, card))
             is_unasked = decision.by == "setting"
             was_shown = was_shown or not is_unasked
             if decision.kind == "change":
@@ -589,7 +616,8 @@ class Driver:
             if not is_unasked:
                 run.announce(_LOOKING_AGAIN)
             fresh = await look_at(self._requests, look.app.bundle_id or look.app.name)
-            moved = _moved_to(run, attempt.step, look, fresh)
+            old, new = _without_drafts(run, attempt.step, card, look, fresh)
+            moved = _moved_to(run, attempt.step, old, new)
             step = moved.step
             run.look = fresh
             if step is None or fresh.observation is None:
@@ -599,17 +627,18 @@ class Driver:
                 elif _is_still_there(attempt, look, fresh):
                     _count_expired(run, attempt)
                 return _Result(_NOT_FOUND, fresh)
-            approved_step, approved_look = attempt.step, look
+            elsewhere = _other_conversation(run, attempt.step, old, step, new)
+            before = self._card(run, attempt, old)
             self._go_by(run, attempt, step, fresh)
+            after = self._card(run, attempt, new)
             approved, card, look = card, self._card(run, attempt, fresh), fresh
-            elsewhere = _other_conversation(run, approved_step, approved_look, step, fresh,
-                                            act=_act_of(step, approved, card))
-            if not elsewhere and approved.covers(card):
+            may_go = approved.needs_click or not card.needs_click
+            if not elsewhere and may_go and before.covers(after):
                 if is_unasked and await self._approvals() != "never":
                     continue  # they want to be asked after all
                 attempt.approved_by, attempt.card = decision.by, card
                 return None
-            self._note_expired(attempt, _for_the_log(elsewhere) or approved.changes_to(card))
+            self._note_expired(attempt, _for_the_log(elsewhere) or before.changes_to(after))
             if not is_unasked:
                 # A doubt only counts when the window changed again after it.
                 if card.content == approved.content and (
@@ -620,12 +649,15 @@ class Driver:
             if not await self._settle(run, attempt):
                 return _Result(_NOT_FOUND, run.look)
             assert attempt.look is not None
-            elsewhere = _both(elsewhere, _other_conversation(
-                run, step, fresh, attempt.step, attempt.look, act="other"))
             card, look = self._card(run, attempt, attempt.look), attempt.look
+            moved_on = self._moved_on(run, step, fresh, attempt, card)
+            elsewhere = _both(elsewhere, moved_on)
             if is_unasked:  # another place, or a doubt about it, is for the user to judge
                 run.unasked_expired[_control(attempt)] += _MAX_EXPIRED if elsewhere else 1
-                doubt = _doubt_about(elsewhere)
+            if _goes_back(run, attempt, moved_on):
+                return _Result(_MOVED_BEFORE_ASKING, look)
+            if is_unasked:
+                card = _with_note(card, _doubt_about(elsewhere))
                 attempt.has_changed_unasked = True
                 continue
             card = _with_note(card, _why_again(approved, card, elsewhere))
@@ -640,16 +672,17 @@ class Driver:
             before, step = attempt.look, attempt.step
             fresh = await look_at(self._requests, before.app.bundle_id or before.app.name)
             latest, run.look = run.look, fresh
-            moved = _moved_to(run, step, before, fresh)
+            old_card = self._card(run, attempt, before)
+            moved = _moved_to(
+                run, step, *_without_drafts(run, step, old_card, before, fresh))
             was_there, is_there = is_there, moved.step is not None and fresh.observation is not None
             if moved.step is not None and is_there:
-                old_card = self._card(run, attempt, before)
                 self._go_by(run, attempt, moved.step, fresh)
                 card = self._card(run, attempt, fresh)
                 # Every change counts here, also one that an approval would outlast.
                 is_steady = (
                     was_there and old_card.covers(card) and card.covers(old_card)
-                    and not _other_conversation(run, step, before, moved.step, fresh, act="other"))
+                    and not _other_conversation(run, step, before, moved.step, fresh))
                 if is_steady:
                     break
             elif not was_there and latest is not None and not is_changed(latest, fresh):
@@ -657,6 +690,17 @@ class Driver:
             if time.monotonic() >= until:
                 break
         return is_there
+
+    @staticmethod
+    def _moved_on(
+        run: ScreenRun, step: dict[str, object], look: Observation, attempt: _Attempt,
+        card: ApprovalCard,
+    ) -> dict[str, str]:
+        """What says that the attempt, as it is now, is for another conversation than this
+        earlier step."""
+        assert attempt.look is not None
+        old, new = _without_drafts(run, step, card, look, attempt.look)
+        return _other_conversation(run, step, old, attempt.step, new)
 
     @staticmethod
     def _go_by(
@@ -669,13 +713,13 @@ class Driver:
             attempt.effect = judged
 
     async def _decision_on(
-        self, run: ScreenRun, attempt: _Attempt, card: ApprovalCard, doubt: str = "",
+        self, run: ScreenRun, attempt: _Attempt, card: ApprovalCard,
     ) -> Decision:
         """The user's decision, or in "Don't ask" that they asked for this very step. All that
-        can go wrong there ends in the card, which says why; `doubt` is a reason known before."""
+        can go wrong there ends in the card, which says why."""
         if await self._approvals() != "never":
             return await _or_end(self._gate.ask(card))
-        reason = doubt or self._reason_to_ask(run, attempt, card)
+        reason = self._reason_to_ask(run, attempt, card)
         if reason is None:
             run.announce(_CHECKING)
             was_asked_for = await self._was_asked_for(run, card)

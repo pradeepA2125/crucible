@@ -132,6 +132,8 @@ class ScreenRun:
     was_claim_corrected: bool = False
     # Approvals that no longer counted, by step type, role and name of the control.
     expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
+    # How often the conversation had changed before a card for this control could be shown.
+    moved_before_asking: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     so_far: StepsSoFar = field(default_factory=StepsSoFar)
     # As `expired`, in "Don't ask": how often a yes of the check no longer counted.
     unasked_expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)

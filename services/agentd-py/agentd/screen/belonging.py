@@ -12,7 +12,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 
-from agentd.screen.effects import is_formatting, is_known_tool
+from agentd.screen.effects import is_formatting
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     CONTROL_ROLES,
@@ -97,16 +97,9 @@ class Belonging:
         belong to. Where nothing was beside a message, a new text can be the name of another
         chat, so that counts as a change."""
         can_grow = self.can_grow and later.can_grow and bool(_compared(self.texts))
-        own, others = self._but_known_tools, later._but_known_tools
-        # The rest beside Send may be a person or a file, so there nothing may come in.
-        return ([each.text for each in own if each.is_tool]
-                == [each.text for each in others if each.is_tool]
-                and _is_same(_compared(own), _compared(others), can_grow=can_grow))
-
-    @property
-    def _but_known_tools(self) -> list[_Text]:
-        """Known tools beside Send come and go while one types."""
-        return [each for each in self.texts if not (each.is_tool and is_known_tool(each.text))]
+        # A button beside Send may be a person or a file, so there nothing may come in.
+        return (self.hidden_names == later.hidden_names
+                and _is_same(_compared(self.texts), _compared(later.texts), can_grow=can_grow))
 
     @property
     def has_hidden_doubt(self) -> bool:
@@ -195,7 +188,7 @@ def is_status(text: str) -> bool:
             and all(word in _STATUS_WORDS | _STATUS_FILLERS for word in words))
 
 
-def _is_on_line(one: Rect | None, other: Rect | None) -> bool:
+def is_on_line(one: Rect | None, other: Rect | None) -> bool:
     if one is None or other is None:
         return False
     overlap = min(one.y + one.height, other.y + other.height) - max(one.y, other.y)
@@ -429,12 +422,12 @@ class _Run:
 
     def _of_the_only_one(self, entry: _Entry, *, needs_below: bool) -> list[_Text]:
         line = self._line(entry)
-        beside = [part for part in entry.below if _is_on_line(place_of(part.element), line)]
+        beside = [part for part in entry.below if is_on_line(place_of(part.element), line)]
         below = [part for part in entry.below if part not in beside] if needs_below else []
         own = self._in_order(entry, entry.above, beside + ([] if self._has_equals else below))
         rest = [part for parts in self._between for part in parts
                 if part not in entry.above and part not in beside
-                and _is_on_line(place_of(part.element), line)]
+                and is_on_line(place_of(part.element), line)]
         return (own + _said_by(entry.headings)
                 + (_doubtful(below, is_after=True) if self._has_equals else [])
                 + _doubtful(rest))
@@ -483,7 +476,7 @@ class _Run:
         """First what is on the line of the control, then the rest, nearest first."""
         line = self._line(entry)
         parts = [(part, False) for part in reversed(above)] + [(part, True) for part in below]
-        beside = [part for part, _ in parts if _is_on_line(place_of(part.element), line)]
+        beside = [part for part, _ in parts if is_on_line(place_of(part.element), line)]
         return _said_by(beside) + [
             replace(text, is_after=is_after) for part, is_after in parts if part not in beside
             for text in part.texts]
@@ -635,7 +628,7 @@ class _Search:
 
     def _is_tool(self, element: Element, control: Element) -> bool:
         return (self._is_message and element.role == "AXButton"
-                and _is_on_line(place_of(element), place_of(control)))
+                and is_on_line(place_of(element), place_of(control)))
 
     def _ends_at(self, holder: Element) -> bool:
         return (self._is_page(holder) or holder.id in self._holds_written
@@ -683,7 +676,7 @@ class _Search:
 
     def _are_side_by_side(self, one: Element, other: Element) -> bool:
         return ({one.id, other.id} <= self._controls
-                and _is_on_line(place_of(one), place_of(other)))
+                and is_on_line(place_of(one), place_of(other)))
 
     def _entries(self, holder: Element, inside: list[Element]) -> dict[str, str]:
         """For all that lies in an entry of this holder: the id of the entry."""
