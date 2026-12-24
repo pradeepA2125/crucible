@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -111,6 +112,11 @@ def _is_unusable_output(exc: Exception) -> bool:
 
 
 
+def _kind(reply: dict[str, object]) -> str:
+    steps = reply.get("steps")
+    return f"{len(steps)} at once" if isinstance(steps, list) else str(reply["type"])
+
+
 def _seen(picture: Picture | None, screens: Sequence[str]) -> dict[str, Any]:
     images = list(screens) or ([picture.data_url] if picture else [])
     return {"image_attachments": images} if images else {}
@@ -194,9 +200,13 @@ class ScreenOperator:
         while run.steps < self._steps_allowed(run):
             run.steps += 1
             try:
+                began = time.monotonic()
                 reply = await self._next_step(run)
+                chosen = time.monotonic()
                 if reply["type"] != "done":
                     await self._carry_out(run, reply)
+                    logger.info("[screen] step %d: %s, chosen in %.1f s, carried out in %.1f s",
+                                run.steps, _kind(reply), chosen - began, time.monotonic() - chosen)
                 elif self._is_accepted(run, reply):
                     run.went_out = reply.get("went_out")
                     return str(reply["summary"])

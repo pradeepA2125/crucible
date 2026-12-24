@@ -85,7 +85,8 @@ class FakeMac(HostRequests):
             text, content = str(args["text"]), page.fields[element]
             # A note written anew holds its old lines too: only what is new was written.
             old = content.text.splitlines()
-            self.typed.append("\n".join(line for line in text.splitlines() if line not in old))
+            self.typed.append("\n".join(
+                line for line in text.splitlines() if not any(line in before for before in old)))
             content.text = text if args.get("replace") else content.text + text
             self._focused = element
         elif kind == "key":

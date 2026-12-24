@@ -59,7 +59,11 @@ KEYS = (*_PLAIN_KEYS, *(f"cmd+{key}" for key in _COMMAND_KEYS),
 
 
 ACTING_STEPS = frozenset({
-    "press", "type", "type_at_cursor", "key", "scroll", "open_app", "click_at", "drag"})
+    "press", "type", "type_at_cursor", "key", "scroll", "open_app", "click_at", "drag",
+    "several"})
+# What may be part of a list of steps: the rest changes too much to know what comes next.
+_LISTABLE = ("press", "click_at", "type", "type_at_cursor", "key")
+MAX_LISTED = 16
 _ALL_MODES: tuple[ScreenMode, ...] = ("read", "guide", "drive")
 _LOOKING: tuple[ScreenMode, ...] = ("read", "guide")
 _DRIVE: tuple[ScreenMode, ...] = ("drive",)
@@ -113,6 +117,11 @@ _STEPS: dict[str, _StepSpec] = {
     "key": _StepSpec(
         "Press a key or a shortcut. It goes to where the cursor is.",
         required=("keys", "effect"), modes=_DRIVE),
+    "several": _StepSpec(
+        "Do a list of steps one after another, when you already know them all: the keys of a "
+        "calculation, a column of cells, the fields of a form. The list stops when something "
+        "doesn't go as expected.",
+        required=("steps",), modes=_DRIVE),
     "scroll": _StepSpec(
         "Scroll an element by most of its size.",
         required=("element_id", "direction"), modes=_DRIVE),
@@ -142,6 +151,8 @@ _FIELD_SCHEMAS: dict[str, dict[str, object]] = {
     "keys": {"type": "string", "enum": list(KEYS), "description": "The key or shortcut."},
     "direction": {"type": "string", "enum": ["up", "down", "left", "right"],
                   "description": "Where to scroll to."},
+    "steps": {"type": "array", "description":
+              f"Up to {MAX_LISTED}, as they are done. Each has the fields it has on its own."},
     "seconds": {"type": "number", "minimum": MIN_WAIT_SEC, "maximum": MAX_WAIT_SEC,
                 "description": "1 to 5."},
 }
@@ -156,8 +167,21 @@ def _steps_for(mode: ScreenMode, *, has_picture: bool = False) -> dict[str, _Ste
             if mode in spec.modes and (has_picture or not spec.needs_picture)}
 
 
-def _fields(names: Sequence[str]) -> dict[str, object]:
-    return {name: copy.deepcopy(_FIELD_SCHEMAS[name]) for name in names}
+def _listable(*, has_picture: bool) -> dict[str, _StepSpec]:
+    steps = _steps_for("drive", has_picture=has_picture)
+    return {name: steps[name] for name in _LISTABLE if name in steps}
+
+
+def _fields(names: Sequence[str], *, has_picture: bool = False) -> dict[str, object]:
+    fields = {name: copy.deepcopy(_FIELD_SCHEMAS[name]) for name in names}
+    if "steps" in fields:
+        steps = _listable(has_picture=has_picture)
+        # Flat, since not every endpoint takes a union inside a list.
+        fields["steps"]["items"] = {
+            "type": "object", "additionalProperties": False, "required": ["type", "effect"],
+            "properties": {"type": {"type": "string", "enum": list(steps)}, **_fields(
+                [name for spec in steps.values() for name in spec.fields])}}
+    return dict(fields)
 
 
 def screen_step_schema(
@@ -174,7 +198,7 @@ def screen_step_schema(
             "additionalProperties": False,
             "required": ["type", *spec.required],
             "properties": {"type": {"const": name}, "thought": {"type": "string"},
-                           **_fields(spec.fields)},
+                           **_fields(spec.fields, has_picture=has_picture)},
         } for name, spec in steps.items()]
         return {"oneOf" if tight else "anyOf": branches}
     names = [name for spec in steps.values() for name in spec.fields]
@@ -186,7 +210,7 @@ def screen_step_schema(
                      "description": "\n".join(
                          f"{name}: {spec.description}" for name, spec in steps.items())},
             "thought": {"type": "string"},
-            **_fields(names),
+            **_fields(names, has_picture=has_picture),
         },
     }
 
@@ -228,6 +252,8 @@ def step_problem(
         if kind == "point":
             return POINT_IN_READ_MODE
         return f"Reply with one step whose type is one of: {', '.join(steps)}."
+    if kind == "several":
+        return _list_problem(reply.get("steps"), has_picture=has_picture)
     spec = steps[kind]
     for name in spec.required:
         value = reply.get(name)
@@ -242,6 +268,19 @@ def step_problem(
             problem = _field_problem(kind, name, reply[name])
             if problem is not None:
                 return problem
+    return None
+
+
+def _list_problem(steps: object, *, has_picture: bool) -> str | None:
+    allowed = list(_listable(has_picture=has_picture))
+    if not isinstance(steps, list) or not 0 < len(steps) <= MAX_LISTED:
+        return f'"several" needs "steps": a list of up to {MAX_LISTED} steps.'
+    for at, step in enumerate(steps, 1):
+        if not isinstance(step, dict) or step.get("type") not in allowed:
+            return f"Step {at} of the list must have a type that is one of: {', '.join(allowed)}."
+        problem = step_problem(step, "drive", has_picture=has_picture)
+        if problem is not None:
+            return f"Step {at} of the list: {problem}"
     return None
 
 
@@ -315,6 +354,9 @@ RULES
 - When the user asked to tell, answer, reply to or send someone something, sending it is what they
   asked for. Don't stop at a draft or ask whether to send it: they have the three seconds. Stop at
   a draft only when they asked for one, or when the text or the recipient isn't clear.
+- When you know the next steps already, give them as one list with several: that is much faster
+  than one at a time. You see the window again after the last one. Leave out of a list whatever
+  depends on what a step before it shows, and what sends, loses or pays: that comes alone.
 - An action works only in the app in front; open_app brings an app there. element_id always
   refers to the latest listing.
 - To write to someone, first check the window's title and the name of the message field. When

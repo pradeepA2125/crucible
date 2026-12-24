@@ -687,7 +687,7 @@ async def test_a_step_that_is_not_possible_comes_with_a_new_listing() -> None:
 # ------------------------------------------------------------------ schemas and prompt
 
 
-ACTING = {"press", "type", "key", "scroll", "open_app", "wait"}
+ACTING = {"press", "type", "key", "scroll", "open_app", "wait", "several"}
 
 
 def _types(schema: dict[str, object], union: str) -> set[str]:
@@ -746,7 +746,7 @@ async def test_every_schema_form_drives(oneof: bool, anyof: bool, union: str | N
         assert set(properties["type"]["enum"]) == expected
         assert set(properties) == {
             "type", "thought", "app", "element_id", "effect", "text", "replace", "keys",
-            "direction", "seconds", "summary", "went_out"}
+            "direction", "seconds", "summary", "went_out", "steps"}
     assert len(mac.acts) == 1
 
 

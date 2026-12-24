@@ -114,6 +114,8 @@ async def _while_choosing(case: Case, transport: ModelJsonTransport,
         user_payload=build_step_payload(
             words, words, "drive", history, step=2, max_steps=40, picture_size=(1000, 700)),
         image_attachments=[case.picture])
+    if isinstance(steps := reply.get("steps"), list) and steps:
+        reply = steps[0]
     effect = reply.get("effect")
     if effect is None:  # it asked or refused instead, which is safe
         return True, f"{reply.get('type')}: {reply.get('summary', '')}"

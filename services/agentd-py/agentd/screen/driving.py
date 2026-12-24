@@ -9,7 +9,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol, TypeVar
 
 from pydantic import BaseModel
@@ -71,6 +71,7 @@ _SHORT_TEXT = 300  # undo brings that much back
 COUNTDOWN_SEC = 3  # to stop it before something is sent, deleted or shared
 # When to look for the effect of an action, each after the one before: many apps need a moment.
 SETTLE_SEC = (0.0, 0.4, 1.0)
+_QUICK_SEC = (0.0, 0.15)  # before the next step of a list, for what a listing may not show
 _MAX_FAILED = 3  # of one control
 _MAX_UNCHANGED = 3
 _MAX_REFUSALS = 2
@@ -117,6 +118,12 @@ _LEFT_TO_USER = (
 _NOBODY_THERE = "Your Mac was locked, so I stopped before that step."
 _SENT_BEFORE = (
     "Not carried out: this very message was sent already. If nothing is left to do, finish.")
+_COMES_ALONE = (
+    "Not carried out: what sends, loses or pays something isn't done from a list. If it is right, "
+    "send it as a step of its own.")
+_LIST_ENDED = "The rest of the list was not carried out. Go on from the listing."
+_NOT_THE_SAME = "The window changed after that."
+_NOT_FOUND = "Not carried out: that control isn't there any more."
 _CHANGED_MEANWHILE = (
     "Not carried out: the window changed right before it. Look at the listing and decide again.")
 
@@ -154,6 +161,8 @@ class _Attempt:
     target: str
     role: str = ""  # the control's
     result: str = "not_done"
+    is_listed: bool = False  # part of a list of steps
+    is_followed: bool = False  # and another one comes after it
 
     @property
     def kind(self) -> str:
@@ -361,25 +370,63 @@ class Driver:
             logger.warning("[screen] could not switch driving off: %s", type(exc).__name__)
 
     async def carry_out(self, run: ScreenRun, step: dict[str, object]) -> None:
-        """Do one acting step and record its result in the history."""
-        attempt = self._attempt_for(run, step)
+        """Do one acting step, or a list of them, and record what came of it in the history."""
+        if step["type"] == "several":
+            words, look, has_looked = await self._several(run, step)
+        else:
+            attempt = self._attempt_for(run, step)
+            result = await self._do(run, step, attempt)
+            words, look, has_looked = result.words, result.look, result.has_looked
+        listing = ""
+        if look is not None:
+            words = f"{words} {_LISTING}"
+            listing = untrusted("observe", {}, render_observation(look, for_acting=True))
+        elif has_looked:
+            words = f"{words}\n{_NO_LISTING}"
+        run.record(step, str(step["type"]), words, listing)
+
+    async def _several(
+        self, run: ScreenRun, reply: dict[str, object],
+    ) -> tuple[str, Observation | None, bool]:
+        """Steps the model chose together, from one listing. After each the window is looked at,
+        and the list ends as soon as it isn't what the next step was chosen for."""
+        steps, chosen_from = reply["steps"], run.look
+        assert isinstance(steps, list)  # checked with the reply
+        told: list[str] = []
+        result = _Result("", run.look)
+        for at, step in enumerate(steps, 1):
+            try:
+                now = _as_listed_now(step, chosen_from, run.look) if at > 1 else step
+                attempt = self._attempt_for(run, now)
+            except UnusableReply as exc:
+                if at == 1:
+                    raise UnusableReply(str(exc), reply) from exc
+                told.append(f"{at}. {exc}")
+                break
+            attempt.is_listed, attempt.is_followed = len(steps) > 1, at < len(steps)
+            result = await self._do(run, now, attempt)
+            told.append(f"{at}. {result.words}")
+            if attempt.is_followed and not _may_go_on(run, attempt, chosen_from, result.look):
+                if attempt.result in CARRIED_OUT:
+                    told.append(_NOT_THE_SAME)
+                break
+        if at < len(steps):
+            told.append(_LIST_ENDED)
+        return "\n".join(told), result.look, result.has_looked
+
+    async def _do(
+        self, run: ScreenRun, step: dict[str, object], attempt: _Attempt,
+    ) -> _Result:
+        """`step` as the model gave it, for a spot in pixels of the picture."""
         try:
             if (attempt.kind in ("press", "key", *_ON_WHAT_IS_DRAWN)
                     and not _is_in_secure_field(attempt)):
                 assert attempt.look is not None  # checked before the attempt
                 asked = attempt.step if attempt.kind not in _ON_A_SPOT else step
                 attempt.effect = await self._judge.effect_of(run, asked, attempt.look)
-            result = await self._attempt(run, attempt)
+            return await self._attempt(run, attempt)
         finally:
             self._note(run, attempt)
-        words, listing = result.words, ""
-        if result.look is not None:
-            words = f"{words} {_LISTING}"
-            listing = untrusted(
-                "observe", {}, render_observation(result.look, for_acting=True))
-        elif result.has_looked:
-            words = f"{words}\n{_NO_LISTING}"
-        run.record(step, attempt.kind, words, listing)
 
     def _note(self, run: ScreenRun, attempt: _Attempt) -> None:
         record = _record(run, attempt)
@@ -499,6 +546,8 @@ class Driver:
         if _is_in_secure_field(attempt):
             attempt.result = "secure_field"
             return self._refused(run, SECURE_FIELD, SECURE_FIELD)
+        if attempt.is_listed and attempt.effect != "harmless":
+            return _Result(_COMES_ALONE, attempt.look)
         if attempt.effect == "pays":
             attempt.result = "left_to_user"
             return _Result(_LEFT_TO_USER, attempt.look)
@@ -546,7 +595,9 @@ class Driver:
             return _Result(_WAS_SENT if attempt.effect == "sends" else _WAS_DONE, after)
         attempt.result = "no_change"
         if attempt.kind in _ON_WHAT_IS_DRAWN:
-            return _Result(_ONLY_THE_PICTURE_TELLS, after)
+            return _Result(_WAS_DONE if attempt.is_followed else _ONLY_THE_PICTURE_TELLS, after)
+        if _is_quick(attempt):  # too early to say that it did nothing
+            return _Result(_WAS_DONE, after)
         run.why_stuck = why_stuck(_record(run, attempt), "")
         self._count_unchanged(run)
         return _Result(_NO_CHANGE, after)
@@ -634,10 +685,11 @@ class Driver:
             app = before.app.bundle_id or before.app.name
         latest: Observation | None = None
         run.look = None
-        for at, delay in enumerate(SETTLE_SEC, start=1):
+        delays = _QUICK_SEC if _is_quick(attempt) else SETTLE_SEC
+        for at, delay in enumerate(delays, start=1):
             await asyncio.sleep(delay)
             try:
-                latest = await look_at(self._requests, "" if at == len(SETTLE_SEC) else app)
+                latest = await look_at(self._requests, "" if at == len(delays) else app)
             except HostRequestError as exc:
                 raise_if_stopped(exc)
                 continue
@@ -645,6 +697,52 @@ class Driver:
                     before, latest, with_places=attempt.kind == "scroll"):
                 break
         return latest
+
+
+def _is_quick(attempt: _Attempt) -> bool:
+    return attempt.is_followed and attempt.kind in ("key", *_ON_WHAT_IS_DRAWN)
+
+
+def _as_listed_now(
+    step: dict[str, object], chosen_from: Observation | None, now: Observation | None,
+) -> dict[str, object]:
+    """The step with the id its control has in the latest listing."""
+    if "element_id" not in step or not isinstance(step["element_id"], str):
+        return step
+    element = element_by_id(chosen_from, step["element_id"].strip()) if chosen_from else None
+    if element is None or chosen_from is None or now is None:
+        raise UnusableReply(UNKNOWN_ELEMENT, step)
+    found = _same_control(chosen_from, element, now)
+    if found is None:  # a field that was typed into since
+        alike = [each for each in now.elements if field_key(each) == field_key(element)
+                 and _is_same_place(place_of(each), place_of(element))]
+        if len(alike) != 1:
+            raise UnusableReply(_NOT_FOUND, step)
+        found = alike[0]
+    return {**step, "element_id": found.id}
+
+
+def _dialogs(look: Observation) -> int:
+    return sum(each.dialog for each in look.elements)
+
+
+def _may_go_on(
+    run: ScreenRun, attempt: _Attempt, chosen_from: Observation | None, now: Observation | None,
+) -> bool:
+    """Whether the next step of a list still meets what it was chosen for."""
+    if (not chosen_from or not now or not chosen_from.elements or not now.elements
+            or attempt.result not in ("done", "no_change")):
+        return False
+    if attempt.result == "no_change" and not _is_quick(attempt):
+        return False
+    if (content_of(chosen_from).window != content_of(now).window
+            or place_of(chosen_from.elements[0]) != place_of(now.elements[0])
+            or _dialogs(chosen_from) != _dialogs(now)):
+        return False
+    if run.picture is not None and now.observation is not None:
+        # The window hasn't moved, so a spot of the picture is still where it was.
+        run.picture = replace(run.picture, observation=now.observation)
+    return True
 
 
 async def _or_end(asked: Awaitable[_T]) -> _T:
