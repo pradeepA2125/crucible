@@ -1,23 +1,14 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { UserPresence } from "../src/screen/presence.js";
 
-beforeEach(() => { vi.useFakeTimers({ now: 1_000 }); });
-afterEach(() => { vi.useRealTimers(); });
-
-it("counts down before a send while the user is there, and sends nothing while they are away", () => {
-  const presence = new UserPresence(), { approvals } = presence.ports();
-  expect(approvals()).toBe("countdown");
-  presence.left("lock-screen"); expect(approvals()).toBe("away");
-  presence.back("lock-screen"); expect(approvals()).toBe("countdown");
-});
-
-it.each([["lock-screen", "user-did-resign-active"], ["user-did-resign-active", "lock-screen"]] as const)("one of two ends doesn't clear the other: %s first", (first, second) => {
-  const presence = new UserPresence(), { approvals, userBackSince } = presence.ports();
-  presence.left(first); presence.left(second); presence.left(second); vi.advanceTimersByTime(500);
-  presence.back(first); expect(approvals()).toBe("away"); expect(userBackSince()).toBe(0);
-  vi.advanceTimersByTime(500); presence.back(second); expect(approvals()).toBe("countdown"); expect(userBackSince()).toBe(2_000);
-});
+it.each([["lock-screen", "user-did-resign-active"], ["user-did-resign-active", "lock-screen"]] as const)(
+  "the user is back only once both have ended: %s first", (first, second) => {
+    const presence = new UserPresence(); expect(presence.isThere).toBe(true);
+    presence.left(first); presence.left(second); expect(presence.isThere).toBe(false);
+    presence.back(first); expect(presence.isThere).toBe(false);
+    presence.back(second); expect(presence.isThere).toBe(true);
+  });
 
 it("an unlock nobody saw the lock of changes nothing", () => {
-  const presence = new UserPresence(); presence.back("lock-screen"); expect(presence.ports().userBackSince()).toBe(0);
+  const presence = new UserPresence(); presence.back("lock-screen"); expect(presence.isThere).toBe(true);
 });

@@ -21,7 +21,7 @@ public enum Request: Equatable {
     case invalid(id: String?, error: String)
 }
 
-/// `resting`: a card is waiting or the task is paused.
+/// `resting`: a task runs, but nothing is acted on. The app doesn't use it today.
 public enum DriveState: String, Equatable { case on, resting, off }
 
 /// What the helper says without being asked.

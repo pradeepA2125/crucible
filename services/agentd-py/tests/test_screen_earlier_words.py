@@ -2,7 +2,6 @@
 "the same", and nothing that grants or checks a step does."""
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,12 +18,8 @@ from agentd.screen.prompts import ScreenMode, screen_system_prompt
 from agentd.screen.run import StepsSoFar
 from agentd.screen.tasks import ScreenTasks
 from tests.test_driver_mode import _ANSWER, _call, _driver, _Recording
-from tests.test_screen_driving import DRAFT, OBSERVE, REJECT, _chat, _element, _Mac, _press, _User
-from tests.test_screen_driving import _Model as _CheckedModel
-from tests.test_screen_driving import _run as _drive
-from tests.test_screen_operator import _App, _done, _Model, _NoCards
+from tests.test_screen_operator import _App, _done, _FreeHands, _Model
 from tests.test_screen_tasks import _ended, _Operator, _tasks, _thread
-from tests.test_screen_unasked import _says
 
 _HELLO = "Send myself hello on Slack."
 _AGAIN = "Send it again."
@@ -36,9 +31,8 @@ _MODES: tuple[ScreenMode, ...] = ("read", "guide", "drive")
 def _setup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CRUCIBLE_INJECTION_DEFENSE", "1")
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
-    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", ())
-    for module in ("asked_for", "driving"):
-        monkeypatch.setattr(f"agentd.screen.{module}.user_name", lambda: "Kim Example")
+    monkeypatch.setattr("agentd.screen.driving.COUNTDOWN_SEC", 0)
+    monkeypatch.setattr("agentd.screen.driving.user_name", lambda: "Kim Example")
 
 
 def _said(text: str, minutes_ago: float = 1, **metadata: object) -> ChatMessage:
@@ -195,7 +189,7 @@ def test_the_prompt_says_what_they_are_for(mode: ScreenMode, marked: bool) -> No
 @pytest.mark.asyncio
 async def test_the_payload_with_them_replays_natively() -> None:
     model = _Model(_done(), anyof=True)
-    operator = ScreenOperator(_App(), model, "test-model", gate=_NoCards())
+    operator = ScreenOperator(_App(), model, "test-model", gate=_FreeHands())
     await operator.run("g", _AGAIN, "drive", lambda _step: None, earlier_words=(_HELLO,))
     actions = native_actions(model.schemas[-1], "screen_step")
     items = to_native_input(model.payloads[-1], actions)
@@ -203,31 +197,6 @@ async def test_the_payload_with_them_replays_natively() -> None:
 
 
 # ------------------------------------------------------------------ what never sees them
-
-
-@pytest.mark.asyncio
-async def test_a_recipient_named_only_earlier_is_not_named() -> None:
-    checks = []
-    for utterance, earlier in (("tell Anna lunch is at noon", ()),
-                               (_AGAIN, ("tell Anna lunch is at noon",))):
-        look = _chat(DRAFT, _element("e3", "AXTextField", "To", "anna@example.com", y=200))
-        mac, user = _Mac(look, modes=["never"]), _User(REJECT)
-        model = _CheckedModel(OBSERVE, _press(), check=_says("no"))
-        await _drive(model, mac, user, utterance=utterance, earlier_words=earlier)
-        checks.append(len(model.checks))
-        assert len(user.cards) == 1 and mac.acts == []
-    assert checks == [1, 0]  # with nobody named, it is a card without asking the model
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("marked", [False, True])
-async def test_the_check_whether_it_was_asked_for_does_not_see_them(marked: bool) -> None:
-    mac, user = _Mac(_chat(DRAFT), modes=["never"]), _User(REJECT)
-    model = _CheckedModel(OBSERVE, _press(), check=_says("no"))
-    await _drive(model, mac, user, marked=marked, earlier_words=("Something said earlier.",))
-    (request,) = model.checks
-    assert "said earlier" not in json.dumps(request["user_payload"])
-    assert request["user_payload"]["asked"] == "tell Anna lunch is at noon"
 
 
 class _Noting(_Operator):

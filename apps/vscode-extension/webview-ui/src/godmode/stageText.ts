@@ -33,7 +33,7 @@ export function splitSentences(text: string): string[] {
 }
 
 export interface Said { speaker: "you" | "crucible"; text: string;
-  /** The user's words were sent on as work. Not so an answer to a card, which nothing is said to. */
+  /** The user's words were sent on as work. Not so a "stop", which is carried out at once. */
   isRequest?: boolean }
 
 /** The Stage's large line and the small one above it: what is being heard right now, else

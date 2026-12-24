@@ -94,7 +94,7 @@ from agentd.chat.rewind import RewindStore
 from agentd.chat.todo_ledger import TodoLedger
 from agentd.chat.todo_source import TodoToolSource
 from agentd.chat.turn_control import ChatTurnControl
-from agentd.chat.voice_agent import CHANGE_CARD, OpenCard, VoiceAgent, VoiceContext, voice_history
+from agentd.chat.voice_agent import VoiceAgent, VoiceContext, voice_history
 from agentd.domain.models import (
     ApprovalOutcome,
     CommandDecision,
@@ -126,8 +126,7 @@ from agentd.providers.usage import METER, USAGE_OWNER, Usage
 from agentd.runtime.artifacts import chat_turn_artifacts_root
 from agentd.sandbox.runtime import SandboxRuntime
 from agentd.screen.action_log import ActionLog
-from agentd.screen.driving import ApprovalGate, Decision
-from agentd.screen.gate import UnknownCard, UnusableChange
+from agentd.screen.driving import DrivingGate
 from agentd.screen.operator import ScreenOperator
 from agentd.screen.run import ActionRecord
 from agentd.screen.tasks import ScreenTasks
@@ -482,10 +481,6 @@ def _with_mentioned_files(message: str, mentioned_files: list[dict[str, str]] | 
 
 _VOICE_DECISION_TTL_SEC = 120.0
 _VOICE_DECISION_LIMIT = 64
-VOICE_CARD_GONE_TEXT = "That card has closed."
-VOICE_CHANGE_TOO_LONG_TEXT = "That was too long. Please use Change on the card."
-
-
 @dataclass
 class _VoiceDecisionEntry:
     thread_id: str
@@ -496,10 +491,6 @@ class _VoiceDecisionEntry:
     request: str
     created_at: float
     basis: str = ""
-    card_id: str = ""  # change_card: the card the user spoke about
-    is_card_answer: bool = False  # words that were for a card alone are not kept
-
-
 def voice_request_block(request: str, basis: str) -> str:
     """The goal's note for a spoken request: the voice agent's self-contained reading
     (advisory, after the user's own words) and only the exchange it rests on. Small talk
@@ -819,36 +810,27 @@ class ChatController:
             self._voice_pending.popitem(last=False)
 
     async def voice_decide(self, thread_id: str, utterance: str, silence_ms: int,
-                           final_call: bool, voice_model: str = "",
-                           card_id: str = "") -> dict[str, object]:
-        """Side-effect free: the decision is only held until `voice_commit`. `card_id` is the
-        approval card that was showing when the user began to speak."""
+                           final_call: bool, voice_model: str = "") -> dict[str, object]:
+        """Side-effect free: the decision is only held until `voice_commit`."""
         thread = self._store.get_thread(thread_id)
         if thread is None:
             raise ConversationError(404, "Thread not found")
         turn_id = self._conversation.active_turn_id(thread_id)
-        card = self._open_screen_card(thread_id)
         ctx = VoiceContext(
             utterance=utterance, silence_ms=silence_ms, final_call=final_call,
             history=voice_history(thread.messages),
             progress=self._conversation.active_snapshot(thread_id),
             project=Path(self._workspace_path).name, model_override=voice_model,
-            card=card, spoken_to=card_id, screen=self._screen_for_voice(thread_id, card))
+            screen=self._screen_for_voice(thread_id))
         decision = await self._voice.decide(thread_id, ctx)
         decision_id = uuid4().hex
         self._voice_pending[decision_id] = _VoiceDecisionEntry(
             thread_id=thread_id, utterance=utterance, turn_id=turn_id,
             action=decision.action, say=decision.say, request=decision.request,
-            created_at=self._clock(), basis=decision.basis,
-            card_id=card_id if decision.action == CHANGE_CARD else "",
-            is_card_answer=decision.is_card_answer)
+            created_at=self._clock(), basis=decision.basis)
         self._prune_voice_decisions()
-        # To the client a change is a spoken answer like any other; what it does stays here.
-        action = "reply" if decision.action == CHANGE_CARD else decision.action
-        # The app carries the meaning out; here it has no effect. None: nobody could tell.
-        meaning: dict[str, object] = {"meaning": decision.meaning} if card_id else {}
-        return {"decision_id": decision_id, "turn": decision.turn, "action": action,
-                "say": decision.say, "request": decision.request, "turn_id": turn_id, **meaning}
+        return {"decision_id": decision_id, "turn": decision.turn, "action": decision.action,
+                "say": decision.say, "request": decision.request, "turn_id": turn_id}
 
     def voice_commit(self, thread_id: str, decision_id: str) -> dict[str, object]:
         """Carry out a held decision. Sync: the turn checks and the enqueue have no await
@@ -862,10 +844,6 @@ class ChatController:
                     entry.action, thread_id in self._active_turns)
         if entry.action == "listen":
             return {"action": "listen"}
-        if entry.action == CHANGE_CARD:
-            say = self._change_screen_card(entry)
-            self._save_voice_exchange(thread_id, decision_id, entry.utterance, say)
-            return {"action": "reply", "say": say}
         if entry.action == "steer":
             receipt = self._conversation.enqueue_correction(
                 thread_id, decision_id,
@@ -886,23 +864,8 @@ class ChatController:
             self._voice_basis[thread_id] = (entry.request, entry.basis)
             return {"action": "start_task", "message": entry.utterance,
                     "voice_request": entry.request}
-        if not entry.is_card_answer:
-            self._save_voice_exchange(thread_id, decision_id, entry.utterance, entry.say)
+        self._save_voice_exchange(thread_id, decision_id, entry.utterance, entry.say)
         return {"action": entry.action}
-
-    def _change_screen_card(self, entry: _VoiceDecisionEntry) -> str:
-        """Hands the user's own words to the open card, never the model's reading of them.
-        Returns what to say about it."""
-        if self.screen_tasks is None:
-            return VOICE_CARD_GONE_TEXT
-        try:
-            self.screen_tasks.decide(
-                entry.card_id, Decision("change", entry.utterance), by="voice")
-        except UnknownCard:
-            return VOICE_CARD_GONE_TEXT
-        except UnusableChange:
-            return VOICE_CHANGE_TOO_LONG_TEXT
-        return entry.say
 
     def _save_voice_exchange(self, thread_id: str, decision_id: str, heard: str, said: str) -> None:
         """What was heard and what was said, visible in the chat and kept across restarts.
@@ -3344,21 +3307,15 @@ class ChatController:
             and SCREEN_STARTED in str(entry.get("content"))
             for entry in thread.controller_conversation_history or [])
 
-    def _screen_for_voice(self, thread_id: str, card: OpenCard | None) -> str:
+    def _screen_for_voice(self, thread_id: str) -> str:
         """How the screen task stands at this moment; "" for the coding agent's voice."""
         if self.screen_tasks is None:
             return ""
         return screen_for_voice(
-            self.screen_tasks.view(thread_id), is_card_open=card is not None,
+            self.screen_tasks.view(thread_id),
             is_running=self.screen_tasks.running_seconds() is not None)
 
-    def _open_screen_card(self, thread_id: str) -> OpenCard | None:
-        view = self.screen_task(thread_id)
-        card = view["card"] if view is not None else None
-        return (OpenCard(card["id"], card["kind"], needs_click=card["needs_click"])
-                if isinstance(card, dict) else None)
-
-    def _screen_operator(self, requests: HostRequests, gate: ApprovalGate | None,
+    def _screen_operator(self, requests: HostRequests, gate: DrivingGate | None,
                          on_action: Callable[[ActionRecord], None]) -> ScreenOperator:
         # Built per task, on the provider configured when it starts.
         source = self._conversation_transport()

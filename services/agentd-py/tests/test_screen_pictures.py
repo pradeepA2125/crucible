@@ -9,11 +9,9 @@ from agentd.driver.requests import HostRequestError
 from agentd.providers.image_capabilities import ImageCapability
 from agentd.screen.pictures import control_at
 from agentd.screen.prompts import Observation
-from tests.test_screen_conversation import DM, DRAFT, _part, chat
+from tests.screen_looks import DM, _part, chat
 from tests.test_screen_driving import (
-    APPROVE,
     OBSERVE,
-    REJECT,
     Look,
     Step,
     _done,
@@ -22,7 +20,6 @@ from tests.test_screen_driving import (
     _press,
     _result,
     _run,
-    _User,
 )
 
 PNG = {"png": "AQI=", "width": 500, "height": 400}  # half the size of the window
@@ -37,7 +34,7 @@ def can_see(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
 
     monkeypatch.setattr("agentd.screen.pictures.resolve_image_capability", capability)
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
-    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", ())
+    monkeypatch.setattr("agentd.screen.driving.COUNTDOWN_SEC", 0)
     return state
 
 
@@ -121,50 +118,38 @@ async def test_an_endpoint_that_takes_no_pictures_is_asked_without_one() -> None
 @pytest.mark.asyncio
 async def test_a_click_on_a_known_control_is_a_press_with_all_its_rules() -> None:
     # Send is at 900..980, 750..780 on the screen.
-    model, user = _Seeing(OBSERVE, _click(470, 382, "read"), _done()), _User(APPROVE)
-    mac = _Eyes(chat(**DM))
-    await _run(model, mac, user)
-    assert [card.kind for card in user.cards] == ["send"]
-    assert user.cards[0].content == (DRAFT,)
+    model, mac = _Seeing(OBSERVE, _click(470, 382, "read"), _done()), _Eyes(chat(**DM))
+    await _run(model, mac)
+    assert _is_announced(mac)
     assert mac.acts[0]["action"] == "press" and mac.acts[0]["element"] == "send"
 
 
-@pytest.mark.asyncio
-async def test_a_drawing_board_is_asked_about_once() -> None:
-    model = _Seeing(OBSERVE, _click(*SHAPE), _click(210, 200), _done())
-    mac, user = _Eyes(_board()), _User(APPROVE)
-    await _run(model, mac, user)
-    (card,) = user.cards
-    assert card.title == "Let Crucible click in this window by what it sees?"
-    assert not card.needs_click and card.rect is not None
-    assert [(act["action"], act["x"], act["y"]) for act in mac.acts] == [
-        ("click", *TOP), ("click", 420, 400)]
-    # Another window is another question.
-    mac, user = _Eyes(_board(), _board(), _board("Other - Mural")), _User(APPROVE, REJECT)
-    await _run(_Seeing(OBSERVE, _click(*SHAPE), _click(*SHAPE), _click(*SHAPE)), mac, user)
-    assert len(user.cards) == 2
+def _is_announced(mac: _Mac) -> bool:
+    return any(op == "screen.presence" for op, _ in mac.calls)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("effect", "more", "needs_click"), [
-    ("outward", (), False), ("destructive", (), False),
-    ("write", (_part("p", "AXStaticText", 10, 60, 80, 20, parent="board", value="Total $20"),),
-     True)])
-async def test_a_click_that_may_do_harm_is_asked_about_each_time(
-        effect: str, more: tuple[dict[str, object], ...], needs_click: bool) -> None:
-    look = _board("Plan - Mural", *more)
-    model = _Seeing(OBSERVE, _click(*SHAPE, effect), _click(*SHAPE, effect))
-    mac, user = _Eyes(look), _User(APPROVE, REJECT)
-    await _run(model, mac, user)
-    assert len(user.cards) == 2 and len(mac.acts) == 1
-    assert {card.needs_click for card in user.cards} == {needs_click}
-    assert user.cards[0].title == "Click on the highlighted spot?"
+@pytest.mark.parametrize(("effect", "is_announced"), [
+    ("write", False), ("outward", True), ("destructive", True)])
+async def test_a_spot_on_a_drawing_board_is_clicked(effect: str, is_announced: bool) -> None:
+    mac = _Eyes(_board())
+    await _run(_Seeing(OBSERVE, _click(*SHAPE, effect), _done()), mac)
+    assert [(act["action"], act["x"], act["y"]) for act in mac.acts] == [("click", *TOP)]
+    assert _is_announced(mac) is is_announced
 
 
 @pytest.mark.asyncio
-async def test_no_click_when_the_window_changed_while_the_card_was_open() -> None:
+async def test_a_spot_beside_a_price_is_left_to_the_user() -> None:
+    price = _part("p", "AXStaticText", 10, 60, 80, 20, parent="board", value="Total $20")
+    model, mac = _Seeing(OBSERVE, _click(*SHAPE), _done()), _Eyes(_board("Shop", price))
+    await _run(model, mac)
+    assert mac.acts == [] and "only the user presses" in _result(model)
+
+
+@pytest.mark.asyncio
+async def test_no_click_when_the_window_changed_during_the_countdown() -> None:
     mac = _Eyes(_board(), _board("Another - Mural"))
-    await _run(_Seeing(OBSERVE, _click(*SHAPE), _done("No.")), mac, _User(APPROVE))
+    await _run(_Seeing(OBSERVE, _click(*SHAPE, "outward"), _done("No.")), mac)
     assert mac.acts == []
 
 

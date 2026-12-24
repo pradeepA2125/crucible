@@ -1,4 +1,4 @@
-"""Which control names may be repeated outside the approval card: in the step on /live and on the
+"""Which control names may be repeated outside the window: in the step on /live and on the
 strip, and in the action log. Many apps name a list row by the message in it, so only the short
 name of a command or a text field is."""
 from __future__ import annotations

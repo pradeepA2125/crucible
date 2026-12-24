@@ -118,9 +118,6 @@ export function godModeBounds(mode: "stage" | "bar", frame: GodModeFrame, window
 /** The macOS Accessibility permission screen control needs; `unavailable` when it can't be read,
  *  as in a build without the screen helper. */
 export type ScreenAccess = "granted" | "missing" | "unavailable";
-/** How the backend asks before a step that sends, deletes or shares. The app always answers
- *  "countdown": no card, but three seconds to stop it, or "away" while nobody could. The others show a card. */
-export type Approvals = "click" | "voice" | "never" | "countdown" | "away";
 /** `microphone`: always listening, or only while
  *  the talk key is held. The errors: why the last change of each will not last; else empty.
  *  Also sent by itself as `desktop/godModeChoices`, the answer to a change. */

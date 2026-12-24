@@ -4,12 +4,14 @@ nothing beside it that isn't known. Whatever isn't clear counts as unknown."""
 from __future__ import annotations
 
 import logging
+import os
+import pwd
 import re
 from collections import Counter
 from typing import Literal
 
-from agentd.screen.belonging import STATE_ROLES
-from agentd.screen.conversation import history_parts, is_state
+from agentd.screen.groups import STATE_ROLES
+from agentd.screen.history import history_parts, is_state
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     PRESSABLE_ROLES,
@@ -144,3 +146,11 @@ def _marks(parts: list[_Part], own: Element | None, user: str) -> Counter[tuple[
         marks.update((part.role, text) for text in texts if not text or not (
             is_state(text) or text.casefold() in {"you", user.casefold()}))
     return marks
+
+
+def user_name() -> str:
+    """The name of this Mac's account, the only one Crucible knows. Empty when it has none."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].strip()
+    except KeyError:
+        return ""

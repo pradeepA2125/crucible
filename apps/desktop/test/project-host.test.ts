@@ -184,38 +184,28 @@ it("god mode's screen control: the helper's events reach the backend, and every 
   return new Response("{}",{status:503});}));
  let report!:(event:string)=>void;
  const helper={running:true,request:vi.fn(async(type:string,args:{state?:string})=>{sent.push(args.state?`${type} ${args.state}`:type);return{type};}),close:vi.fn(async()=>{sent.push("closed");})};
- const surface={status:vi.fn(),card:vi.fn()};
+ const surface={status:vi.fn()};
  const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface,screenHelper:(onEvent:(event:string)=>void)=>{report=onEvent;return helper;}});
  vi.spyOn(h.runtime,"backendUrl").mockReturnValue(base);
  try{
   (h.runtime as any).readyListeners[0](root);
   await vi.waitFor(()=>expect(answered).toBe(2));
-  expect(surface.status).toHaveBeenLastCalledWith(expect.objectContaining({state:"driving"}),null);
+  expect(surface.status).toHaveBeenLastCalledWith(expect.objectContaining({state:"driving"}));
   report("user_input");
   await vi.waitFor(()=>expect(stops).toEqual(['/v1/driver/screen/pause {"reason":"user_input"}']));
   await h.stopScreen(); // leaving god mode
   expect(stops.at(-1)).toBe("/v1/driver/screen/stop {}");
   expect(sent).toEqual(["drive on","halt","clear","drive off"]);
-  expect(surface.status).toHaveBeenLastCalledWith(expect.objectContaining({state:"idle"}),null);
+  expect(surface.status).toHaveBeenLastCalledWith(expect.objectContaining({state:"idle"}));
   await h.screenControl.handle("screen.drive",{state:"on"}); // and the project closes while driving
  }finally{await h.dispose();forgetOwner(port,owner);}
  expect(sent.slice(4)).toEqual(["drive on","halt","clear","drive off","closed"]);expect(stops).toHaveLength(2);
 });
 
-it("the card can be approved by voice only while the app's setting is on",async()=>{
- const dir=mkdtempSync(join(tmpdir(),"gm-voice-"));dirs.push(dir);const root=join(dir,"root");mkdirSync(root);
- const card={id:"c1",kind:"send",title:"Send this message?",approve:"Send",reject:"Don't send",app:"Slack",facts:[],content:["Hi"],rect:null,note:"",needs_click:false};
- let approvals:"click"|"voice"|"never"="click";const surface={status:vi.fn(),card:vi.fn()};
- const voiced=()=>surface.card.mock.lastCall![2];
- const h=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface,approvals:()=>approvals,userBackSince:()=>8e15});
- try{
-  h.screenControl.listeningStarted();
-  await h.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);
-  approvals="voice";h.screenControl.voiceChoicesChanged();expect(voiced()).toBe(true);
-  approvals="never";expect(await h.screenControl.handle("screen.approvals",{})).toEqual({ok:true,result:{mode:"never"}});expect(h.screenControl.cardShown()?.since).toBe(8e15);
- }finally{await h.dispose();}
- const other=fixture({root,driver:{handle:async()=>({ok:true as const,result:{}})},screenSurface:surface});
- try{expect(await other.screenControl.handle("screen.approvals",{})).toEqual({ok:true,result:{mode:"click"}});other.screenControl.listeningStarted();await other.screenControl.handle("screen.card",{card});expect(voiced()).toBe(false);}finally{await other.dispose();}
+it("the backend hears whether the user is there to stop what is announced",async()=>{
+ let isThere=true;const h=fixture({driver:{handle:async()=>({ok:true as const,result:{}})},isUserThere:()=>isThere});
+ try{for(const there of [true,false]){isThere=there;expect(await h.screenControl.handle("screen.presence",{})).toEqual({ok:true,result:{is_there:there}});}}
+ finally{await h.dispose();}
 });
 
 it("a stop from the backend interrupts a text being typed",async()=>{
@@ -255,13 +245,6 @@ it("leaving god mode with no backend switches the helper off and asks nobody",as
   await h.stopScreen();
   expect(sent).toEqual(["drive on","halt","clear","drive off"]);expect(fetch).not.toHaveBeenCalled();
  }finally{await h.dispose();}
-});
-
-it("an approval card is refused while the app has nothing to show it with",async()=>{
- const h=fixture({driver:{handle:async()=>({ok:true as const,result:{}})}});
- const card={id:"c1",kind:"send",title:"Send this message?",approve:"Send",reject:"Don't send",app:"Slack",facts:[],content:[],rect:null,note:"",needs_click:false};
- try{expect(await h.screenControl.handle("screen.card",{card})).toEqual({ok:false,error:"The approval card could not be shown."});}
- finally{await h.dispose();}
 });
 
 it("a disposed host starts no screen helper",async()=>{

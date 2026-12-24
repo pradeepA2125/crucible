@@ -41,7 +41,7 @@ export interface GodModeSessionPorts {
   log(text: string): void;
   /** Say an announcement through god mode's voice session. False when there is none or it is
    *  already saying something; the session then shows the line itself. */
-  say(text: string, isAboutCard: boolean): boolean;
+  say(text: string): boolean;
   /** God mode's voice session is saying something or about to. */
   replying(): boolean;
   /** The project and chat the main window shows (only consulted while the Bar is up). */
@@ -91,15 +91,12 @@ export class GodModeSession {
   private overlayQuiet = true;
   private announced = 0;
   // Screen tasks (god mode eyes plan 1): the driver works on the Mac while the talk goes on.
-  /** `/live` was read once since entering: a task that had ended, or a card that was open, by
-   *  that first read is old news. */
+  /** `/live` was read once since entering: a task that had ended by that first
+   *  read is old news. */
   private screenRead = false;
   private readonly screenEnded = new Set<string>();
   /** The newest answer still waiting to be said. Untrusted text read off the screen. */
   private screenSummary = "";
-  /** The approval card open at the last read, until it was announced. */
-  private screenCard: ScreenCard | null = null;
-  private readonly cardsAnnounced = new Set<string>();
   constructor(private readonly ports: GodModeSessionPorts) {}
 
   mode(): "off" | "stage" | "bar" { return this.ports.view.mode(); }
@@ -177,16 +174,12 @@ export class GodModeSession {
 
   private forgetScreen(): void {
     this.screenRead = false; this.screenEnded.clear(); this.screenSummary = "";
-    this.screenCard = null; this.cardsAnnounced.clear();
   }
 
   /** One successful read of the driver's screen task. */
   private observeScreen(task: ScreenTask | null): void {
     const first = !this.screenRead;
     this.screenRead = true;
-    // A card already open on entering belongs to a task that leaving is still stopping.
-    if (first && task?.card) this.cardsAnnounced.add(task.card.id);
-    this.screenCard = task?.card && !this.cardsAnnounced.has(task.card.id) ? task.card : null;
     if (!task || isUnderWay(task) || this.screenEnded.has(task.id)) return;
     this.screenEnded.add(task.id);
     // A later task can start and end between two reads, so only the first read is history.
@@ -217,29 +210,16 @@ export class GodModeSession {
     }
   }
 
-  /** The user fell silent, or started to speak. A card may have closed since the last read, so
-   *  a waiting one is read again before it is announced. */
-  private async quietChanged(quiet: boolean): Promise<void> {
+  private quietChanged(quiet: boolean): void {
     this.overlayQuiet = quiet;
-    if (quiet && this.screenCard) await this.refresh();
-    else this.flush();
+    this.flush();
   }
 
   /** Say what waits once nobody is talking: not the user, not Crucible, and the driver is
-   *  not working on the user's request. A screen task's card goes first, since the task stands
-   *  still until it is answered, then a screen answer: the user asked for both, so they never
-   *  expire and "be quiet" does not drop them. Announcements also wait out their batch window. */
+   *  not working on the user's request. A screen answer goes first: the user asked for it, so it
+   *  never expires and "be quiet" does not drop it. Announcements also wait out their batch window. */
   private flush(): void {
     if (this.mode() === "off" || !this.overlayQuiet || this.busy || this.ports.replying()) return;
-    if (this.screenCard) {
-      const { id, title } = this.screenCard;
-      this.screenCard = null;
-      this.cardsAnnounced.add(id);
-      // Never the title last: it may end in the name of a button, such as “OK”, and what the
-      // microphone picks up of the last word would be heard as the user's answer.
-      this.speak(`I need your approval. ${title} It's on the card.`, true);
-      return;
-    }
     if (this.screenSummary) {
       const summary = this.screenSummary;
       this.screenSummary = "";
@@ -256,8 +236,8 @@ export class GodModeSession {
     if (items.length) this.speak(announcementText(items));
   }
 
-  private speak(text: string, isAboutCard = false): void {
-    if (this.ports.say(text, isAboutCard)) return;
+  private speak(text: string): void {
+    if (this.ports.say(text)) return;
     // No voice session to say it with: it is shown as Crucible's line.
     this.ports.view.post({ type: "godMode/history", page: "live", messages: [{ id: `announce-${++this.announced}`, role: "agent", text }] });
   }
@@ -318,7 +298,6 @@ export class GodModeSession {
     // Only a read that succeeded is news; the detector keeps its baseline even while off.
     if (fresh) this.queue(this.detector.observe(fresh, this.ports.now()));
     if (task !== undefined) this.observeScreen(task);
-    else this.screenCard = null; // it may have closed: announced only if the next read shows it
     this.publish();
     this.window();
     this.flush();
@@ -426,17 +405,14 @@ export class GodModeSession {
   }
 }
 
-/** The open approval card as `/live` gives it: its title never quotes the screen. */
-interface ScreenCard { id: string; title: string }
-const SCREEN_STATES = ["running", "waiting", "paused", "done", "failed", "stopped"] as const;
-interface ScreenTask { id: string; state: typeof SCREEN_STATES[number]; step: string; summary: string; card: ScreenCard | null }
+const SCREEN_STATES = ["running", "paused", "done", "failed", "stopped"] as const;
+interface ScreenTask { id: string; state: typeof SCREEN_STATES[number]; step: string; summary: string }
 
-/** The task has not ended: it works, or it needs the user. */
-const isUnderWay = (task: ScreenTask): boolean => task.state === "running" || task.state === "waiting" || task.state === "paused";
+/** The task has not ended. */
+const isUnderWay = (task: ScreenTask): boolean => task.state === "running" || task.state === "paused";
 
 /** What the Stage shows of a screen task; "" when it has nothing to show. */
 function screenStep(task: ScreenTask | null | undefined): string {
-  if (task?.state === "waiting") return "Waiting for you";
   if (task?.state === "paused") return "Paused";
   return task?.state === "running" && task.step ? `${task.step}…` : "";
 }
@@ -444,16 +420,10 @@ function screenStep(task: ScreenTask | null | undefined): string {
 /** The driver's `/live` screen task, if it has the expected shape. */
 function screenTask(value: unknown): ScreenTask | null {
   if (!value || typeof value !== "object") return null;
-  const { id, state: reported, step, summary, card } = value as Record<string, unknown>;
+  const { id, state: reported, step, summary } = value as Record<string, unknown>;
   const state = SCREEN_STATES.find(known => known === reported);
   if (!state || typeof id !== "string" || typeof step !== "string" || typeof summary !== "string") return null;
-  return { id, state, step, summary, card: state === "waiting" ? screenCard(card) : null };
-}
-
-function screenCard(value: unknown): ScreenCard | null {
-  if (!value || typeof value !== "object") return null;
-  const { id, title } = value as Record<string, unknown>;
-  return typeof id === "string" && typeof title === "string" && title.trim() ? { id, title } : null;
+  return { id, state, step, summary };
 }
 
 /** The driver's `/live` step, if it has the expected shape. */

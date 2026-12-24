@@ -96,21 +96,20 @@ Everything but `open` names the `observation` it was chosen from. `reason` is on
 
 ## Taking over
 
-`drive` says what the user's input means. `on`: Crucible is acting. `resting`: a card waits or the task
-is paused; nothing is acted on, but Esc is watched, so it needs the permission as `on` does. `off`: the task is over and nothing is watched, except the keyboard while the talk key is on. A `drive` answered with an error stops acting until `off`. Send `off` at the end of every
+`drive` says what the user's input means. `on`: Crucible is acting. `resting`, which the app
+doesn't use today: nothing is acted on, but Esc is watched, so it needs the permission as `on` does. `off`: the task is over and nothing is watched, except the keyboard while the talk key is on. A `drive` answered with an error stops acting until `off`. Send `off` at the end of every
 task: it also clears a stop. Between `on` and `off` these lines can come at any time:
 
 | Line | When |
 |---|---|
-| `{"type":"event","event":"user_input","input":"click"}` | While `on`, after its first second: a key, a click, a scroll, or, after its first 3 seconds, a mouse movement of 12 points within half a second (the hand leaves the mouse after a click on a card or on Continue). Acting is paused until `resume`. `input` is only the kind: `key`, `click`, `scroll` or `move` |
+| `{"type":"event","event":"user_input","input":"click"}` | While `on`, after its first second: a key, a click, a scroll, or, after its first 3 seconds, a mouse movement of 12 points within half a second (the hand leaves the mouse after a click on Continue). Acting is paused until `resume`. `input` is only the kind: `key`, `click`, `scroll` or `move` |
 | `{"type":"event","event":"esc_twice"}` | Esc twice within a second, also while `resting`. Acting is stopped until `off` |
 | `{"type":"event","event":"secure_input"}`, `…"secure_input_ended"` | macOS secure input went on or off (checked every half second). Nothing to resume: actions are refused only while it is on |
 
 - Acting has already stopped when such a line is written. `halt` stops like Esc twice. It and `resume`
   and `drive` are answered at once, also while a look or a text is under way.
 - An action asked for before a pause never runs after it. `resume` after a stop answers an error.
-- `resume` also turns `resting` into `on`, so don't send it while a card waits for its answer. An
-  approval or a change ends an earlier pause: `resume` is then sent right after the user's answer.
+- `resume` also turns `resting` into `on`, which is what a Continue means.
 - Clicks on Crucible's own windows don't count, nor do held keys, a list still coasting, and the
   helper's own events, which carry a tag.
 - While secure input is on macOS shows the helper no keys, so Esc isn't seen; nothing is acted on then.

@@ -92,7 +92,7 @@ describe("screen operations", () => {
 
   it("drive takes a state, and there is no resume", async () => {
     const { handle, request } = harness();
-    for (const state of ["on", "resting", "off"]) {
+    for (const state of ["on", "off"]) {
       await handle("screen.drive", { state });
       expect(request).toHaveBeenLastCalledWith("drive", { state });
     }

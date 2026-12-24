@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -34,13 +33,11 @@ from agentd.driver.tool_source import (
 from agentd.orchestrator.broadcaster import EventBroadcaster
 from agentd.providers.usage import METER, USAGE_OWNER
 from agentd.screen.action_log import ActionLog
-from agentd.screen.cards import ApprovalCard
-from agentd.screen.driving import ApprovalGate, Decision
+from agentd.screen.driving import DrivingGate
 from agentd.screen.operator import ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
 from agentd.screen.tasks import OperatorFactory, ScreenBusy, ScreenTasks
 from agentd.storage.in_memory import InMemoryTaskStore
-from tests.test_driver_tool_source import _Host
 
 _GOAL = "Say today's meetings"
 _WORDS = "what meetings do I have today?"
@@ -142,7 +139,7 @@ async def test_operate_screen_starts_and_returns_at_once(tmp_path: Path) -> None
     assert view is not None
     assert str(view.pop("id")).startswith("scr-")
     assert view == {"goal": _GOAL, "mode": "guide", "state": "running",
-                    "running": True, "step": "Looking at Calendar", "summary": "", "card": None}
+                    "running": True, "step": "Looking at Calendar", "summary": ""}
     await tasks.stop(tid)
 
 
@@ -169,9 +166,9 @@ async def test_the_operator_is_told_when_the_goal_may_come_from_other_chats(
 async def test_drive_runs_with_a_gate_and_the_users_own_words(tmp_path: Path) -> None:
     store, tid = _thread(tmp_path)
     operator = _Operator()
-    gates: list[ApprovalGate | None] = []
+    gates: list[DrivingGate | None] = []
 
-    def build(gate: ApprovalGate | None, _on_action: object) -> _Operator:
+    def build(gate: DrivingGate | None, _on_action: object) -> _Operator:
         gates.append(gate)
         return operator
 
@@ -620,14 +617,9 @@ _PAUSED = (" It is paused while the user uses the Mac themselves or types a pass
            "Continue on the strip.")
 
 
-def test_a_waiting_task_says_that_no_word_to_the_driver_answers_the_card() -> None:
+def test_a_paused_task_says_how_it_goes_on() -> None:
     assert screen_running_line(3, "running") == _running_line(3)
     assert screen_running_line(3, "paused") == _running_line(3) + _PAUSED
-    assert screen_running_line(3, "waiting") == _running_line(3) + (
-        " Its approval card is on the screen and waiting for the user. If they ask, say so, for "
-        "example \"The message is waiting for you.\" Nothing they tell you answers it: if they "
-        "say yes or no, tell them to answer the card itself. Never say the words yes and no "
-        "yourself, and ask them nothing.")
 
 
 @pytest.mark.asyncio
@@ -725,161 +717,6 @@ def test_the_driver_is_told_not_to_claim_it_is_looking() -> None:
     assert ("Never say you are looking at the screen or doing something on it unless "
             "operate_screen is running or you called it in this turn.") in (
         " ".join(DRIVER_SYSTEM_PROMPT.split()))
-
-
-# --- words said while a card is open --------------------------------------------------
-
-class _Asking(ScreenOperator):
-    """Asks for approval at once, on the real gate."""
-
-    def __init__(self, gate: ApprovalGate) -> None:
-        self.gate = gate
-        self.decisions: list[Decision] = []
-
-    async def run(self, goal: str, utterance: str, mode: ScreenMode,
-                  on_step: Callable[[str], None], *, marked: bool = False,
-                  so_far: object = None,
-                  earlier_words: Sequence[str] = ()) -> ScreenOutcome:
-        self.decisions.append(await self.gate.ask(ApprovalCard(
-            "card-1", "send", "Send this message?", "Send", "Don't send", "Slack", (),
-            ("Running late",), None)))
-        return ScreenOutcome("done", "I sent it.", 1)
-
-
-class _VoiceTransport:
-    """The voice model: what the words mean for the card, and the normal decision."""
-
-    def __init__(self, meaning: str, request: str = "Open Slack") -> None:
-        self.meaning = meaning
-        self.request = request
-
-    async def generate_json(self, **kwargs: object) -> dict[str, object]:
-        if kwargs["schema_name"] == "card_answer":
-            return {"meaning": self.meaning}
-        return {"turn": "complete", "action": "start_task", "say": "On it.",
-                "request": self.request, "basis": ""}
-
-
-@asynccontextmanager
-async def _open_card(tmp_path: Path, voice: _VoiceTransport,
-                     ) -> AsyncIterator[tuple[ChatController, ScreenTasks, str, list[Decision]]]:
-    """A driving task that waits at card-1, and the voice that hears the user."""
-    store, tid = _thread(tmp_path)
-    decisions: list[Decision] = []
-
-    def build(gate: ApprovalGate | None, _on_action: object) -> _Asking:
-        assert gate is not None
-        operator = _Asking(gate)
-        operator.decisions = decisions
-        return operator
-
-    async with _Host({op: lambda _args: {} for op in (
-            "screen.drive", "screen.card", "screen.card_clear", "screen.status")}) as host:
-        ctrl = ChatController(
-            workspace_path=str(tmp_path),
-            reasoning_engine=_Engine([_ANSWER], voice),  # type: ignore[arg-type]
-            thread_store=store, orchestrator=None, broadcaster=EventBroadcaster(),
-            shell_policy=ShellPolicy.ASK, driver_requests=HostRequests(),
-            screen_requests=host.requests)
-        tasks = ctrl.screen_tasks = ScreenTasks(
-            build, store, host.requests, ActionLog("/nowhere"))
-        tasks.start(tid, "Tell Anna", _WORDS, "drive")
-
-        async def is_shown() -> bool:
-            view = tasks.view(tid)
-            return view is not None and view["card"] is not None
-
-        await _until(is_shown)
-        yield ctrl, tasks, tid, decisions
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("meaning", ["approve", "reject", "stop", "unsure"])
-async def test_what_an_answer_means_has_no_effect_by_itself(
-        tmp_path: Path, meaning: str) -> None:
-    async with _open_card(tmp_path, _VoiceTransport(meaning)) as (ctrl, tasks, tid, decisions):
-        decided = await ctrl.voice_decide(tid, "Yes.", 700, False, card_id="card-1")
-        assert (decided["meaning"], decided["action"], decided["say"]) == (meaning, "reply", "")
-        # The app carries it out. Committed here all the same, it does nothing and isn't kept.
-        assert ctrl.voice_commit(tid, str(decided["decision_id"])) == {"action": "reply"}
-        view, thread = tasks.view(tid), ctrl._store.get_thread(tid)
-        assert view is not None and view["card"] is not None and decisions == []
-        assert thread is not None and not [m for m in thread.messages if m.metadata.get("voice")]
-
-
-@pytest.mark.asyncio
-async def test_the_answer_says_what_words_mean_only_when_a_card_was_spoken_to(
-        tmp_path: Path) -> None:
-    async with _open_card(tmp_path, _VoiceTransport("other")) as (ctrl, _tasks, tid, _decisions):
-        said = await ctrl.voice_decide(tid, "open Slack", 700, False, card_id="card-1")
-        assert (said["meaning"], said["action"]) == ("other", "start_task")
-        assert "meaning" not in await ctrl.voice_decide(tid, "open Slack", 700, False)
-    async with _open_card(tmp_path, _VoiceTransport("nonsense")) as (ctrl, _t, tid, _d):
-        failed = await ctrl.voice_decide(tid, "hm", 700, False, card_id="card-1")
-        assert (failed["meaning"], failed["action"]) == (None, "reply")
-
-
-@pytest.mark.asyncio
-async def test_a_spoken_change_gives_the_users_words_not_the_models_reading(
-        tmp_path: Path) -> None:
-    voice = _VoiceTransport("change", "Tell Anna it is cancelled")
-    async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
-        decided = await ctrl.voice_decide(
-            tid, "but say 3:15", 700, False, card_id="card-1")
-        # Nothing happens before the commit, and the client hears of a plain reply.
-        assert (decided["action"], decided["say"], decisions) == ("reply", "I'll change it.", [])
-        assert "cancelled" not in str(decided)
-        committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
-        assert committed == {"action": "reply", "say": "I'll change it."}
-        await _ended(tasks, tid)
-        assert decisions == [Decision("change", "but say 3:15", by="voice")]
-
-
-@pytest.mark.asyncio
-async def test_a_change_for_a_card_that_closed_meanwhile_changes_nothing(tmp_path: Path) -> None:
-    voice = _VoiceTransport("change", "Say 3:15")
-    async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
-        decided = await ctrl.voice_decide(
-            tid, "but say 3:15", 700, False, card_id="card-1")
-        tasks.decide("card-1", Decision("reject"))
-        await _ended(tasks, tid)
-        committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
-        assert committed == {"action": "reply", "say": "That card has closed."}
-        assert [decision.kind for decision in decisions] == ["reject"]
-
-
-@pytest.mark.asyncio
-async def test_a_spoken_change_that_is_too_long_leaves_the_card_open(tmp_path: Path) -> None:
-    voice = _VoiceTransport("change", "Say more")
-    async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
-        decided = await ctrl.voice_decide(tid, "say " + "more " * 500, 700, False, card_id="card-1")
-        committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
-        assert committed["say"] == "That was too long. Please use Change on the card."
-        view = tasks.view(tid)
-        assert view is not None and view["card"] is not None and decisions == []
-
-
-@pytest.mark.asyncio
-async def test_words_begun_before_the_card_cannot_change_it(tmp_path: Path) -> None:
-    voice = _VoiceTransport("change", "Tell Bob it moved to three")
-    async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
-        decided = await ctrl.voice_decide(
-            tid, "and tell Bob it moved to three", 700, False)
-        assert decided["action"] == "start_task"
-        committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
-        assert (committed["action"], decisions) == ("start_task", [])
-
-
-@pytest.mark.asyncio
-async def test_a_change_said_to_the_card_before_does_not_reach_the_next_one(
-        tmp_path: Path) -> None:
-    voice = _VoiceTransport("change", "Make it friendlier")
-    async with _open_card(tmp_path, voice) as (ctrl, tasks, tid, decisions):
-        decided = await ctrl.voice_decide(
-            tid, "make it friendlier", 700, False, card_id="card-0")
-        committed = ctrl.voice_commit(tid, str(decided["decision_id"]))
-        assert committed == {"action": "reply", "say": "That card has closed."}
-        assert decisions == []
 
 
 # --- what the Stage shows ----------------------------------------------------------------

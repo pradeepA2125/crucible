@@ -31,11 +31,11 @@ export type VoiceCommand =
   | { type: "install" | "remove"; model: VoiceModelAsset }
   | { type: "start"; threadId: string; stt: VoiceRecognizer; tts: VoiceSynthesizer; voiceModel?: string | null }
   | ({ type: "stop" | "interrupt" } & SessionCommand)
-  /** The microphone is on and what is said is heard, so a card may offer to be approved by voice. */
+  /** The microphone is on and what is said is heard, so a message about to go out waits for words just begun. */
   | ({ type: "listening" } & SessionCommand)
-  /** The microphone was turned off: a countdown by voice ends, as "stop" would not be heard. */
+  /** The microphone was turned off: "stop" would not be heard. */
   | ({ type: "muted" } & SessionCommand)
-  /** Push to talk began: a countdown by voice ends before anything is said. */
+  /** Push to talk began: a message about to go out waits for the words. */
   | ({ type: "holding" } & SessionCommand)
   | ({ type: "voiceModel"; model: string | null } & SessionCommand)
   | ({ type: "snapshot" } & UtteranceCommand)
@@ -84,8 +84,7 @@ export type VoiceEvent =
   | ({ type: "reply"; messageId: string; text: string; final: boolean } & UtteranceCommand)
   | ({ type: "receipt"; receipt: VoiceReceipt } & SessionCommand)
   | ({ type: "narrating" } & UtteranceCommand)
-  /** `isOpenQuestion`: it asks something that isn't the open approval card's. */
-  | ({ type: "speaking"; text: string; isOpenQuestion?: boolean } & UtteranceCommand)
+  | ({ type: "speaking"; text: string } & UtteranceCommand)
   | ({ type: "ended"; reason?: string } & SessionCommand)
   | { type: "error"; sessionId?: string; message: string };
 

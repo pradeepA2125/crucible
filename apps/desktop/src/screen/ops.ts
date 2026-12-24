@@ -15,7 +15,7 @@ const UNKNOWN = "Unknown screen operation.";
 export const BAD_ARGUMENTS = "That screen request has arguments the app can't use.";
 
 export const noArgs = z.object({}).strict();
-export const driveArgs = z.object({ state: z.enum(["on", "resting", "off"]) }).strict();
+export const driveArgs = z.object({ state: z.enum(["on", "off"]) }).strict();
 const side = z.number().finite().positive();
 const observation = z.number().int().nonnegative();
 const name = z.string().min(1);

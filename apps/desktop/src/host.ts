@@ -33,7 +33,6 @@ import { projectFiles } from "./project-files.js";
 import type { Payload } from "./contract.js";
 import type { VoiceThread } from "./voice/host.js";
 import type { ThemeSettings } from "../../vscode-extension/src/theme-settings.js";
-import type { Approvals } from "./god-mode-protocol.js";
 import type { Answer, BackendReply, DriverProject, ProjectFacts, RequestOptions } from "./driver/bridge.js";
 import { DriverPoller, SCREEN_PATHS, type PollerPorts } from "./driver/poller.js";
 import type { ScreenHelper, ScreenHelperEvent, UserInputKind } from "./screen/helper.js";
@@ -58,17 +57,13 @@ export interface HostPorts {
   driver?: { handle(op: string, args: Record<string, unknown>): Promise<Answer> };
   /** Asked for on the driver's first screen operation; null when this build has no helper. */
   screenHelper?(onEvent: (event: ScreenHelperEvent, input?: UserInputKind) => void): ScreenHelper | null;
-  /** The strip and the approval card shown while god mode acts in other apps. */
+  /** The strip shown while god mode acts in other apps. */
   screenSurface?: ScreenSurface;
-  /** The user's setting: how a step gets their approval. A click without it. */
-  approvals?(): Approvals;
-  /** When the user last came back to the Mac. */
-  userBackSince?(): number;
-  /** The user's setting: god mode hears only while the talk key is held. */
-  isHoldToTalk?(): boolean;
+  /** The user is at their Mac and can stop what is announced. */
+  isUserThere?(): boolean;
 }
-/** Until the app gives a surface nothing is shown, and a task must not wait for a card nobody sees. */
-const NO_SURFACE: ScreenSurface = { status: () => {}, card: view => { if(view)throw new Error("There is nothing to show the card with."); } };
+/** Until the app gives a surface nothing is shown. */
+const NO_SURFACE: ScreenSurface = { status: () => {} };
 /** `fields` are the provider's own settings beyond the key (OpenAI-compatible's Base URL,
  *  watsonx's Space ID and URL): without them its backend cannot start. */
 export interface ProviderSetup { backend: string; model: string; apiKey?: string; fields: Record<string, string>; registration: Record<string, string> }
@@ -154,7 +149,7 @@ export function createProjectHost(ports: HostPorts) {
   let screenHelper: ScreenHelper | null = null;
   const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.((event, input) => screenControl.onHelperEvent(event, input)) ?? null;
   const screenControl = new ScreenControl({ helper: openScreen, log: ports.log, surface: ports.screenSurface ?? NO_SURFACE,
-    approvals: () => ports.approvals?.() ?? "click", userBackSince: () => ports.userBackSince?.() ?? 0, isHoldToTalk: () => ports.isHoldToTalk?.() ?? false,
+    isUserThere: () => ports.isUserThere?.() ?? true,
     post: (path, body) => driverPort().request("POST", path, { body }) });
   const screenPoller = driver ? new DriverPoller({ ...pollerPorts((op, args) => screenControl.handle(op, args)),
     overtakes,

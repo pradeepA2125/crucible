@@ -19,7 +19,8 @@ step has a real consequence, and an approval holds.
 ## Changed the same day
 Pradeep, after more needless cards: "we should remove the cards itself", then yes to a three-second Stop before sending
 or deleting, and to pictures always on. So rules 1, 3, 5 and the "off until switched on" of task 5 no longer hold: no
-cards, no settings, and paying is left to the user.
+cards, no settings, and paying is left to the user. The code for the older ways of asking is deleted as well (24 December),
+and "stop", "no" or "wait" said during the three seconds counts at once.
 
 ## Rules (before that)
 

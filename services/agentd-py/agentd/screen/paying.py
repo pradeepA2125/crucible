@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Set
 
-from agentd.screen.belonging import DIALOG_ROLES, groups_around
 from agentd.screen.effects import (
     BUYING_PHRASES,
     Effect,
@@ -17,6 +16,7 @@ from agentd.screen.effects import (
     texts_pressed,
     words_in,
 )
+from agentd.screen.groups import DIALOG_ROLES, groups_around
 from agentd.screen.prompts import Element, Observation
 from agentd.screen.reading import (
     LIST_ROLES,
@@ -38,7 +38,7 @@ def _phrases(*phrases: str) -> frozenset[tuple[str, ...]]:
     return frozenset(tuple(phrase.split()) for phrase in phrases)
 
 
-# Next to what the card calls buying: wherever they stand in the name of a control.
+# Next to what counts as buying: wherever they stand in the name of a control.
 _PAYING = BUYING_PHRASES | _phrases(
     "subscribe", "subscription", "trial", "try for free", "try it free", "try free", "book",
     "booking", "reserve", "reservation", "renew", "renewal", "membership", "become a member",
@@ -85,7 +85,7 @@ _CONTROL_CHARACTER = re.compile("[\x00-\x1f\x85\u2028\u2029]")
 def raised_if_it_may_pay(
     effect: Effect, step: Mapping[str, object], look: Observation, typed: Mapping[str, str],
 ) -> Effect:
-    """What may pay is never done without a card, whatever the operator's model calls it."""
+    """What may pay is left to the user, whatever the operator's model calls it."""
     if effect in ("outward", "destructive") or not may_pay(step, look, typed):
         return effect
     if step.get("type") == "press":

@@ -356,29 +356,3 @@ async def test_voice_model_rides_the_routes(
             "voice_model": "gpt-6-luna"})
         assert spoken.status_code == 200
         assert fake.calls[-1]["model"] == "gpt-6-luna"
-
-
-@pytest.mark.asyncio
-async def test_the_card_the_words_were_said_to_rides_the_decide_route(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ctrl, _store, tid = _setup(tmp_path, monkeypatch, [], {})
-    _voice(ctrl, _decision("reply", say="Hi."), text="Done.")
-    seen: list[object] = []
-    decide = ctrl.voice_decide
-
-    async def spy(*args: object, **kwargs: object) -> dict[str, object]:
-        seen.append(kwargs.pop("card_id", None))
-        return await decide(*args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(ctrl, "voice_decide", spy)
-    async with AsyncClient(transport=ASGITransport(app=_app(ctrl)),
-                           base_url="http://test") as client:
-        body = {"utterance": "hello", "silence_ms": 700, "final_call": False,
-                "expected_process_id": _own_approval(ctrl)}
-        for extra, status in (({"card_id": "card-1"}, 200), ({}, 200), ({"card_id": None}, 200),
-                              ({"card_id": ""}, 422), ({"card_id": 5}, 422),
-                              ({"card_id": "a b"}, 422), ({"card_id": "x" * 129}, 422)):
-            sent = await client.post(
-                f"/v1/chat/threads/{tid}/voice/decide", json={**body, **extra})
-            assert sent.status_code == status, extra
-    assert seen == ["card-1", "", ""]

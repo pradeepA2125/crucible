@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { VoiceBridge, VoiceCommand, VoiceEvent } from "./voiceBridge";
 import { VoiceSession } from "./voiceSession";
 import { CAPTURE_FRAME_BYTES, type CaptureFrame } from "./speechSegments";
@@ -1252,12 +1252,12 @@ describe("desktop voice session", () => {
     voice.session.close();
   });
 
-  it.each(["Approve.", "Yes."])("a one-word answer to a card on the screen reaches decide: %s", async transcript => {
+  it.each(["Stop.", "No."])("one word is enough while Crucible works in an app: %s", async transcript => {
     vi.clearAllMocks();
     const voice = fixture(transcript);
     const answer = voice.request.getMockImplementation()!;
     voice.request.mockImplementation(command => command.type === "snapshot"
-      ? Promise.resolve({ cardShown: true }) : answer(command));
+      ? Promise.resolve({ isStoppable: true }) : answer(command));
     await voice.session.start("thread", "whisper-small", "system");
     await vi.waitFor(() => expect(audio.openMicrophone).toHaveBeenCalledOnce());
     frames(12, 0.03);
@@ -1267,71 +1267,18 @@ describe("desktop voice session", () => {
     voice.session.close();
   });
 
-  describe("answering a card right after or over Crucible's own voice", () => {
-    /** A reply is being spoken while a card is on the screen, and the user says `transcript`. */
-    const speaking = async (transcript: string, says: string, cardShown = true, isOpenQuestion = false) => {
-      vi.clearAllMocks();
-      const voice = fixture(transcript), answer = voice.request.getMockImplementation()!;
-      voice.request.mockImplementation(command => command.type === "snapshot"
-        ? Promise.resolve(cardShown ? { cardShown: true } : {}) : answer(command));
-      await voice.session.start("thread", "whisper-small", "system");
-      await vi.waitFor(() => expect(audio.openMicrophone).toHaveBeenCalledOnce());
-      voice.emit({ type: "narrating", sessionId: "session", utteranceId: "reply" });
-      voice.emit({ type: "speaking", sessionId: "session", utteranceId: "reply", text: says, isOpenQuestion });
-      return voice;
-    };
-    afterEach(() => { audio.playing = false; });
-    const talk = async () => { frames(12, 0.2); await settle(); frames(60, 0); await settle(); };
-
-    it.each(["Yes.", "No.", "Okay.", "Yeah.", "Stop.", "Wait.", "Send it.", "Go on."])("%s counts right after its question", async transcript => {
-      const voice = await speaking(transcript, "Should I do what the card says?");
-      audio.onPlaying(false); // its voice ended a moment ago
-      await talk();
-      await vi.waitFor(() => expect(voice.sent("commit")).toHaveLength(1));
-      expect(voice.sent("decide")).toEqual([expect.objectContaining({ text: transcript })]);
-      expect(voice.trace).toHaveBeenCalledWith("session", "onset", expect.objectContaining({ overPlayback: true }));
-      voice.session.close();
-    });
-
-    it("send it reaches the card after a question of its own that says it too", async () => {
-      const voice = await speaking("Send it.", "Do you want me to send it?", true, true);
-      audio.onPlaying(false); await talk();
-      await vi.waitFor(() => expect(voice.sent("commit")).toHaveLength(1)); voice.session.close();
-    });
-
-    it("the next reply's voice is an echo again", async () => {
-      const voice = await speaking("Send it.", "Do you want me to send it?", true, true);
-      voice.emit({ type: "narrating", sessionId: "session", utteranceId: "next" });
-      voice.emit({ type: "speaking", sessionId: "session", utteranceId: "next", text: "I will send it later.", isOpenQuestion: false });
-      audio.onPlaying(false); await talk(); await settle();
-      expect(voice.sent("decide")).toEqual([]); voice.session.close();
-    });
-
-    it("a one-word answer over its voice silences it", async () => {
-      const voice = await speaking("Yes.", "I sent the last one, and this is next.");
-      audio.playing = true; frames(40, 0.2); await settle(); audio.playing = false; frames(60, 0);
-      await vi.waitFor(() => expect(voice.sent("commit")).toHaveLength(1));
-      expect(voice.sent("interrupt")).toHaveLength(1); voice.session.close();
-    });
-
-    it("stop over its voice silences it and still answers the card", async () => {
-      const voice = await speaking("Stop.", "I sent the last one, and this is next.");
-      audio.playing = true; frames(40, 0.2); await settle(); audio.playing = false; frames(60, 0);
-      await vi.waitFor(() => expect(voice.sent("commit")).toHaveLength(1));
-      expect(voice.sent("interrupt")).toHaveLength(1);
-      expect(voice.sent("decide")).toEqual([expect.objectContaining({ text: "Stop." })]);
-      voice.session.close();
-    });
-
-    it.each([["Should I do what the card says?", true], ["Stop talking.", true], ["Stop.", false], ["Okay.", false]])(
-      "%s is no answer, with a card on the screen: %s", async (transcript, cardShown) => {
-        const voice = await speaking(transcript, "Should I do what the card says?", cardShown);
-        audio.onPlaying(false);
-        await talk(); await settle();
-        expect(voice.sent("decode").length).toBeGreaterThan(0);
-        expect(voice.sent("decide")).toEqual([]); expect(voice.callbacks.error).not.toHaveBeenCalled();
-        voice.session.close();
-      });
+  it.each([true, false])("stop over its voice silences it, and stops the work in an app if there is any: %s", async isStoppable => {
+    vi.clearAllMocks();
+    const voice = fixture("Stop."), answer = voice.request.getMockImplementation()!;
+    voice.request.mockImplementation(command => command.type === "snapshot" ? Promise.resolve(isStoppable ? { isStoppable } : {}) : answer(command));
+    await voice.session.start("thread", "whisper-small", "system");
+    await vi.waitFor(() => expect(audio.openMicrophone).toHaveBeenCalledOnce());
+    voice.emit({ type: "narrating", sessionId: "session", utteranceId: "reply" });
+    voice.emit({ type: "speaking", sessionId: "session", utteranceId: "reply", text: "I read the last one, and this is next." });
+    audio.playing = true; frames(40, 0.2); await settle(); audio.playing = false; frames(60, 0);
+    await vi.waitFor(() => expect(voice.sent("interrupt")).toHaveLength(1)); await settle();
+    expect(voice.sent("decide")).toEqual(isStoppable ? [expect.objectContaining({ text: "Stop." })] : []);
+    voice.session.close();
   });
 
   it("the wait limit hands a slow pause decode to a final decision instead of dropping it", async () => {

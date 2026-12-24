@@ -1976,12 +1976,11 @@ def build_router(
                     status_code=422, detail="silence_ms must be a nonnegative integer")
             if not isinstance(final_call, bool):
                 raise HTTPException(status_code=422, detail="final_call must be a boolean")
-            voice_model, card_id = _voice_model(request), _voice_card(request)
+            voice_model = _voice_model(request)
             _voice_guard(thread_id, request)
             try:
                 return await _chat_agent.voice_decide(  # type: ignore[attr-defined, no-any-return]
-                    thread_id, utterance, silence_ms, final_call, voice_model=voice_model,
-                    card_id=card_id)
+                    thread_id, utterance, silence_ms, final_call, voice_model=voice_model)
             except VoiceAgentUnavailable as exc:
                 raise HTTPException(status_code=503, detail={
                     "code": "voice_agent_unavailable", "message": str(exc)}) from exc
@@ -1996,15 +1995,6 @@ def build_router(
             if (not isinstance(value, str) or not 0 < len(value) <= 128
                     or not re.fullmatch(r"[A-Za-z0-9._:/-]+", value)):
                 raise HTTPException(status_code=422, detail="voice_model is not a model name")
-            return value
-
-        def _voice_card(request: dict[str, object]) -> str:
-            """The approval card the words were said to; absent or null = none."""
-            value = request.get("card_id")
-            if value is None:
-                return ""
-            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
-                raise HTTPException(status_code=422, detail="card_id is not a card's id")
             return value
 
         @router.post("/chat/threads/{thread_id}/voice/commit")

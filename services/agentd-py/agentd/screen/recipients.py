@@ -1,8 +1,5 @@
-"""Whether the user named everyone who gets a message, decided by code. It comes on top of what the
-model says (asked_for.py), which can take one name for another that begins alike.
-
-In doubt they didn't: that costs a card. Which of two people with the same first name is meant, or
-what a group is, this can't tell."""
+"""Who gets a message, read from the window: the fields for recipients, the name of the message
+field, or a title that says what kind of chat it is."""
 from __future__ import annotations
 
 import re
@@ -43,7 +40,6 @@ _GENERIC_WORDS = frozenset((
     "mensaje mensagem enviar escribe escribir escrever escreva a para un um canal grupo "
     "messaggio invia scrivi scrivere un canale gruppo "
     "发送给 发送 消息 发消息给 メッセージ").split())
-_MYSELF = frozenset("me myself mir mich moi mí mim io".split())
 # A hyphen within a name ("Anne-Marie") is none of them.
 _SEPARATORS = re.compile(
     r"[,;&+/|•·\n、，；]|\s(?:[-–—]|and|und|et|y|e|or|with|mit|avec|con|com|in)\s", re.IGNORECASE)
@@ -57,41 +53,7 @@ _MESSAGE_WORDS = _REPLY_WORDS | frozenset(
 _RECIPIENT_TEXT = re.compile(
     r"\s*(?:(?P<label>to|cc|bcc|an|kopie|blindkopie|à|para)\s*[:：]|(?P<bare>cc|bcc)\b(?!\s*/)"
     r")(?P<who>[^\n]*)", re.IGNORECASE)
-_ADDRESS = re.compile(r"[^\s<>,;\"']+@[^\s<>,;\"']+")
 _ACCENTS = re.compile("[\u0300-\u036f]")
-
-
-def are_recipients_named(
-    look: Observation, said: Sequence[str], account_name: str, *, is_message: bool,
-) -> bool:
-    """`said`: the user's own words. `account_name` is theirs too, for "myself". Only a message
-    (`is_message`) can go to whom the window or its text field is named after."""
-    recipients = _recipients(look, is_message=is_message)
-    return bool(recipients) and all(
-        _is_named(recipient, _Said(said, account_name)) for recipient in recipients)
-
-
-class _Said:
-    def __init__(self, said: Sequence[str], account_name: str) -> None:
-        self.text = _plain(" ".join(said))
-        self.words = _names(self.text)
-        if _MYSELF & set(_words(self.text)):
-            self.words |= _names(account_name)
-        self.addresses = {each.rstrip(".?!:)") for each in _ADDRESS.findall(self.text)}
-
-
-def _is_named(recipient: str, said: _Said) -> bool:
-    text = _plain(recipient)
-    addresses = {each.rstrip(".") for each in _ADDRESS.findall(text)}
-    for address in addresses:
-        local = address.split("@")[0]
-        # They gave this name with another domain.
-        if address not in said.addresses and any(
-                each.split("@")[0] == local for each in said.addresses):
-            return False
-        text = text.replace(address, f" {local} ")
-    return any(word in said.words or _is_unspaced(word) and word in said.text
-               for word in _names(text))
 
 
 def says_who_gets_it(look: Observation, field: Element) -> bool:

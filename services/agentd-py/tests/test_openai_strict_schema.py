@@ -202,7 +202,6 @@ def _every_schema_we_send() -> list[tuple[str, dict[str, object]]]:
     from agentd.reasoning.env_prompts import DRAFT_CONVENTIONS_RESPONSE_SCHEMA
     from agentd.reasoning.narrative_prompts import TASK_NARRATIVE_RESPONSE_SCHEMA
     from agentd.reasoning.tool_prompts import AGENT_STEP_RESPONSE_SCHEMA
-    from agentd.screen.meaning import MEANING_SCHEMA
     from agentd.screen.prompts import SCREEN_STEP_SCHEMA, screen_step_schema
 
     out: list[tuple[str, dict[str, object]]] = [
@@ -221,7 +220,6 @@ def _every_schema_we_send() -> list[tuple[str, dict[str, object]]]:
         ("planning", planning_response_schema(allow_plan_patch=True)),
         ("planning_no_patch", planning_response_schema(allow_plan_patch=False)),
         ("voice_decision", VOICE_DECISION_SCHEMA),
-        ("card_answer", MEANING_SCHEMA),
         ("screen_step", SCREEN_STEP_SCHEMA),
         ("screen_step_read_anyof", screen_step_schema("read", anyof=True)),
         ("screen_step_guide_flat", screen_step_schema("guide")),

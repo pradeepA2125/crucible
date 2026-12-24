@@ -11,7 +11,6 @@ import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from functools import partial
 from typing import Any, Literal
 
 from agentd.chat.driven import framed_reading
@@ -22,8 +21,7 @@ from agentd.providers.contracts import ModelJsonTransport
 from agentd.providers.plan_access import describe_access_stop, find_access_stop
 from agentd.providers.side_calls import record_usage
 from agentd.reasoning.react_common import accepts_kwarg
-from agentd.screen.asked_for import was_asked_for
-from agentd.screen.driving import ApprovalGate, Driver, note_deliveries
+from agentd.screen.driving import Driver, DrivingGate, note_deliveries
 from agentd.screen.names import name_or_kind
 from agentd.screen.pictures import Picture, Pictures
 from agentd.screen.prompts import (
@@ -128,7 +126,7 @@ def _seen(picture: Picture | None, screens: Sequence[str]) -> dict[str, Any]:
 
 class ScreenOperator:
     def __init__(self, requests: HostRequests, transport: ModelJsonTransport, model: str, *,
-                 max_steps: int | None = None, gate: ApprovalGate | None = None,
+                 max_steps: int | None = None, gate: DrivingGate | None = None,
                  on_action: Callable[[ActionRecord], None] | None = None) -> None:
         """`gate` is needed to drive. `on_action` hears of every acting step as it ends."""
         self._requests = requests
@@ -137,8 +135,7 @@ class ScreenOperator:
         self._max_steps = max_steps
         self._pictures = Pictures(requests, transport, model)
         self._driver = Driver(
-            requests, gate, partial(was_asked_for, transport, model), on_action,
-        ) if gate is not None else None
+            requests, gate, on_action) if gate is not None else None
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
                   on_step: Callable[[str], None], *, marked: bool = False,
@@ -150,10 +147,10 @@ class ScreenOperator:
         `marked`: whoever wrote the goal had read other conversations or the screen before, so
         it is given as a reading, and only the utterance is an instruction.
 
-        `so_far`: what was decided about earlier steps for the same words. This run adds to it.
+        `so_far`: what was already sent for the same words. This run adds to it.
 
-        `earlier_words`: what the user said before the utterance. Only the model that chooses the
-        steps gets them; what checks a step goes by the utterance alone."""
+        `earlier_words`: what the user said before the utterance. They only help to
+        understand it."""
         run = ScreenRun(
             framed_reading(goal) if marked else goal, utterance, mode, on_step,
             system_prompt=screen_system_prompt(
@@ -179,7 +176,7 @@ class ScreenOperator:
 
     async def _drive(self, run: ScreenRun) -> ScreenOutcome:
         if self._driver is None:
-            raise ValueError("driving needs an approval gate")
+            raise ValueError("driving needs a gate")
         state: Literal["failed", "stopped"]
         try:
             await self._driver.switch_on()
@@ -256,7 +253,7 @@ class ScreenOperator:
                 user_payload=build_step_payload(
                     run.goal, run.utterance, run.mode, run.history,
                     step=run.steps, max_steps=self._steps_allowed(run),
-                    user_changes=run.user_changes, earlier_words=run.earlier_words,
+                    earlier_words=run.earlier_words,
                     picture_size=(picture.width, picture.height) if picture else None,
                     shows_screen=bool(screens)),
                 **_seen(picture, screens),

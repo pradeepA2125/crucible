@@ -1,7 +1,7 @@
 import { SpeechSegments, VAD_START, type CaptureFrame } from "./speechSegments";
 import {
   addsWords, clearOverlapRequest, hasSubstantiveSpeech, isBackchannel, isPlaybackControl, isPlaybackEcho, spokenMessage,
-  spokenWordCount, wordsForCard,
+  spokenWordCount,
 } from "./speechText";
 import { DISPATCH_HOLD_MS, commitFloorMs } from "./turnTiming";
 import { VadAligner } from "./vadAligner";
@@ -63,8 +63,6 @@ interface SpokenTurn {
   captureGeneration: number;
   snapshot: Promise<unknown>;
   playback: string | undefined;
-  /** That voice asked a question which isn't the open card's. */
-  isAfterQuestion: boolean;
   playbackTarget: string | undefined;
   onsetAt: number;
   /** Bumped whenever speech resumes: decisions for an older revision are stale. */
@@ -90,8 +88,8 @@ interface SpokenTurn {
   awaitingWords?: boolean;
   /** This turn paused a reply: words stop it for good, no words resume it. */
   pausedReply?: boolean;
-  /** God mode's approval card was showing when it began: one word can be the whole answer. */
-  cardShown?: boolean;
+  /** Crucible was working in the user's apps when it began: one word can be a whole request ("stop"). */
+  isStoppable?: boolean;
 }
 
 const playbackTailMs = 300;
@@ -164,7 +162,6 @@ export class VoiceSession {
   private latestInput: string | undefined;
   private outputTarget: string | undefined;
   private playbackText = "";
-  private isPlaybackQuestion = false;
   private lastPlaybackAt = -Infinity;
   private pushToTalk = false;
   private mode = 0;
@@ -516,10 +513,10 @@ export class VoiceSession {
     const snapshot = this.snapshot(sessionId, id);
     const turn: SpokenTurn = {
       id, captureGeneration: this.captureGeneration, snapshot,
-      playback, isAfterQuestion: this.isPlaybackQuestion, playbackTarget, onsetAt, revision: 0, committed: [], maxWords: 0, pausedReply,
+      playback, playbackTarget, onsetAt, revision: 0, committed: [], maxWords: 0, pausedReply,
     };
     this.spoken = turn;
-    void snapshot.then(result => { turn.cardShown = result.cardShown === true; }, () => {});
+    void snapshot.then(result => { turn.isStoppable = result.isStoppable === true; }, () => {});
     this.framesSinceWords = 0;
     this.events.state({ capturing: true, partial: "" });
   }
@@ -612,9 +609,9 @@ export class VoiceSession {
         this.clearCapture();
         return;
       }
-      const answering = turn.cardShown === true || performance.now() < this.answerExpectedUntil;
+      const answering = turn.isStoppable === true || performance.now() < this.answerExpectedUntil;
       const text = joined([...turn.committed, this.messageIn(turn, heard)]);
-      if (!text || (!answering && isBackchannel(text)) || (!turn.cardShown && turn.playback !== undefined && !spokenWordCount(text))) {
+      if (!text || (!answering && isBackchannel(text)) || (!turn.isStoppable && turn.playback !== undefined && !spokenWordCount(text))) {
         if (!turn.pausedReply && !heard.trim() && turn.playback !== undefined) this.keepForReview(turn, turn.partialText || "");
         this.clearCapture();
         return;
@@ -626,16 +623,16 @@ export class VoiceSession {
         this.clearCapture();
         return;
       }
-      if (hasSubstantiveSpeech(text) || turn.pausedReply || turn.cardShown) this.stopForWords(turn, text);
+      if (hasSubstantiveSpeech(text) || turn.pausedReply || turn.isStoppable) this.stopForWords(turn, text);
       turn.text = text;
       this.events.state({ partial: text });
       // A short reply to playback can be misheard as an instruction; it waits for review.
       // Once the reply has stopped and they have said a full second clearly, it is an ordinary
       // turn: the voice agent judges it (live, a request after "Awesome." over a check-in sat
       // held for 7 s of clear speech and only reached review).
-      // With the detector, the echo gate already established it was the user: decide it. An answer
-      // to a card is short, and never waits either.
-      turn.held = !turn.cardShown && this.vad !== "on" && turn.playback !== undefined && cleanSpeechMs < CLEAR_SPEECH_DECIDES_MS
+      // With the detector, the echo gate already established it was the user: decide it. A "stop"
+      // for work in an app never waits either.
+      turn.held = !turn.isStoppable && this.vad !== "on" && turn.playback !== undefined && cleanSpeechMs < CLEAR_SPEECH_DECIDES_MS
         && (cleanSpeechMs < 420 || !clearOverlapRequest(text));
       if (turn.held) {
         this.events.state({ checking: false });
@@ -959,12 +956,12 @@ export class VoiceSession {
   private consumePlaybackControl(turn: SpokenTurn, text: string) {
     if (!this.isCapturedPlaybackControl(turn, text)) return false;
     this.stopForWords(turn, text);
-    // Said to a card, "stop" is an answer to it as well; "stop talking" never is.
+    // While Crucible works in an app, "stop" is for that as well; "stop talking" never is.
     return !this.messageIn(turn, text);
   }
 
   private messageIn(turn: SpokenTurn, heard: string) {
-    return turn.cardShown ? wordsForCard(heard, turn.playback, turn.isAfterQuestion) : spokenMessage(heard, turn.playback);
+    return spokenMessage(heard, turn.playback, turn.isStoppable);
   }
 
   private isCapturedPlaybackControl(turn: SpokenTurn, text: string) {
@@ -1042,7 +1039,6 @@ export class VoiceSession {
     }
     this.outputTarget = utteranceId;
     this.playbackText = "";
-    this.isPlaybackQuestion = false;
     this.lastPlaybackAt = -Infinity;
     this.echoGate.reset();
     this.trace("narrating", { utteranceId });
@@ -1057,7 +1053,6 @@ export class VoiceSession {
     }
     this.outputTarget = utteranceId;
     this.playbackText = "";
-    this.isPlaybackQuestion = false;
     this.lastPlaybackAt = -Infinity;
     this.echoGate.reset();
   }
@@ -1091,7 +1086,6 @@ export class VoiceSession {
         // What the speaker is saying: the echo filter's reference for this reply.
         if (event.utteranceId === this.outputTarget) {
           this.playbackText = this.playbackText ? `${this.playbackText} ${event.text}` : event.text;
-          this.isPlaybackQuestion = event.isOpenQuestion === true;
         }
         this.events.spoken?.(event.utteranceId, event.text);
         break;

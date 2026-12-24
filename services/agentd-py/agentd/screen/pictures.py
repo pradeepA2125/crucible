@@ -1,8 +1,8 @@
 """A picture of the window for the operator's model, beside the list of its elements. It shows what
 the list leaves out: what is drawn, what covers what, how the page is laid out.
 
-A picture only helps the model choose a step. What a step does, whether it needs a card and what
-the card says are decided without it. No picture is kept, logged or put into the history."""
+A picture only helps the model choose a step. What a step does, and whether it is announced
+first, is decided without it. No picture is kept, logged or put into the history."""
 from __future__ import annotations
 
 import logging

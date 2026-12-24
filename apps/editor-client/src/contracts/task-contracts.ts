@@ -818,11 +818,6 @@ export const ConversationReceiptSchema = z.object({
 });
 export type ConversationReceipt = z.infer<typeof ConversationReceiptSchema>;
 
-/** What words mean for the approval card they were said to. It has no effect by itself: the desktop
- *  app carries it out. */
-export const VoiceMeaningSchema = z.enum(["approve", "reject", "change", "stop", "unsure", "other"]);
-export type VoiceMeaning = z.infer<typeof VoiceMeaningSchema>;
-
 // The voice agent's decision for an utterance at a pause (side-effect free until committed).
 export const VoiceDecisionSchema = z.object({
   decisionId: z.string().min(1).max(64),
@@ -831,14 +826,11 @@ export const VoiceDecisionSchema = z.object({
   say: z.string().max(400),
   request: z.string().max(4000),
   turnId: z.string().min(1).max(128).nullable(),
-  // Only for words said to a card; null when nobody could tell what they meant.
-  meaning: VoiceMeaningSchema.nullable().optional(),
 });
 export type VoiceDecision = z.infer<typeof VoiceDecisionSchema>;
 
 export const VoiceCommitResultSchema = z.discriminatedUnion("action", [
-  // `say` replaces the decision's: only the commit knows whether a card was still open.
-  z.object({ action: z.enum(["listen", "reply", "clarify"]), say: z.string().max(400).optional() }),
+  z.object({ action: z.enum(["listen", "reply", "clarify"]) }),
   z.object({ action: z.literal("steer"), receipt: ConversationReceiptSchema }),
   z.object({ action: z.literal("start_task"), message: z.string().min(1).max(4000), voiceRequest: z.string().max(4000) }),
 ]);
@@ -851,8 +843,6 @@ export interface VoiceDecideRequest {
   expectedProcessId: string;
   /** The user's voice model for the current provider; absent = automatic. */
   voiceModel?: string;
-  /** God mode's approval card that these words were said to; absent = none. */
-  cardId?: string;
 }
 
 export interface VoiceNarrateRequest {

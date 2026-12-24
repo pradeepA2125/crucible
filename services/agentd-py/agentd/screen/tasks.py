@@ -21,12 +21,12 @@ from agentd.chat.storage import ChatThreadStore
 from agentd.driver.requests import HostRequests
 from agentd.providers.usage import METER, USAGE_OWNER
 from agentd.screen.action_log import ActionLog
-from agentd.screen.driving import ApprovalGate, Decision
-from agentd.screen.gate import AnsweredBy, PauseReason, ScreenGate, UnknownCard
+from agentd.screen.driving import DrivingGate
+from agentd.screen.gate import PauseReason, ScreenGate
 from agentd.screen.operator import STOPPED, ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import ScreenMode
 from agentd.screen.run import STOPPED_WHILE_ACTING, ActionRecord, StepsSoFar
-from agentd.screen.summary import ended_summary, sent_steps
+from agentd.screen.summary import ended_summary
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ _FAILED_DRIVING = "Something went wrong while I was working in your apps."
 
 # Builds the operator for one task. The gate is there only when the task drives.
 OperatorFactory = Callable[
-    [ApprovalGate | None, Callable[[ActionRecord], None]], ScreenOperator]
+    [DrivingGate | None, Callable[[ActionRecord], None]], ScreenOperator]
 
 
 class ScreenBusy(Exception):
@@ -68,12 +68,12 @@ class _ScreenTask:
     def view(self) -> dict[str, object]:
         """For /live. `running` is true in every state in which the task has not ended. The goal
         of a driving task can hold the message to write, so it is left out."""
-        running, state, card = self.state == "running", str(self.state), None
+        running, state = self.state == "running", str(self.state)
         if running and self.gate is not None:
-            state, card = self.gate.state, self.gate.card_view()
+            state = self.gate.state
         return {"id": self.id, "goal": self.goal if self.gate is None else None,
                 "mode": self.mode, "state": state, "running": running,
-                "step": self.step, "summary": self.summary, "card": card}
+                "step": self.step, "summary": self.summary}
 
 
 def _usage_owner(thread_id: str) -> str:
@@ -117,8 +117,8 @@ class ScreenTasks:
         self._closed = False
         self._latest: dict[str, _ScreenTask] = {}  # by thread, kept after the task ends
         self._results: dict[str, str] = {}
-        # The latest thread and words, with what was decided about the steps for them. In memory
-        # only: the cards hold text from the screen.
+        # The latest thread and words, with what was sent for them. In memory only: it holds text
+        # from the screen.
         self._so_far: tuple[tuple[str, str], StepsSoFar] = (("", ""), StepsSoFar())
 
     def start(self, thread_id: str, goal: str, utterance: str, mode: ScreenMode, *,
@@ -154,18 +154,10 @@ class ScreenTasks:
         logger.info("[screen] stopping task %s of %s, asked from %s",
                     task.id, task.thread_id, asked_from)
         if task.gate is not None:
-            task.gate.close()  # first, so an approval that arrives now is refused
+            task.gate.close()
         running.cancel()
         await asyncio.wait({running})
         return task.state == "stopped"  # it may have ended by itself just before
-
-    def decide(self, card_id: str, decision: Decision, by: AnsweredBy = "click") -> None:
-        """The user's answer to the open card; UnknownCard when it isn't open (any more),
-        ClickNeeded when a voice can't approve it."""
-        gate = self._running_gate()
-        if gate is None:
-            raise UnknownCard(card_id)
-        gate.decide(card_id, decision, by)
 
     def pause(self, reason: PauseReason) -> None:
         """The user took over. Nothing happens when no task drives."""
@@ -212,8 +204,6 @@ class ScreenTasks:
 
     def _note_action(self, task: _ScreenTask, record: ActionRecord) -> None:
         task.actions.append(record)
-        if task.gate is not None and sent_steps([record]):
-            task.gate.note_sent()
         self._log.append(task.thread_id, task.id, record)
 
     def _finish(self, task: _ScreenTask, ended: asyncio.Task[ScreenOutcome]) -> None:

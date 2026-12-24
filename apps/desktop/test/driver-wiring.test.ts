@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { driverHandlerFor, driverProjects, enableGodMode, talkKeyPorts, voiceCardFor } from "../src/driver/wiring.js";
+import { driverHandlerFor, driverProjects, enableGodMode, talkKeyPorts, voiceScreenTaskFor } from "../src/driver/wiring.js";
 
 afterEach(() => enableGodMode(undefined));
 const port = (running = true) => ({
@@ -10,38 +10,25 @@ const port = (running = true) => ({
 });
 
 describe("god mode wiring", () => {
-  it("only god mode's own voice session is given the approval card", () => {
-    const control = { cardShown: vi.fn(() => ({ id: "card-1", since: 5 })),
-      hear: vi.fn(() => "Said."), speechBegan: vi.fn(),
-      openCard: vi.fn(() => ({ id: "card-1", isBeingChanged: true })), listeningStarted: vi.fn(), listeningEnded: vi.fn() };
-    expect(voiceCardFor("view", control)).toBeUndefined();
-    expect(voiceCardFor(undefined, control)).toBeUndefined();
-    expect(voiceCardFor("godMode", undefined)).toBeUndefined();
-    const card = voiceCardFor("godMode", control)!;
-    expect(card.shown()).toEqual({ id: "card-1", since: 5 });
-    expect(card.hear("card-1", "approve", "send it")).toBe("Said."); card.speechBegan();
-    expect(control.hear).toHaveBeenCalledExactlyOnceWith("card-1", "approve", "send it");
-    expect(control.speechBegan).toHaveBeenCalledOnce();
-    expect(card.open()).toEqual({ id: "card-1", isBeingChanged: true });
-    card.listeningStarted();
-    expect(control.listeningStarted).toHaveBeenCalledOnce(); expect(control.listeningEnded).not.toHaveBeenCalled();
-    card.listeningEnded();
-    expect(control.listeningEnded).toHaveBeenCalledOnce();
+  it("only god mode's own voice session can stop the task on the screen", () => {
+    const control = { isRunning: () => true, stop: async () => {}, speechBegan: () => {}, speechHeard: () => {}, listeningStarted: () => {}, listeningEnded: () => {} };
+    expect(voiceScreenTaskFor("view", control)).toBeUndefined(); expect(voiceScreenTaskFor(undefined, control)).toBeUndefined();
+    expect(voiceScreenTaskFor("godMode", undefined)).toBeUndefined(); expect(voiceScreenTaskFor("godMode", control)).toBe(control);
   });
 
-  it("the talk key's press ends a countdown without waiting for the page; nothing else about it does", () => {
-    const done: string[] = [], screenControl = { talkKeyDown: () => { done.push("countdown"); } };
+  it("the talk key reaches the screen task without waiting for the page", () => {
+    const done: string[] = [], screenControl = { talkKeyDown: () => { done.push("speaks"); }, talkKeyUp: () => { done.push("spoke"); } };
     const ports = talkKeyPorts(() => ({ watchTalkKey: async () => {}, screenControl }), phase => { done.push(phase); });
-    ports.post("down"); expect(done).toEqual(["countdown", "down"]);
-    ports.post("up"); ports.post("cancelled"); expect(done).toEqual(["countdown", "down", "up", "cancelled"]);
+    ports.post("down"); ports.post("up"); ports.post("cancelled");
+    expect(done).toEqual(["speaks", "down", "spoke", "up", "spoke", "cancelled"]);
     expect(() => { talkKeyPorts(() => undefined, () => {}).post("down"); }).not.toThrow();
   });
 
   it("nobody watches the talk key without god mode's project, so it is asked again", async () => {
-    let host: { watchTalkKey(on: boolean): Promise<void>; screenControl: { talkKeyDown(): void } } | undefined;
+    let host: { watchTalkKey(on: boolean): Promise<void>; screenControl: { talkKeyDown(): void; talkKeyUp(): void } } | undefined;
     const { watch } = talkKeyPorts(() => host, () => {}), watchTalkKey = vi.fn(async (_on: boolean) => {});
     await expect(watch(true)).rejects.toThrow("God mode’s project is not open."); await expect(watch(false)).resolves.toBeUndefined();
-    host = { watchTalkKey, screenControl: { talkKeyDown: () => {} } }; await watch(true); expect(watchTalkKey).toHaveBeenCalledExactlyOnceWith(true);
+    host = { watchTalkKey, screenControl: { talkKeyDown: () => {}, talkKeyUp: () => {} } }; await watch(true); expect(watchTalkKey).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it("lists every recent project except god mode's own, delegating to its host", async () => {

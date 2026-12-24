@@ -35,7 +35,7 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
             taken.append(seconds)
 
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
-    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", ())
+    monkeypatch.setattr("agentd.screen.driving.COUNTDOWN_SEC", 0)
     monkeypatch.setattr("agentd.screen.operator.asyncio.sleep", note)
     monkeypatch.setenv("CRUCIBLE_INJECTION_DEFENSE", "1")
     return taken

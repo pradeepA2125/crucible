@@ -7,41 +7,43 @@ from collections.abc import Sequence
 import pytest
 
 from agentd.screen.delivery import Delivery, delivery_of
-from agentd.screen.prompts import Observation
+from agentd.screen.prompts import Element, Observation
 from agentd.screen.run import ActionRecord
 from agentd.screen.summary import ended_summary, finished_summary
-from tests.test_screen_conversation import (
+from tests.screen_looks import (
     DM,
     DRAFT,
     MESSAGES,
     OTHERS,
-    RETURN,
-    SEND,
     Look,
-    _field,
     _part,
     _with,
     chat,
 )
 from tests.test_screen_driving import (
-    APPROVE,
     CHECK,
     OBSERVE,
     _chat,
     _done,
+    _key,
     _Mac,
     _Model,
     _press,
     _result,
     _run,
-    _User,
 )
+
+SEND, RETURN = _press("send"), _key("return", "outward")
+
+
+def _field(look: Observation) -> Element:
+    return next(element for element in look.elements if element.id == "field")
 
 
 @pytest.fixture(autouse=True)
 def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
-    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", ())
+    monkeypatch.setattr("agentd.screen.driving.COUNTDOWN_SEC", 0)
     monkeypatch.setenv("CRUCIBLE_INJECTION_DEFENSE", "1")
 
 
@@ -174,9 +176,9 @@ def test_only_a_new_entry_shows_that_it_was_sent(name: str) -> None:
 async def test_a_message_that_shows_up_is_said_to_be_sent_once(step: dict[str, object]) -> None:
     said = f'I pressed send, and "{DRAFT}" now shows in the chat, with the message box empty.'
     model = _Model(OBSERVE, step, _done(said))
-    outcome = await _run(model, _Mac(BEFORE, BEFORE, SENT), _User(APPROVE))
+    outcome = await _run(model, _Mac(BEFORE, BEFORE, SENT))
     assert outcome.summary == (
-        f'I sent it in Chatter, with your approval: "{DRAFT}" now shows in the chat, with the '
+        f'Sent. "{DRAFT}" now shows in the chat, with the '
         "message box empty.")
     assert "so it was sent" in _result(model)
 
@@ -184,9 +186,8 @@ async def test_a_message_that_shows_up_is_said_to_be_sent_once(step: dict[str, o
 @pytest.mark.asyncio
 async def test_a_message_that_shows_up_late_counts_too() -> None:
     mac = _Mac(BEFORE, BEFORE, _dm(), SENT)
-    outcome = await _run(_Model(OBSERVE, SEND, OBSERVE, _done("The chat is open.")), mac,
-                         _User(APPROVE))
-    assert outcome.summary == "I sent it in Chatter, with your approval. The chat is open."
+    outcome = await _run(_Model(OBSERVE, SEND, OBSERVE, _done("The chat is open.")), mac)
+    assert outcome.summary == "Sent. The chat is open."
 
 
 @pytest.mark.asyncio
@@ -194,50 +195,43 @@ async def test_a_failure_that_shows_later_takes_it_back() -> None:
     failed = _with(SENT, _note("Not delivered"), after=LAST)
     mac = _Mac(BEFORE, BEFORE, SENT, failed)
     outcome = await _run(_Model(OBSERVE, SEND, OBSERVE, _done(
-        "Chatter says “Not delivered”.")), mac, _User(APPROVE))
+        "Chatter says “Not delivered”.")), mac)
     assert outcome.summary == (
-        f"With your approval I pressed “Send” in Chatter. {CHECK} Chatter says “Not delivered”.")
+        f"I pressed “Send” in Chatter. {CHECK} Chatter says “Not delivered”.")
 
 
 @pytest.mark.asyncio
 async def test_a_message_that_is_not_seen_keeps_the_doubt() -> None:
     outcome = await _run(_Model(OBSERVE, SEND, _done(
         "I pressed send, and the box is empty. I can't tell whether it was sent.")),
-        _Mac(BEFORE, BEFORE, _dm()), _User(APPROVE))
+        _Mac(BEFORE, BEFORE, _dm()))
     assert outcome.summary == (
-        f"With your approval I pressed “Send” in Chatter. {CHECK} The box is empty.")
+        f"I pressed “Send” in Chatter. {CHECK} The box is empty.")
 
 
-def _sent(step: int = 3, target: str = "Send now", **over: str) -> ActionRecord:
-    return ActionRecord(step, "press", "outward", "Slack", target, "done", "AXButton",
-                        **{"approved_by": "click", **over})  # type: ignore[arg-type]
+def _sent(step: int = 3, target: str = "Send now") -> ActionRecord:
+    return ActionRecord(step, "press", "outward", "Slack", target, "done", "AXButton")
 
 
 @pytest.mark.parametrize(("said", "heard"), [
     ("I pressed the send button. Anna has it.", " Anna has it."),
     ("I sent it.", ""), ("I sent the message.", ""),
-    ("I pressed “Send now” and it shows in the chat.", ": it shows in the chat."),
-    ("I sent it, and it shows in the chat.", ": it shows in the chat."),
+    ("I pressed “Send now” and it shows in the chat.", " It shows in the chat."),
+    ("I sent it, and it shows in the chat.", " It shows in the chat."),
     ("I sent the message to Anna at noon.", " I sent the message to Anna at noon.")])
 def test_the_press_is_said_once(said: str, heard: str) -> None:
-    start = "I sent it in Slack, with your approval"
-    assert finished_summary(said, [_sent()], drafted_at=2, shown_as_sent={3}) == (
-        start + (heard if heard.startswith(":") else f".{heard}"))
+    assert finished_summary(said, [_sent()], drafted_at=2, shown_as_sent={3}) == f"Sent.{heard}"
 
 
-def test_code_names_every_step_with_who_agreed() -> None:
-    unasked = _sent(approved_by="setting")
-    assert finished_summary("", [unasked], drafted_at=2, shown_as_sent={3}) == (
-        "I sent it in Slack.")
+def test_code_says_what_was_sent() -> None:
+    assert finished_summary("", [_sent()], drafted_at=2, shown_as_sent={3}) == "Sent."
     two = [_sent(), _sent(6, "Delete")]
     assert finished_summary("Both are done.", two, drafted_at=2, shown_as_sent={3}) == (
-        "With your approval I sent a message in Slack. I also pressed “Delete” in Slack. "
-        "Both are done.")
+        "Sent. Both are done.")
     assert ended_summary("I stopped.", [_sent()], shown_as_sent={3}) == (
-        "I stopped. Before that, with your approval I sent a message in Slack.")
+        "I stopped. Before that, I sent the message.")
     # A press whose answer never came, but the message is there.
-    late = ActionRecord(3, "press", "outward", "Slack", "Skicka", "uncertain", "AXButton",
-                        approved_by="click")
+    late = ActionRecord(3, "press", "outward", "Slack", "Skicka", "uncertain", "AXButton")
     assert "can't tell" not in finished_summary("", [late], drafted_at=2, shown_as_sent={3})
 
 
@@ -251,7 +245,7 @@ def test_code_names_every_step_with_who_agreed() -> None:
     "It seems to be stuck."])
 def test_the_models_own_doubt_wins(said: str) -> None:
     heard = finished_summary(said, [_sent()], drafted_at=2, shown_as_sent={3})
-    assert heard.startswith(f"With your approval I pressed “Send now” in Slack. {CHECK}")
+    assert heard.startswith(f"I pressed “Send now” in Slack. {CHECK}")
     assert "I sent" not in heard
 
 
@@ -259,19 +253,19 @@ def test_the_models_own_doubt_wins(said: str) -> None:
 async def test_a_failed_message_is_never_said_to_be_sent() -> None:
     failed = _with(SENT, _note(None, "AXButton", "Retry"), after=LAST)
     model = _Model(OBSERVE, SEND, _done("The message is in the chat."))
-    outcome = await _run(model, _Mac(BEFORE, BEFORE, failed), _User(APPROVE))
-    assert outcome.summary == (f"With your approval I pressed “Send” in Chatter. {CHECK} "
+    outcome = await _run(model, _Mac(BEFORE, BEFORE, failed))
+    assert outcome.summary == (f"I pressed “Send” in Chatter. {CHECK} "
                                "The message is in the chat.")
     assert "so it was sent" not in _result(model)
 
 
 @pytest.mark.asyncio
-async def test_one_entry_counts_for_one_press() -> None:
-    outcome = await _run(_Model(OBSERVE, SEND, SEND, _done("Done.")),
-                         _Mac(*[BEFORE] * 7, SENT), _User(APPROVE, APPROVE))
+async def test_a_message_not_seen_yet_is_not_sent_a_second_time() -> None:
+    mac = _Mac(*[BEFORE] * 7)
+    outcome = await _run(_Model(OBSERVE, SEND, SEND, _done("Done."), _done("Done.")), mac)
+    assert len(mac.acts) == 1
     assert outcome.summary == (
-        "With your approval I pressed “Send” in Chatter, but I saw nothing change. "
-        f"{CHECK} I also sent a message in Chatter. Done.")
+        f"I pressed “Send” in Chatter, but I saw nothing change. {CHECK} Done.")
 
 
 # In the window after a send, with the message in the chat.
@@ -292,14 +286,14 @@ async def test_what_is_not_proven_is_for_the_user_to_check(
         trouble: str, said: str, kept: str) -> None:
     part, after = TROUBLE[trouble]
     outcome = await _run(_Model(OBSERVE, SEND, _done(said), _done(said)),
-                         _Mac(BEFORE, BEFORE, _with(SENT, part, after=after)), _User(APPROVE))
-    assert outcome.summary == f"With your approval I pressed “Send” in Chatter. {CHECK}{kept}"
+                         _Mac(BEFORE, BEFORE, _with(SENT, part, after=after)))
+    assert outcome.summary == f"I pressed “Send” in Chatter. {CHECK}{kept}"
 
 
 def test_a_run_that_ends_early_asks_to_check_too() -> None:
     assert ended_summary("I stopped.", [_sent()]) == (
-        f"I stopped. Before that, with your approval I pressed “Send now” in Slack. {CHECK}")
-    opened = ActionRecord(3, "key", "outward", "Safari", "return", "done", approved_by="click")
+        f"I stopped. Before that, I pressed “Send now” in Slack. {CHECK}")
+    opened = ActionRecord(3, "key", "outward", "Safari", "return", "done")
     assert CHECK not in ended_summary("I stopped.", [opened], addresses_opened={3})
 
 
@@ -309,8 +303,8 @@ async def test_trouble_that_shows_later_takes_the_proof_away(trouble: str) -> No
     part, after = TROUBLE[trouble]
     outcome = await _run(
         _Model(OBSERVE, SEND, OBSERVE, _done("Done.")),
-        _Mac(BEFORE, BEFORE, SENT, _with(SENT, part, after=after)), _User(APPROVE))
-    assert outcome.summary == f"With your approval I pressed “Send” in Chatter. {CHECK} Done."
+        _Mac(BEFORE, BEFORE, SENT, _with(SENT, part, after=after)))
+    assert outcome.summary == f"I pressed “Send” in Chatter. {CHECK} Done."
 
 
 @pytest.mark.asyncio
@@ -318,32 +312,32 @@ async def test_an_answer_or_another_window_leaves_the_proof() -> None:
     for later in (_dm((*SEEN, DRAFT, "Fine with me")),
                   _with(_dm(title="Ben (DM) - Acme - Chatter"), _outside("Retry"), after="head")):
         outcome = await _run(_Model(OBSERVE, SEND, OBSERVE, _done("Done.")),
-                             _Mac(BEFORE, BEFORE, SENT, later), _User(APPROVE))
-        assert outcome.summary == "I sent it in Chatter, with your approval. Done."
+                             _Mac(BEFORE, BEFORE, SENT, later))
+        assert outcome.summary == "Sent. Done."
 
 
 @pytest.mark.asyncio
 async def test_a_message_that_arrives_after_all_is_sent() -> None:
     failed = _with(SENT, _note("Not delivered"), after=LAST)
     outcome = await _run(_Model(OBSERVE, SEND, OBSERVE, _done("Done.")),
-                         _Mac(BEFORE, BEFORE, failed, SENT), _User(APPROVE))
-    assert outcome.summary == "I sent it in Chatter, with your approval. Done."
+                         _Mac(BEFORE, BEFORE, failed, SENT))
+    assert outcome.summary == "Sent. Done."
 
 
 @pytest.mark.parametrize(("shown", "heard"), [
-    ({6}, "I pressed “Send now” in Slack. {check} I also sent a message in Slack. Done."),
-    ({3}, "I sent a message in Slack. I also pressed “Send now” in Slack. {check} Done."),
-    ({3, 6}, "I sent a message in Slack. I also sent a message in Slack. I sent both. Done.")])
+    ({6}, "I pressed “Send now” in Slack. {check} I sent a message in Slack. Done."),
+    ({3}, "I sent a message in Slack. I pressed “Send now” in Slack. {check} Done."),
+    ({3, 6}, "I sent 2 messages. I sent both. Done.")])
 def test_each_send_has_its_own_result(shown: set[int], heard: str) -> None:
     assert finished_summary("I sent both. Done.", [_sent(), _sent(6)], drafted_at=5,
                             shown_as_sent=shown) == (
-        "With your approval " + heard.format(check=CHECK))
+        heard.format(check=CHECK))
 
 
 def test_a_send_that_is_only_counted_is_to_be_checked_too() -> None:
     many = [_sent(at, "Delete") for at in (3, 4, 5)] + [_sent(6)]
     assert ended_summary("I stopped.", many).endswith(
-        "1 more approved step came after that. Please check what was sent.")
+        "1 more step came after that.")
     assert ended_summary("I stopped.", many, shown_as_sent={6}).endswith("came after that.")
 
 
@@ -351,6 +345,5 @@ def test_a_send_that_is_only_counted_is_to_be_checked_too() -> None:
 async def test_a_step_that_sends_no_message_proves_nothing() -> None:
     share = {**_chat(DRAFT)["elements"][2], "label": "Share"}  # type: ignore[index]
     outcome = await _run(_Model(OBSERVE, _press(), _done("Done.")),
-                         _Mac(_chat(DRAFT, send=share), _chat(DRAFT, send=share), _chat()),
-                         _User(APPROVE))
-    assert outcome.summary == f"With your approval I pressed “Share” in Slack. {CHECK} Done."
+                         _Mac(_chat(DRAFT, send=share), _chat(DRAFT, send=share), _chat()))
+    assert outcome.summary == f"I pressed “Share” in Slack. {CHECK} Done."

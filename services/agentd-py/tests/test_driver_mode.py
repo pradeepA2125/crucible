@@ -382,15 +382,14 @@ def test_driver_prompt_covers_the_screen_and_its_three_modes() -> None:
         assert old_limit not in DRIVER_SYSTEM_PROMPT
     # The front-man is not given what was found, so those questions reach the driver.
     assert "on the user's screen" in DRIVER_VOICE_RULES
-    # Nor can it do anything there, or answer a card for the user.
+    # Nor can it do anything there.
     assert "do something in an app" in DRIVER_VOICE_RULES
-    # Neither of them names a part the user has never heard of, or claims not to see the card.
+    # Neither of them names a part the user has never heard of, or claims not to see the screen.
     assert "driver" not in DRIVER_VOICE_RULES
     for prompt in (flat, DRIVER_VOICE_RULES):
         assert "Never say that you can't see the screen" in prompt
-    assert "Never say that an approval card was approved or refused" in DRIVER_VOICE_RULES
-    # The user's voice can answer a card too when they turned that on.
-    assert "buttons" not in DRIVER_VOICE_RULES
+    # There are no cards on the screen to talk about.
+    assert "A screen task has no approval cards" in DRIVER_VOICE_RULES
 
 
 # --- a bounded driver turn (god mode plan 7, task 2) -----------------------------------

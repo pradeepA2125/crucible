@@ -1,8 +1,8 @@
 """What the user hears at the end of a run.
 
 A model can claim it sent something it didn't. In drive mode the summary is therefore checked
-against the records of what was carried out: code names every approved step itself, and a claim
-that no step can have brought about is never repeated."""
+against the records of what was carried out: code says what was sent, and a claim that no step can
+have brought about is never repeated."""
 from __future__ import annotations
 
 import re
@@ -21,7 +21,7 @@ _HINDRANCES = {"covered or out of view": "it was covered or out of view",
                "switched off": "it was switched off",
                "isn't there any more": "it was no longer there"}
 
-NEEDS_APPROVAL: frozenset[Effect] = frozenset({"outward", "destructive"})
+NEEDS_COUNTDOWN: frozenset[Effect] = frozenset({"outward", "destructive"})
 # Hedged: in an app in another language a button that sends can look like any other.
 NOTHING_SENT = "As far as I can tell, nothing was sent or deleted."
 _DRAFT_AFTER = "The text I typed after that was not sent, as far as I can tell."
@@ -29,8 +29,7 @@ _DRAFT_ITSELF = "That text was not sent, as far as I can tell."
 _DRAFT_BEFORE = "The text I typed was not sent, as far as I can tell."
 _DRAFT_UNKNOWN = "I can't tell whether the text I typed was sent."
 _NOT_KNOWN = "I can't tell whether anything was sent."
-_CHECK_IT = "Please check that it went out."
-_CHECK_THEM = "Please check what was sent."
+_CHECK_IT = "I can't see it in the chat yet, so please check that it went out."
 _NOT_SENT = "As far as I can tell, nothing was sent."
 CLAIM_CORRECTION = (
     "Not finished yet: your summary can be heard as if something was sent, posted, shared, "
@@ -174,9 +173,9 @@ _DOUBTS = {"done": "", "no_change": ", but I saw nothing change",
 
 
 def sent_steps(actions: Sequence[ActionRecord]) -> list[ActionRecord]:
-    """Those that need an approval and were carried out, or may have been."""
+    """Those with a consequence that were carried out, or may have been."""
     return [action for action in actions
-            if action.effect in NEEDS_APPROVAL and action.result in _DOUBTS]
+            if action.effect in NEEDS_COUNTDOWN and action.result in _DOUBTS]
 
 
 def _without_retried_typing(
@@ -188,42 +187,6 @@ def _without_retried_typing(
             later.result == "done" and later.step > step.step and later.field_id == step.field_id
             for later in actions)
     return [step for step in steps if not is_settled(step)]
-
-
-def _approved_sentence(
-    steps: Sequence[ActionRecord], shown_as_sent: Collection[int], unproven: Collection[int],
-) -> str:
-    """In the order in which they happened, so what nobody was asked about is told apart by
-    name. `unproven` are the sends that no chat showed."""
-    said: list[str] = []
-    was_unasked: bool | None = None
-    for step in steps[:_MAX_NAMED_STEPS]:
-        is_unasked = step.approved_by == "setting"
-        if is_unasked is was_unasked:
-            how = "I also"
-        else:
-            how = "I" if is_unasked else "With your approval I"
-        what = (f"sent a message in {step.app}" if step.step in shown_as_sent
-                else f"{_what(step)}{_DOUBTS[step.result]}")
-        said.append(f"{how} {what}.{f' {_CHECK_IT}' if step.step in unproven else ''}")
-        was_unasked = is_unasked
-    more = steps[_MAX_NAMED_STEPS:]
-    if more:
-        said.append(_and_more(len(more), sum(step.approved_by == "setting" for step in more)))
-        if any(step.step in unproven for step in more):
-            said.append(_CHECK_THEM)
-    return " ".join(said)
-
-
-def _and_more(count: int, unasked: int) -> str:
-    what = f"{count} more{'' if unasked else ' approved'} step{'s' if count > 1 else ''}"
-    if not unasked:
-        how = ""
-    elif unasked == count:
-        how = ""
-    else:
-        how = f", {unasked} of them without a card"
-    return f"{what} came after that{how}."
 
 
 def _sends(step: ActionRecord, *, has_draft: bool) -> Sent:
@@ -280,7 +243,7 @@ def is_unbacked_claim(
     summary: str, actions: Sequence[ActionRecord], *, drafted_at: int | None,
     addresses_opened: Collection[int] = (), shown_as_sent: Collection[int] = (),
 ) -> bool:
-    """Whether a text claims something that no approved step can have done. `drafted_at` is the
+    """Whether a text claims something that no step can have done. `drafted_at` is the
     step that last typed a text that could be sent; `addresses_opened` are the steps that
     pressed Return in an address bar."""
     steps = sent_steps(actions)
@@ -332,21 +295,29 @@ def finished_summary(
     elif sent != "yes" and any(
             _SENDS.fullmatch(claim) for part in dropped for claim in _claims(part)):
         hedge = _NOT_SENT if sent == "no" else _NOT_KNOWN
-    lead = _approved_sentence(steps, shown_as_sent, unproven)
-    is_one_message = len(steps) == 1 and steps[0].step in shown_as_sent
-    if is_one_message:
-        lead = _sent_sentence(steps[0])
     told, is_joined = _without_the_press(kept, steps)
-    if is_joined and is_one_message:
-        lead = f"{lead[:-1]}:"
-    elif is_joined:
+    if is_joined:
         told[0] = told[0][0].upper() + told[0][1:]
+    # What the model tells about any other step is enough: a claim without a step is gone by now.
+    named = [step for step in steps if step.step in unproven or step.step in shown_as_sent]
+    lead = _said_of(named or ([] if told else steps), shown_as_sent, unproven)
     return spoken(" ".join(part for part in (lead, hedge, *told) if part))
 
 
-def _sent_sentence(step: ActionRecord) -> str:
-    return (f"I sent it in {step.app}." if step.approved_by == "setting"
-            else f"I sent it in {step.app}, with your approval.")
+def _said_of(
+    steps: Sequence[ActionRecord], shown_as_sent: Collection[int], unproven: Collection[int],
+) -> str:
+    """What code knows about these steps, in the order in which they happened."""
+    if steps and all(step.step in shown_as_sent for step in steps):
+        return "Sent." if len(steps) == 1 else f"I sent {len(steps)} messages."
+    said = [(f"I sent a message in {step.app}." if step.step in shown_as_sent
+             else f"I {_what(step)}{_DOUBTS[step.result]}."
+             + (f" {_CHECK_IT}" if step.step in unproven else ""))
+            for step in steps[:_MAX_NAMED_STEPS]]
+    more = len(steps) - _MAX_NAMED_STEPS
+    if more > 0:
+        said.append(f"{more} more step{'s' if more > 1 else ''} came after that.")
+    return " ".join(said)
 
 
 def _without_the_press(
@@ -371,8 +342,8 @@ def ended_summary(
     steps = _without_retried_typing(sent_steps(actions), actions)
     if not steps:
         return sentence
-    approved = _approved_sentence(steps, shown_as_sent, _unproven_sends(
+    before = _said_of(steps, shown_as_sent, _unproven_sends(
         steps, drafted_at, addresses_opened, shown_as_sent))
-    if not approved.startswith("I "):
-        approved = approved[0].lower() + approved[1:]
-    return spoken(f"{sentence} Before that, {approved}")
+    if before == "Sent.":
+        before = "I sent the message."
+    return spoken(f"{sentence} Before that, {before}")

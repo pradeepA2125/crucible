@@ -162,7 +162,7 @@ func refuseDriving(_ id: String, _ sentence: String) {
 }
 
 func drive(_ id: String, _ state: DriveState) {
-    // For `resting` too: Esc must be seen while a card waits, and `resume` goes on to acting from there.
+    // For `resting` too: Esc must be seen then as well, and `resume` goes on to acting from there.
     // So whenever the state isn't `off`, the monitor runs.
     if state != .off {
         guard AXIsProcessTrusted() else { return refuseDriving(id, Observer.permissionError) }

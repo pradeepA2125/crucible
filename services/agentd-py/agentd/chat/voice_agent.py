@@ -18,28 +18,18 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from agentd.chat.conversation import TransportSource
 from agentd.chat.models import ChatMessage, is_screen_message, is_voice_message
-from agentd.driver.voice_screen import ON_IT_TEXT, how_it_stands, sends_to_a_card
-from agentd.private_call import error_kinds, is_private_call, private_call
+from agentd.driver.voice_screen import ON_IT_TEXT
+from agentd.private_call import error_kinds, is_private_call
 from agentd.providers.plan_access import PlanUnsupportedCapability, ProviderAccessStopped
 from agentd.providers.reasoning_effort import EFFORT_OVERRIDE
 from agentd.providers.side_calls import low_effort, record_usage, small_plan_model
 from agentd.providers.usage import USAGE_OWNER
 from agentd.reasoning.react_common import accepts_kwarg
-from agentd.screen.effects import CardKind
-from agentd.screen.meaning import (
-    MEANING_SCHEMA,
-    MEANING_SYSTEM,
-    MEANING_TIMEOUT_SEC,
-    Meaning,
-    meaning_of,
-    meaning_payload,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -51,15 +41,11 @@ VOICE_IDLE_STEER_TEXT = "That work has already finished. Should I start a new ta
 
 _TURNS = ("complete", "cut_off", "thinking")
 _ACTIONS = ("listen", "reply", "clarify", "start_task", "steer")
-# What the user wants changed about the message on a card. Never the model's own choice of action.
-CHANGE_CARD = "change_card"
 _SAY_MAX_CHARS = 400
 # Haiku answers in ~1.4 s; gpt-6-luna on the ChatGPT plan took 5.1-7.7 s live (2026-11-11),
 # where an 8 s limit failed turns that would have been answered. The desktop host gives up
 # at 15 s, so this stays under it.
 VOICE_DECIDE_TIMEOUT_SEC = 12.0
-# How long an answer to a card that may go on ("Yes, and") waits for the decision that tells.
-UNFINISHED_WAIT_SEC = 2.0
 _BASIS_MAX_CHARS = 2000
 VOICE_WHICH_CHANGE_TEXT = "Which change should I make?"
 # Words that only point at something said earlier ("do it", "yeah, go ahead", "yes please").
@@ -75,20 +61,6 @@ _GENERIC_WORDS = _REFERENTIAL_WORDS | frozenset({
     "change", "changes", "thing", "things", "stuff", "idea", "plan", "those", "these", "them",
     "is", "was", "be", "as", "so", "all", "there", "here", "its", "it's",
 })
-VOICE_CHANGE_CARD_TEXT = "I'll change it."
-# No sentence said around a card holds a word that answers one, nor asks anything: the microphone
-# may pick up its last word, and the next yes would be for the question.
-VOICE_CANNOT_CHANGE_TEXT = "I can't change this step. The card is still open."
-# What is open while an approval card waits, by its kind: nothing the card says.
-VOICE_WAITING: dict[CardKind, str] = {
-    "send": "The message is waiting for you.",
-    "delete": "The deletion is waiting for you.",
-    "replace": "The new text is waiting for you.",
-    "share": "The sharing step is waiting for you.",
-    "buy": "The payment is waiting for your click.",
-    "other": "The next step is waiting for you.",
-}
-VOICE_WAITING_FOR_CLICK = "The next step is waiting for your click."
 _HISTORY_ENTRIES = 12
 _HISTORY_ENTRY_CHARS = 1200
 # The latest agent answer is what "explain that" and "what are the issues" are about.
@@ -153,15 +125,6 @@ _DECIDE_SYSTEM = (
     "messages.\n"
     + _DECIDE_CLOSING
 )
-# For words that are no answer to the open card, or that began before it. There is no action that
-# answers a card, so whatever the model returns, it can't.
-_CARD_RULE = (
-    "An approval card is open on the user's screen, and what they just said has not answered it. "
-    "If they ask what is going on, or seem to answer the card, choose reply and say \"{waiting}\" "
-    "Never say that it was approved, or that you can't see the screen. Ask nothing, not even when "
-    "final_call is true: their answer would be taken for one to the card. Never say the words yes "
-    "and no yourself.\n"
-)
 # Sent only on the final question: Haiku ignored the same rule in the system prompt live.
 _FINAL_CALL_INSTRUCTION = (
     "They have been quiet for a while; this is the final call. If the turn is complete, act "
@@ -190,21 +153,6 @@ class VoiceAgentUnavailable(Exception):
     """No provider, a timeout, or a reply the voice agent could not use."""
 
 
-@dataclass(frozen=True)
-class OpenCard:
-    """God mode's approval card that waits for the user."""
-
-    id: str
-    kind: CardKind
-    needs_click: bool = False  # a spoken yes doesn't count
-
-    @property
-    def waiting(self) -> str:
-        """What is said about it while it is open."""
-        is_named = self.kind == "buy" or not self.needs_click
-        return VOICE_WAITING[self.kind] if is_named else VOICE_WAITING_FOR_CLICK
-
-
 @dataclass
 class VoiceContext:
     utterance: str
@@ -214,10 +162,6 @@ class VoiceContext:
     progress: dict[str, object] | None  # None when no coding turn is running
     project: str = ""  # the open project's folder name
     model_override: str = ""  # the user's voice model choice for this provider, "" = automatic
-    card: OpenCard | None = None
-    # The card that was showing when they began to speak, "" for none. It may have closed since,
-    # and another may be open.
-    spoken_to: str = ""
     # God mode only: how the screen task stands (driver/voice_screen.py). "" elsewhere.
     screen: str = ""
 
@@ -230,12 +174,6 @@ class VoiceDecision:
     request: str
     # The quoted exchange the request rests on; "" when it needs none.
     basis: str = ""
-    # What words said to a card mean for it. None when they were said to none, or nobody could tell.
-    meaning: Meaning | None = None
-    # They were for the card alone, so they are not kept in the conversation.
-    is_card_answer: bool = False
-
-
 def _timeout(name: str, default: float) -> float:
     raw = os.environ.get(name, "")
     try:
@@ -278,13 +216,11 @@ def _normalize(raw: dict[str, object], ctx: VoiceContext) -> VoiceDecision:
     action = str(action)
     if turn != "complete":
         action = "listen"
-    # With a card open nothing is asked here: what is waiting is said instead.
-    fallback = ("reply", ctx.card.waiting) if ctx.card is not None else None
     # God mode's requests go to a conversation that knows what was asked and can ask back, so a
     # bare "yes" or a correction that comes too late is passed on instead of asked about here.
-    is_passed_on = bool(ctx.screen) and ctx.card is None
+    is_passed_on = bool(ctx.screen)
     if ctx.final_call and action == "listen":
-        action, say = fallback or ("clarify", say or VOICE_CHECKIN_TEXT)
+        action, say = "clarify", say or VOICE_CHECKIN_TEXT
     if ctx.progress is not None and action == "start_task":
         action = "steer"
     elif ctx.progress is None and action == "steer" and is_passed_on:
@@ -296,12 +232,10 @@ def _normalize(raw: dict[str, object], ctx: VoiceContext) -> VoiceDecision:
         request = ctx.utterance
     if (action in ("start_task", "steer") and not is_passed_on
             and _unresolved_reference(ctx.utterance, request)):
-        action, say = fallback or ("clarify", VOICE_WHICH_CHANGE_TEXT)
+        action, say = "clarify", VOICE_WHICH_CHANGE_TEXT
     if action in ("reply", "clarify") and not say:
-        action, say = fallback or ("clarify", VOICE_CHECKIN_TEXT)
+        action, say = "clarify", VOICE_CHECKIN_TEXT
     is_work = action in ("start_task", "steer")
-    if is_passed_on and (is_work or action == "reply") and sends_to_a_card(say):
-        say = ON_IT_TEXT if is_work else how_it_stands(ctx.screen)
     if ctx.screen and is_work and not say:
         say = ON_IT_TEXT  # a turn that only starts a screen task says nothing itself
     if action not in ("start_task", "steer"):
@@ -440,71 +374,7 @@ class VoiceAgent:
         finally:
             EFFORT_OVERRIDE.reset(effort)
 
-    async def meaning(self, thread_id: str, utterance: str, kind: CardKind,
-                      model_override: str = "") -> Meaning:
-        """What these words mean as an answer to an approval card of this kind. Asked once."""
-        started = time.monotonic()
-        with private_call():
-            try:
-                raw, model = await asyncio.wait_for(self._call(
-                    thread_id, "generate_json", model_override, schema_name="card_answer",
-                    schema=MEANING_SCHEMA, system_instructions=MEANING_SYSTEM,
-                    user_payload=meaning_payload(utterance, kind)), MEANING_TIMEOUT_SEC)
-            except TimeoutError as exc:
-                raise VoiceAgentUnavailable("the voice model did not answer in time") from exc
-        meaning = meaning_of(raw)
-        if meaning is None:
-            raise VoiceAgentUnavailable("the voice model gave no meaning")
-        logger.info("[voice] an answer to a card: %s model=%s ms=%d", meaning, model,
-                    (time.monotonic() - started) * 1000)
-        return meaning
-
     async def decide(self, thread_id: str, ctx: VoiceContext) -> VoiceDecision:
-        if ctx.spoken_to:
-            return await self._decide_at_card(thread_id, ctx)
-        if ctx.card is not None:
-            # What is said about a card may repeat what it shows.
-            with private_call():
-                return await self._decide_in_time(thread_id, ctx)
-        return await self._decide_in_time(thread_id, ctx)
-
-    async def _decide_at_card(self, thread_id: str, ctx: VoiceContext) -> VoiceDecision:
-        """What the words mean for the card, or the normal decision when they are no answer to it.
-        Both are asked at once, so that neither costs an extra second. The tokens of the one that
-        is cancelled are not counted: a provider reports them only at the end."""
-        card = ctx.card if ctx.card is not None and ctx.card.id == ctx.spoken_to else None
-        with private_call():
-            normal = asyncio.create_task(self._decide_in_time(thread_id, ctx))
-        try:
-            try:
-                meaning = await self.meaning(thread_id, ctx.utterance,
-                                             card.kind if card is not None else "other",
-                                             ctx.model_override)
-            except VoiceAgentUnavailable as exc:
-                logger.warning("[voice] an answer to a card was not understood: %s", exc)
-                return VoiceDecision("complete", "reply", "", "", is_card_answer=True)
-            if meaning == "other":
-                return replace(await normal, meaning=meaning)
-            if meaning in ("unsure", "change") and not ctx.final_call:
-                # "Yes, and" goes on. A clear answer never waits for this.
-                with suppress(VoiceAgentUnavailable, TimeoutError):
-                    unfinished = await asyncio.wait_for(normal, UNFINISHED_WAIT_SEC)
-                    if unfinished.turn != "complete":
-                        return replace(unfinished, meaning=meaning)
-            if meaning != "change":
-                return VoiceDecision(
-                    "complete", "reply", "", "", meaning=meaning, is_card_answer=True)
-            if card is not None and card.kind != "send":
-                return VoiceDecision("complete", "reply", VOICE_CANNOT_CHANGE_TEXT, "",
-                                     meaning=meaning, is_card_answer=True)
-            # Whether that card is still open is known only at the commit.
-            return VoiceDecision("complete", CHANGE_CARD, VOICE_CHANGE_CARD_TEXT, "",
-                                 meaning=meaning)
-        finally:
-            normal.cancel()
-            await asyncio.gather(normal, return_exceptions=True)
-
-    async def _decide_in_time(self, thread_id: str, ctx: VoiceContext) -> VoiceDecision:
         timeout = _timeout("CRUCIBLE_VOICE_DECIDE_TIMEOUT_SEC", VOICE_DECIDE_TIMEOUT_SEC)
         started = time.monotonic()
         try:
@@ -514,11 +384,6 @@ class VoiceAgent:
             raise VoiceAgentUnavailable(
                 f"the voice model did not answer in {timeout:g}s") from exc
         ms = (time.monotonic() - started) * 1000
-        if is_private_call():
-            logger.info(
-                "[voice] decide model=%s turn=%s action=%s ms=%d silence_ms=%d final=%s, about a "
-                "card", model, decision.turn, decision.action, ms, ctx.silence_ms, ctx.final_call)
-            return decision
         logger.info(
             "[voice] decide model=%s turn=%s action=%s ms=%d silence_ms=%d final=%s heard=%r "
             "say=%r request=%r", model, decision.turn, decision.action, ms, ctx.silence_ms,
@@ -532,16 +397,12 @@ class VoiceAgent:
             "project": ctx.project}
         if ctx.screen:
             payload["screen"] = ctx.screen
-        if ctx.final_call and ctx.card is None:
+        if ctx.final_call:
             payload["instruction"] = _FINAL_CALL_INSTRUCTION
-        system = self._decide_system
-        if ctx.card is not None:
-            system = (system.removesuffix(_DECIDE_CLOSING)
-                      + _CARD_RULE.format(waiting=ctx.card.waiting) + _DECIDE_CLOSING)
         for attempt in range(2):
             raw, model = await self._call(
                 thread_id, "generate_json", ctx.model_override, schema_name="voice_decision",
-                schema=VOICE_DECISION_SCHEMA, system_instructions=system,
+                schema=VOICE_DECISION_SCHEMA, system_instructions=self._decide_system,
                 user_payload=payload)
             try:
                 if not isinstance(raw, dict):

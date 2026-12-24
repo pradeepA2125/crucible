@@ -55,21 +55,10 @@ export function isPlaybackEcho(text: string, playback: string | undefined): bool
   return heard.length >= 2 && ` ${words(playback).join(" ")} `.includes(` ${heard.join(" ")} `);
 }
 
-/** Speech recognizers can describe a sound even when nobody said anything. */
-export function spokenMessage(text: string, playback?: string): string {
-  return isPlaybackControl(text, playback !== undefined) ? "" : wordsForCard(text, playback);
-}
-
-/** The longest repeat of an open question that may be the user's own answer ("send it"). */
-const MAX_ANSWER_WORDS = 3;
-
-/** What was said while an approval card was on the screen. Only what repeats Crucible's own voice,
- *  or asks it to be quiet, is left out: "stop" and "okay" may answer the card, also over its voice.
- *  `isOpenQuestion`: that voice asked something that isn't the card's. A yes is then only asked
- *  about, so a short repeat may pass: an echo costs a question, and an answer isn't lost. */
-export function wordsForCard(text: string, playback?: string, isOpenQuestion = false): string {
+/** Speech recognizers can describe a sound even when nobody said anything. `isStoppable`: Crucible
+ *  works in the user's apps, so "stop" is for that work and not only for its voice. */
+export function spokenMessage(text: string, playback?: string, isStoppable = false): string {
   const trimmed = text.trim();
-  if (isOpenQuestion && words(trimmed).length <= MAX_ANSWER_WORDS) playback = undefined;
-  return !words(trimmed.replace(soundAnnotations, " ")).length || isPlaybackControl(trimmed, false)
+  return !words(trimmed.replace(soundAnnotations, " ")).length || isPlaybackControl(trimmed, playback !== undefined && !isStoppable)
     || isPlaybackEcho(trimmed, playback) ? "" : trimmed;
 }

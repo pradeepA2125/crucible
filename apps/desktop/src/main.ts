@@ -52,8 +52,8 @@ import { createProjectHost } from "./host.js";
 import { DriverBridge } from "./driver/bridge.js";
 import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
 import { UserPresence } from "./screen/presence.js";
-import { driverHandlerFor, driverProjects, enableGodMode, talkKeyPorts, voiceCardFor } from "./driver/wiring.js";
-import { ScreenWindows, panelNative, panelOptions } from "./screen-windows.js";
+import { driverHandlerFor, driverProjects, enableGodMode, talkKeyPorts, voiceScreenTaskFor } from "./driver/wiring.js";
+import { StripWindow, panelNative, panelOptions } from "./strip-window.js";
 import { ScreenHelper, screenHelperPath, type ScreenHelperEvent, type UserInputKind } from "./screen/helper.js";
 import { TalkKey } from "./screen/talk-key.js";
 import { LineWorker } from "./voice/workers.js";
@@ -87,8 +87,8 @@ const talkKey = new TalkKey({
 });
 const userPresence = new UserPresence();
 const screenOfDriver = () => driverId ? pool.get(driverId)?.screenControl : undefined;
-/** The strip and the approval card, while god mode operates an app. */
-let screenWindows: ScreenWindows | undefined;
+/** The strip, while god mode operates an app. */
+let stripWindow: StripWindow | undefined;
 let driverId: string | undefined, driverPath: string | undefined, beforeDriver: string | undefined;
 /** The main window's last reported layout and the document that reported it. A document
  *  that reports none (Settings, Setup) gets the whole window, never another page's layout. */
@@ -171,7 +171,7 @@ const openExternal = async (raw: string) => { const url = externalURL(raw); if (
 app.on("web-contents-created", (_event, contents) => guardContents(contents, openExternal));
 const theme = () => normalizeThemeSettings({ appearance: meta.get("crucible.appearance"), accent: meta.get("crucible.accent") });
 const themeMessage = () => { const value = theme(); return { type: "themeChanged", ...value, host: "desktop", configuredAppearance: value.appearance, appearance: value.appearance === "vscode" ? nativeTheme.shouldUseDarkColors ? "dark" : "light" : value.appearance }; };
-const postTheme = () => { post(themeMessage()); inspectors?.broadcastTheme(); lifecycleWindow?.broadcastTheme(); godModeView?.broadcastTheme(); screenWindows?.broadcastTheme(); };
+const postTheme = () => { post(themeMessage()); inspectors?.broadcastTheme(); lifecycleWindow?.broadcastTheme(); godModeView?.broadcastTheme(); stripWindow?.broadcastTheme(); };
 function restoreMainWindow():void {if(process.platform==="darwin"&&app.isReady())app.show();window?.show();window?.focus();}
 const transitions = new LifecycleTransitions();
 let awakeBlocker: number | undefined, suspended = false;
@@ -359,7 +359,7 @@ function loadHost(id:string,root:string,profile:string,log:(text:string)=>void):
         ...(!app.isPackaged && process.env.CRUCIBLE_DEV_RUNTIME && isAbsolute(process.env.CRUCIBLE_DEV_RUNTIME)?{runtimeDir:process.env.CRUCIBLE_DEV_RUNTIME}:{}),
         ...(app.isPackaged?{runtimeDir:join(app.getPath("userData"),"runtime"),provisionRuntime:async(deps,progress)=>{await pool.pauseIdleForInstall(id=>registry.get(id).name);return provisioner.install(deps,progress);}}:{}),
         screenHelper:onEvent=>openScreenHelper(id===driverId?(event,input)=>{talkKey.helperEvent(event);onEvent(event,input);}:onEvent),
-        ...(id===driverId&&screenWindows?{screenSurface:screenWindows,...userPresence.ports(),isHoldToTalk:()=>godModePreferences.read().microphone==="hold"}:{}),
+        ...(id===driverId&&stripWindow?{screenSurface:stripWindow,isUserThere:()=>userPresence.isThere}:{}),
         canStartRuntime:()=>{if(provisioner.busy || closing)throw new Error("Wait for runtime installation or shutdown to finish before starting a backend.");},
         resources:__dirname,encryption:safeStorage,
         post:message=>{if(projectReplyAllowed(pool.isSelected(id) && host===selectedHost,closing,message.type))post(message);},viewIdentity:()=>slot.viewId,
@@ -445,11 +445,11 @@ ipcMain.handle(VOICE_REQUEST, async (event, raw: unknown) => {
     return { error: error instanceof Error && error.name !== "ZodError" ? error.message : "Invalid local voice request." };
   }
 });
-ipcMain.handle(CHANNEL.bootstrap, event => { if (screenWindows?.owns(event.sender.id)) return screenWindows.bootstrap(event); if (godModeView?.owns(event.sender.id)) return godModeView.bootstrap(event); if (lifecycleWindow?.owns(event.sender.id)) return lifecycleWindow.bootstrap(event); if (inspectors?.owns(event.sender.id)) return inspectors.bootstrap(event); sender(event); return { ...context }; });
+ipcMain.handle(CHANNEL.bootstrap, event => { if (stripWindow?.owns(event.sender.id)) return stripWindow.bootstrap(event); if (godModeView?.owns(event.sender.id)) return godModeView.bootstrap(event); if (lifecycleWindow?.owns(event.sender.id)) return lifecycleWindow.bootstrap(event); if (inspectors?.owns(event.sender.id)) return inspectors.bootstrap(event); sender(event); return { ...context }; });
 ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
   if (lifecycleWindow?.owns(event.sender.id)) return lifecycleWindow.handle(event, raw);
   // Also while closing: Stop must keep working until the task has ended.
-  if (screenWindows?.owns(event.sender.id)) return screenWindows.handle(event, raw);
+  if (stripWindow?.owns(event.sender.id)) return stripWindow.handle(event, raw);
   if (godModeView?.owns(event.sender.id)) { if(closing)return {error:"Crucible is closing."}; return godModeView.handle(event, raw); }
   if (inspectors?.owns(event.sender.id)) { if(closing)return {error:"Crucible is closing."}; return inspectors.handle(event, raw); }
   let validSender = false;
@@ -553,10 +553,8 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
       if(payload.type==="desktop/godModeSettingsChange"){
         try{await godModePreferences.change({microphone:payload.microphone as GodModeChoices["microphone"]|undefined});}
         catch(failure){console.error("[god mode] a setting could not be saved:",failure);}
-        // Also after a failure: "click" and "hold" count without being saved, and must end a countdown
-        // and close the microphone.
+        // Also after a failure: "hold" counts without being saved, and must close the microphone.
         if(payload.microphone!==undefined)godMode?.microphoneChanged();
-        driver?.screenControl.voiceChoicesChanged();
         // Answered here, because the reads below can take seconds and the switch waits for this.
         if(requestCurrent())post({type:"desktop/godModeChoices",...godModePreferences.read()});
         return{};
@@ -704,7 +702,7 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
 });
 app.on("before-quit", event => {
   if(closed)return;event.preventDefault();
-  if(systemShutdown){screenOfDriver()?.userLeft();void voice?.end();void finishQuit();return;}
+  if(systemShutdown){void screenOfDriver()?.stop();void voice?.end();void finishQuit();return;}
   if(closing)return;closing=true;godMode?.leave();voice?.end();projectOpenGeneration++;openingLease=undefined;opening=false;
   if(!lifecycleWindow){void finishQuit();return;}
   restoreMainWindow();
@@ -717,27 +715,26 @@ app.on("before-quit", event => {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", restoreMainWindow);
-  // Every window of ours, the approval card too: without Accessibility only they see the talk key.
+  // Every window of ours, the strip too: without Accessibility only they see the talk key.
   app.on("web-contents-created", (_event, contents) => { contents.on("before-input-event", (_input, input) => { talkKey.windowInput(input); }); });
   app.on("browser-window-blur", () => { talkKey.windowBlurred(); });
   void app.whenReady().then(async () => {
     // Electron 45 declarations omit the documented shutdown Event argument.
     (powerMonitor as import("node:events").EventEmitter).on("shutdown", (event?:Electron.Event) => {
-      // First: nobody could cancel a spoken approval any more, and the rest can take seconds.
-      event?.preventDefault();screenOfDriver()?.userLeft();void voice?.end();systemShutdown=true;closing=true;projectOpenGeneration++;openingLease=undefined;opening=false;lifecycleWindow?.close();releaseAwake();
+      // First: nobody could stop a message any more, and the rest can take seconds.
+      event?.preventDefault();void screenOfDriver()?.stop();void voice?.end();systemShutdown=true;closing=true;projectOpenGeneration++;openingLease=undefined;opening=false;lifecycleWindow?.close();releaseAwake();
       // OS logout has a bounded grace period; no interactive preview can delay it forever.
       const deadline=setTimeout(()=>{console.error("OS shutdown grace expired; cleanup could not be verified.");closed=true;app.quit();},16000);
       deadline.unref();
       void finishQuit();
     });
     powerMonitor.on("suspend",()=>{voice?.end("The Mac went to sleep.");suspended=true;transitions.reset();releaseAwake();});
-    // The key-up of a key held now may never be seen, and nobody could cancel a countdown.
-    const letGo=()=>{talkKey.letGo();screenOfDriver()?.userLeft();},power=powerMonitor as import("node:events").EventEmitter;
+    // The key-up of a key held now may never be seen.
+    const letGo=()=>{talkKey.letGo();},power=powerMonitor as import("node:events").EventEmitter;
     power.on("suspend",letGo);
-    // Away before the countdown ends, so that the card shown then offers no voice.
     for(const [left,back] of [["lock-screen","unlock-screen"],["user-did-resign-active","user-did-become-active"]] as const){
       power.on(left,()=>{userPresence.left(left);letGo();});
-      power.on(back,()=>{userPresence.back(left);screenOfDriver()?.voiceChoicesChanged();});
+      power.on(back,()=>{userPresence.back(left);});
     }
     powerMonitor.on("resume",()=>{suspended=true;transitions.reset();void pool.refresh().then(values=>{suspended=false;updateLifecycle(values);});});
     meta = new JsonState(join(app.getPath("userData"), "preferences.json"));
@@ -770,13 +767,13 @@ else {
       const feed=new GodModeFeed({projects,admission:project=>bridge.admission(project),now:Date.now});
       enableGodMode({isDriver,handle:(op,args)=>bridge.handle(op,args),
         observe:(op,args,ok)=>{feed.noteOp(op,args);godMode?.observed(op,ok);}});
-      screenWindows=new ScreenWindows({
-        create:kind=>panelNative(new BrowserWindow(panelOptions(kind,{...WINDOW_SECURITY,preload:join(__dirname,"preload.cjs"),session:session.fromPartition("persist:crucible-desktop"),devTools:!app.isPackaged}))),
+      stripWindow=new StripWindow({
+        create:()=>panelNative(new BrowserWindow(panelOptions({...WINDOW_SECURITY,preload:join(__dirname,"preload.cjs"),session:session.fromPartition("persist:crucible-desktop"),devTools:!app.isPackaged}))),
         control:screenOfDriver,
         theme:themeMessage,cursor:()=>screen.getCursorScreenPoint(),workAreaAt:point=>screen.getDisplayNearestPoint({x:Math.round(point.x),y:Math.round(point.y)}).workArea,
         log:text=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600}),
       });
-      const displaysChanged=()=>screenWindows?.displaysChanged();
+      const displaysChanged=()=>stripWindow?.displaysChanged();
       screen.on("display-added",displaysChanged);screen.on("display-removed",displaysChanged);screen.on("display-metrics-changed",displaysChanged);
       godModeView=new GodModeView({
         create:()=>{
@@ -813,7 +810,7 @@ else {
         every:(ms,run)=>{const timer=setInterval(run,ms);return()=>clearInterval(timer);},
         log:text=>appendFileSync(join(profile,"runtime.log"),text,{mode:0o600}),
         // Announcements go through god mode's own voice session only, never a conversation's.
-        say:(text,isAboutCard)=>voiceOwner.owner()?.scope==="godMode"&&!!voice?.announce(text,isAboutCard),
+        say:text=>voiceOwner.owner()?.scope==="godMode"&&!!voice?.announce(text),
         replying:()=>voiceOwner.owner()?.scope==="godMode"&&!!voice?.replying(),
         onScreen:()=>context.projectId?{projectId:context.projectId,threadId:context.threadId}:null,
         now:Date.now,
@@ -840,7 +837,7 @@ else {
       },
       platform: process.platform,
       architecture: process.arch,
-      card: () => voiceCardFor(voiceOwner.owner()?.scope, screenOfDriver()),
+      screenTask: () => voiceScreenTaskFor(voiceOwner.owner()?.scope, screenOfDriver()),
       thread: async id => {
         // God mode's session belongs to the driver's own conversation, whatever the window shows.
         if (voiceOwner.owner()?.scope === "godMode") {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addsWords, wordsForCard } from "./speechText";
+import { addsWords, spokenMessage } from "./speechText";
 
 describe("addsWords: did the speaker say something new?", () => {
   it.each([
@@ -16,28 +16,14 @@ describe("addsWords: did the speaker say something new?", () => {
   });
 });
 
-describe("wordsForCard", () => {
-  // Every sentence Crucible says around a card.
-  const SAID = ["Should I do what the card says?", "The card has only just come up. Should I do what it says?",
-    "The card has only just come up. Say it again, or use the card.", "I didn't get that. Say it again, or use the card.",
-    "I need your approval. Press “OK”? It's on the card.", "I can't change this step. The card is still open.", "Please use the buttons on the card.", "This might cost money, so it needs your click.",
-    "That card has closed.", "Finish typing your change first.", "The message is waiting for you.", "I'll change it."];
-  it.each(["Yes.", "No.", "Yes, go ahead.", "No, don't.", "Okay.", "Stop.", "Wait.", "Send it.", "Go on.", "Go ahead.", "Do it.", "Don't send it.", "Leave it."])("keeps %j right after any of them", words => {
-    for (const said of SAID) expect(wordsForCard(words, said)).toBe(words);
+describe("spokenMessage", () => {
+  const SAID = "I stopped the music. Shall I stop the task?";
+  it("drops what repeats Crucible's voice, sounds, and a request to be quiet", () => {
+    for (const isStoppable of [false, true])
+      expect([SAID, "stop the task", "(coughs)", "Stop talking."].map(words => spokenMessage(words, SAID, isStoppable))).toEqual(["", "", "", ""]);
   });
-
-  it("drops what repeats them, sounds, and a request to be quiet", () => {
-    for (const said of SAID) expect(wordsForCard(said, said)).toBe("");
-    expect(["(coughs)", "Stop talking.", "the card says"].map(words => wordsForCard(words, SAID[0]))).toEqual(["", "", ""]);
-  });
-
-  it("the last word of any of them is no answer", () => {
-    for (const said of SAID) expect(said).not.toMatch(/\b(?:yes|no|okay|ok|sure|go|stop|wait|approve|approval)\W*$/i);
-  });
-
-  it("keeps a short repeat of an open question, since a yes to it is only asked about", () => {
-    const question = "Do you want me to send it?";
-    expect(["Send it.", "me to send it"].map(words => wordsForCard(words, question, true))).toEqual(["Send it.", ""]);
-    expect(wordsForCard("Send it.", question)).toBe("");
+  it("a bare stop only silences the voice, and is for the work while Crucible works in an app", () => {
+    for (const words of ["Stop.", "Wait.", "Hold on."]) { expect(spokenMessage(words, SAID)).toBe(""); expect(spokenMessage(words, SAID, true)).toBe(words); }
+    expect(spokenMessage("Stop.")).toBe("Stop.");
   });
 });

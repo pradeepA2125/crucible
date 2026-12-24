@@ -1,5 +1,5 @@
 """What an acting step does to the world, decided by code. `outward` and `destructive` steps
-wait for the user's approval, so whatever can't be judged counts as `outward`. The model's own
+are announced before they happen, so whatever can't be judged counts as `outward`. The model's own
 declaration can raise the result and never lower it."""
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from agentd.screen.reading import (
 )
 
 Effect = Literal["read", "write", "outward", "destructive"]
-CardKind = Literal["send", "delete", "replace", "buy", "share", "other"]
+Kind = Literal["send", "delete", "replace", "buy", "share", "other"]
 
 _RANKS: dict[str, tuple[int, Effect]] = {
     "read": (0, "read"), "write": (1, "write"),
@@ -41,7 +41,7 @@ _RANKS: dict[str, tuple[int, Effect]] = {
 @dataclass(frozen=True)
 class LabelRule:
     effect: Effect
-    kind: CardKind
+    kind: Kind
 
 
 _SEND = LabelRule("outward", "send")
@@ -55,13 +55,13 @@ _OPENING = LabelRule("write", "other")
 # Which rule wins when a label matches several, strongest first.
 _PRECEDENCE = (_BUY, _DELETE, _DESTRUCTIVE, _SEND, _SHARE, _OUTWARD, _OPENING)
 
-# The one place that says what a word on a control means: its effect and its card.
+# The one place that says what a word on a control means: its effect and its kind.
 _RULES_BY_WORDS: dict[LabelRule, tuple[str, ...]] = {
     _SEND: ("send", "post", "resend", "tweet"),
     _SHARE: ("share", "invite", "publish", "repost", "retweet", "airdrop", "make public"),
     _OPENING: ("reply", "forward", "comment", "ok", "okay", "yes", "continue", "email",
                "schedule"),
-    # "Submit" may be any form, so the card names the button instead of calling it a message.
+    # "Submit" may be any form, so it isn't called a message.
     _OUTWARD: ("submit", "confirm", "accept", "decline", "maybe", "rsvp",
                "call", "join", "subscribe", "book",
                "agree", "allow", "approve", "sign", "authorize", "authorise", "reserve",
@@ -151,7 +151,7 @@ _COMMAND_WORDS = 8
 _COMMAND_START = 3
 _WEAK_COMMAND_WORDS = 4
 _CONTENT_WORDS = 3
-# The card says "Send this message?" and the like only for a command this short.
+# The strip says "Sending" and the like only for a command this short.
 _CLEAR_COMMAND_WORDS = 3
 
 _WORD = re.compile(r"\d+|[^\W\d_]+(?:'[^\W\d_]+)*")
@@ -422,7 +422,7 @@ class PressTarget:
         return _RANKS[self.effect][0], precedence
 
     @property
-    def kind(self) -> CardKind:
+    def kind(self) -> Kind:
         is_clear = (self.is_command and self.name is not None
                     and len(_words(self.name)) <= _CLEAR_COMMAND_WORDS)
         return self.rule.kind if self.rule and is_clear else "other"
@@ -662,7 +662,7 @@ def has_open_draft(
     What was typed into a search field, an address bar or a field such as "To" or "Subject" is no
     draft: only the message is.
 
-    `draft_app` is the app in which a draft was typed that nothing approved has let go of. A
+    `draft_app` is the app in which a draft was typed that no step has sent or let go of. A
     look at that app without the field, such as a dialog, doesn't show that it is gone."""
     fields = [(field_key(element), read_field(observation, element))
               for element in observation.elements
@@ -803,7 +803,7 @@ def _key_effect(
 
 def may_end_a_draft(step: Mapping[str, object], observation: Observation) -> bool:
     """Whether a press or key clearly sends, submits, posts, buys or deletes: by the name of the
-    button, or as Return in a text field. In doubt it doesn't, which only costs a card more."""
+    button, or as Return in a text field. In doubt it doesn't, which only costs a countdown more."""
     if step.get("type") == "press":
         control = element_by_id(observation, step.get("element_id"))
     else:

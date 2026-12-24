@@ -6,13 +6,13 @@ import logging
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal, TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.reasoning.react_common import assistant_turn
-from agentd.screen.cards import ApprovalCard
+from agentd.screen.consequence import Consequence
 from agentd.screen.effects import Effect
 from agentd.screen.prompts import Element, Observation, ScreenMode, one_line
 from agentd.trust.config import is_injection_defense_enabled
@@ -73,8 +73,8 @@ class ActionRecord:
     never a text that was typed.
 
     `result` is one of: done, no_change (sent, and nothing changed), uncertain (no answer, or
-    typing that broke off), rejected, change_requested, secure_field, not_done, or the reason
-    for which the app didn't act."""
+    typing that broke off), secure_field, left_to_user (it may pay), not_repeated, not_done, or
+    the reason for which the app didn't act."""
     step: int
     action: str
     effect: Effect
@@ -84,19 +84,13 @@ class ActionRecord:
     role: str = ""  # the control's; without it the name isn't repeated anywhere (names.py)
     # Of the field typed into. Holds screen text, so it is never logged or said.
     field_id: str = field(default="", compare=False, repr=False)
-    # Empty when it needed no approval or had none. "setting": the user chose not to be asked.
-    approved_by: Literal["", "click", "voice", "setting"] = ""
 
 
 @dataclass
 class StepsSoFar:
-    """What the user decided about the steps for the same words. All tasks for them share it
-    (ScreenTasks), so that starting again can't get around a card."""
-    # Steps carried out after an approval: none of them is done again unasked.
-    approved: list[ApprovalCard] = field(default_factory=list)
-    # The user asked for a change. In "Don't ask" every step is then shown, and approving one
-    # doesn't end that: another text or message could still go out unseen.
-    has_change: bool = False
+    """What was sent, deleted or shared for the same words. All tasks for them share it
+    (ScreenTasks), so that starting again doesn't send a message twice."""
+    done: list[Consequence] = field(default_factory=list)
 
 
 @dataclass
@@ -115,7 +109,6 @@ class ScreenRun:
     unusable_replies: int = 0  # in a row
     host_errors: int = 0  # in a row
     # The rest is for driving.
-    user_changes: list[str] = field(default_factory=list)
     actions: list[ActionRecord] = field(default_factory=list)
     typed: dict[str, str] = field(default_factory=dict)  # by field_key
     last_typed: str | None = None
@@ -138,15 +131,9 @@ class ScreenRun:
     picture: Picture | None = None  # what the model saw when it chose the latest step
     # Of the whole screen, for the next call only.
     screen_pictures: list[str] = field(default_factory=list)
-    # Windows, by app and title, in which the user lets it click on what is only drawn.
-    drawn_windows: set[tuple[str, str]] = field(default_factory=set)
-    # Approvals that no longer counted, by step type, role and name of the control.
+    # Countdowns after which the window had changed, by step type, role and name of the control.
     expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
-    # How often the conversation had changed before a card for this control could be shown.
-    moved_before_asking: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     so_far: StepsSoFar = field(default_factory=StepsSoFar)
-    # As `expired`, in "Don't ask": how often a yes of the check no longer counted.
-    unasked_expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     # The history entries that hold a listing, with what is left of them without it.
     _listings: list[tuple[dict[str, object], str]] = field(default_factory=list)
 

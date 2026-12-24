@@ -1,7 +1,7 @@
 /** Connects god mode's bridge to the app's projects (god mode plan 4), without Electron. */
 import type { ScreenControl } from "../screen/control.js";
 import type { TalkPhase } from "../screen/talk-key.js";
-import type { VoiceCard } from "../voice/host.js";
+import type { VoiceScreenTask } from "../voice/host.js";
 import type { VoiceScope } from "../voice/owner.js";
 import type { Answer, DriverProject } from "./bridge.js";
 
@@ -37,19 +37,15 @@ export function driverProjects(input: WiringInput): DriverProject[] {
   });
 }
 
-/** The approval card for a voice session that is starting. A conversation's own session gets
- *  none, so nothing said there can answer it. */
-export function voiceCardFor(scope: VoiceScope | undefined,
-  control: Pick<ScreenControl, "cardShown" | "openCard" | "hear" | "speechBegan" | "listeningStarted" | "listeningEnded"> | undefined): VoiceCard | undefined {
-  if (scope !== "godMode" || !control) return undefined;
-  return { shown: () => control.cardShown(), open: () => control.openCard(),
-    hear: (id, meaning, words) => control.hear(id, meaning, words), speechBegan: () => control.speechBegan(),
-    listeningStarted: () => control.listeningStarted(), listeningEnded: () => control.listeningEnded() };
+/** The screen task for a voice session that is starting. A conversation's own session gets none, so
+ *  nothing said there can stop it. */
+export function voiceScreenTaskFor(scope: VoiceScope | undefined, control: VoiceScreenTask | undefined): VoiceScreenTask | undefined {
+  return scope === "godMode" ? control : undefined;
 }
 
-interface DriverHost { watchTalkKey(on: boolean): Promise<void>; screenControl: Pick<ScreenControl, "talkKeyDown"> }
+interface DriverHost { watchTalkKey(on: boolean): Promise<void>; screenControl: Pick<ScreenControl, "talkKeyDown" | "talkKeyUp"> }
 
-/** What the talk key reaches: the helper and the countdown of god mode's own project, and `page`,
+/** What the talk key reaches: the helper and the screen task of god mode's own project, and `page`,
  *  god mode's document. The project is looked up each time, as it can be reopened. */
 export function talkKeyPorts(driver: () => DriverHost | undefined, page: (phase: TalkPhase) => void):
 { watch(on: boolean): Promise<void>; post(phase: TalkPhase): void } {
@@ -61,8 +57,9 @@ export function talkKeyPorts(driver: () => DriverHost | undefined, page: (phase:
       else if (on) throw new Error("God mode’s project is not open.");
     },
     post: phase => {
-      // Here too, though the page says it as well: the last second may be running.
-      if (phase === "down") driver()?.screenControl.talkKeyDown();
+      // Here too, though the page says it as well: the last second before a message may be running.
+      const control = driver()?.screenControl;
+      if (phase === "down") control?.talkKeyDown(); else control?.talkKeyUp();
       page(phase);
     },
   };
