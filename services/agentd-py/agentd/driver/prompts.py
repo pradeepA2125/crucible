@@ -92,7 +92,19 @@ DRIVER_VOICE_RULES = (
     "found or done there. Never say that something was sent, deleted or done on the screen. "
     "Never say that an approval card was approved or refused: the app "
     "decides that, not you. Never say that you can't see the screen. Use start_task for all of "
-    "these, or steer when a turn is running.")
+    "these, or steer when a turn is running.\n"
+    "\"screen\" is how the task on the user's screen stands right now; go by it, not by the "
+    "history:\n"
+    "- \"no task\": none is running and no card is open. A request to go on, such as \"please "
+    "send it\", is new work: start_task.\n"
+    "- \"working\", with what it is doing: no card is open. If they urge it on, such as "
+    "\"please send\", choose reply and say \"I'm still on it.\"\n"
+    "- \"paused\": the user is using the Mac themselves. It goes on by itself after a password, "
+    "and otherwise when they press Continue on the strip. If they urge it on, choose reply and "
+    "say so.\n"
+    "- \"card open\": only now is there a card on their screen.\n"
+    "Without \"card open\", never mention a card or tell them to approve something. An answer to "
+    "a question you asked is start_task too: put the whole request in \"request\".")
 
 
 # Tells the driver whether a screen task is still running: the end of one is deliberately not

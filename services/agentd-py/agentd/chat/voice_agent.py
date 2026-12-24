@@ -24,6 +24,7 @@ from typing import Any
 
 from agentd.chat.conversation import TransportSource
 from agentd.chat.models import ChatMessage, is_screen_message, is_voice_message
+from agentd.driver.voice_screen import ON_IT_TEXT, speaks_of_a_card, standing
 from agentd.private_call import error_kinds, is_private_call, private_call
 from agentd.providers.plan_access import PlanUnsupportedCapability, ProviderAccessStopped
 from agentd.providers.reasoning_effort import EFFORT_OVERRIDE
@@ -217,6 +218,8 @@ class VoiceContext:
     # The card that was showing when they began to speak, "" for none. It may have closed since,
     # and another may be open.
     spoken_to: str = ""
+    # God mode only: how the screen task stands (driver/voice_screen.py). "" elsewhere.
+    screen: str = ""
 
 
 @dataclass
@@ -277,22 +280,44 @@ def _normalize(raw: dict[str, object], ctx: VoiceContext) -> VoiceDecision:
         action = "listen"
     # With a card open nothing is asked here: what is waiting is said instead.
     fallback = ("reply", ctx.card.waiting) if ctx.card is not None else None
+    # God mode's requests go to a conversation that knows what was asked and can ask back, so a
+    # bare "yes" or a correction that comes too late is passed on instead of asked about here.
+    is_passed_on = bool(ctx.screen) and ctx.card is None
     if ctx.final_call and action == "listen":
         action, say = fallback or ("clarify", say or VOICE_CHECKIN_TEXT)
     if ctx.progress is not None and action == "start_task":
         action = "steer"
+    elif ctx.progress is None and action == "steer" and is_passed_on:
+        action = "start_task"
     elif ctx.progress is None and action == "steer":
         # The turn it meant to correct has ended: ask, never start work on a correction.
         action, say = "clarify", VOICE_IDLE_STEER_TEXT
     if action in ("start_task", "steer") and not request:
         request = ctx.utterance
-    if action in ("start_task", "steer") and _unresolved_reference(ctx.utterance, request):
+    if (action in ("start_task", "steer") and not is_passed_on
+            and _unresolved_reference(ctx.utterance, request)):
         action, say = fallback or ("clarify", VOICE_WHICH_CHANGE_TEXT)
     if action in ("reply", "clarify") and not say:
         action, say = fallback or ("clarify", VOICE_CHECKIN_TEXT)
+    if is_passed_on and speaks_of_a_card(say):
+        action, say = _without_a_card(action, ctx)
+        request = request or ctx.utterance
     if action not in ("start_task", "steer"):
         basis = ""
     return VoiceDecision(turn=str(turn), action=action, say=say, request=request, basis=basis)
+
+
+def _without_a_card(action: str, ctx: VoiceContext) -> tuple[str, str]:
+    """The action and what to say instead, when the model spoke of a card and none is open."""
+    if action == "listen":
+        return action, ""
+    if action in ("start_task", "steer"):
+        return action, ON_IT_TEXT
+    if (stands := standing(ctx.screen)):
+        return "reply", stands
+    if ctx.final_call:
+        return "clarify", VOICE_CHECKIN_TEXT  # the turn may be half a sentence: start nothing
+    return ("steer" if ctx.progress is not None else "start_task"), ON_IT_TEXT
 
 
 def _words(text: str) -> list[str]:
@@ -516,6 +541,8 @@ class VoiceAgent:
             "utterance": ctx.utterance, "silence_ms": ctx.silence_ms,
             "final_call": ctx.final_call, "history": ctx.history, "progress": ctx.progress,
             "project": ctx.project}
+        if ctx.screen:
+            payload["screen"] = ctx.screen
         if ctx.final_call and ctx.card is None:
             payload["instruction"] = _FINAL_CALL_INSTRUCTION
         system = self._decide_system

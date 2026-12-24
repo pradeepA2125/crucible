@@ -107,6 +107,7 @@ from agentd.driver.earlier_words import earlier_user_words
 from agentd.driver.prompts import SCREEN_ENDED_LINE, screen_running_line
 from agentd.driver.requests import HostRequests
 from agentd.driver.tool_source import CONTENT_READS, SCREEN_STARTED, DriverToolSource
+from agentd.driver.voice_screen import screen_for_voice
 from agentd.instructions.loader import ProjectInstructionsLoader
 from agentd.memory.harness import NO_OP_HARNESS, MemoryHarness
 from agentd.memory.models import ObservedPrompt
@@ -832,7 +833,7 @@ class ChatController:
             history=voice_history(thread.messages),
             progress=self._conversation.active_snapshot(thread_id),
             project=Path(self._workspace_path).name, model_override=voice_model,
-            card=card, spoken_to=card_id)
+            card=card, spoken_to=card_id, screen=self._screen_for_voice(thread_id, card))
         decision = await self._voice.decide(thread_id, ctx)
         decision_id = uuid4().hex
         self._voice_pending[decision_id] = _VoiceDecisionEntry(
@@ -3342,6 +3343,14 @@ class ChatController:
             entry.get("role") == "tool_result" and entry.get("tool") == "operate_screen"
             and SCREEN_STARTED in str(entry.get("content"))
             for entry in thread.controller_conversation_history or [])
+
+    def _screen_for_voice(self, thread_id: str, card: OpenCard | None) -> str:
+        """How the screen task stands at this moment; "" for the coding agent's voice."""
+        if self.screen_tasks is None:
+            return ""
+        return screen_for_voice(
+            self.screen_tasks.view(thread_id), is_card_open=card is not None,
+            is_running=self.screen_tasks.running_seconds() is not None)
 
     def _open_screen_card(self, thread_id: str) -> OpenCard | None:
         view = self.screen_task(thread_id)
