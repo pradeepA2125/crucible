@@ -219,6 +219,7 @@ _HARMLESS_WITHOUT_NAME = _TEXT_ROLES | {"AXDisclosureTriangle"}
 # Some editors have the cursor in one of these instead of in a text field.
 _MAY_BE_EDITORS = frozenset({"AXWebArea", "AXGroup", "AXScrollArea"})
 # Return on one of these opens or renames an item, or runs a search.
+_MAX_LINE_HEIGHT = 60
 _RETURN_IS_LOCAL = frozenset({
     SEARCH_FIELD_ROLE, "AXRow", "AXOutlineRow", "AXCell", "AXTable", "AXOutline", "AXList"})
 _COMMAND = frozenset({"cmd"})
@@ -651,7 +652,7 @@ def press_target(
 
 
 def can_hold_a_draft(observation: Observation, field: Element) -> bool:
-    return (is_editable(field) and not field.secure and not _is_single_line(field)
+    return (is_editable(field) and not field.secure and not _is_single_line(observation, field)
             and not _is_for_finding(observation, field))
 
 
@@ -748,8 +749,21 @@ def can_carry_something_out(address: str) -> bool:
             or len(parts.fragment) > _MAX_FRAGMENT_CHARS or carried > _MAX_PARAMETER_CHARS)
 
 
-def _is_single_line(field: Element) -> bool:
+def _is_table_cell(observation: Observation, field: Element) -> bool:
+    """A field without a name that fills one line of a list or table, such as the name of a new
+    item. A message is written below its list, not in one of its lines."""
+    if field.role not in ("AXTextField", "AXComboBox") or _words(field.label or ""):
+        return False
+    lines = [each for each in elements_around(observation, field)
+             if each.role in _ROW_ROLES | {"AXList", "AXTable", "AXOutline"}]
+    place = place_of(lines[-1]) if lines else None
+    return place is not None and place.height <= _MAX_LINE_HEIGHT
+
+
+def _is_single_line(observation: Observation, field: Element) -> bool:
     """Whether plain Return in it takes an entry or ends the line, and sends no message."""
+    if _is_table_cell(observation, field):
+        return True
     words = set(_words(field.label or ""))
     return (field.role in ("AXTextField", "AXComboBox") and bool(words)
             and not words & _SENDING_FIELD_WORDS)
@@ -773,7 +787,7 @@ def _key_effect(
             is_known = text.is_complete and bool(text.text.strip())
             return ("write" if is_known and not can_carry_something_out(text.text)
                     else "outward")
-        if focused is not None and not chord.modifiers and _is_single_line(focused):
+        if focused is not None and not chord.modifiers and _is_single_line(observation, focused):
             return "write"
         if focused is None or is_editable(focused) or focused.role in _RETURN_IS_LOCAL:
             is_local = focused is not None and focused.role in _RETURN_IS_LOCAL
@@ -827,7 +841,8 @@ def _type_effect(
     typed: Mapping[str, str],
 ) -> Effect:
     if not step.get("replace") or _is_for_finding(observation, field) or (
-            _is_single_line(field) and not field.secure):  # a few words, such as a subject
+            # A few words, such as a subject.
+            _is_single_line(observation, field) and not field.secure):
         return "write"
     return _overwrite_effect(field, observation, typed)
 
@@ -843,7 +858,9 @@ def _is_known_to_be_harmless(
         focused, chord = focused_element(observation), parse_chord(step.get("keys"))
         return chord is not None and (
             not chord.modifiers and chord.key in _NAVIGATION_KEYS
-            or focused is not None and _is_for_finding(observation, focused))
+            or focused is not None and _is_for_finding(observation, focused)
+            or chord == Chord("return", frozenset()) and focused is not None
+            and _is_table_cell(observation, focused))
     element = element_by_id(observation, step.get("element_id"))
     if element is None:
         return False

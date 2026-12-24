@@ -22,6 +22,7 @@ struct Actor {
     private static let launchSeconds: TimeInterval = 15
     /// An app's tree could loop.
     private static let maxAncestors = 200
+    private static let hoverSeconds: TimeInterval = 0.15
 
     /// Nil when it was done. `look` is nil when nothing was looked at yet.
     func perform(_ action: ScreenAction, look: Look?, observation: Int, latestObservation: Int,
@@ -184,10 +185,13 @@ struct Actor {
         let visible = try visibleFrame(element, look)
         let point = centre(visible)
         let click = try ready(poster.click(at: point))
+        if shown(element, at: point, in: look) == .other { throw impossible("That control is covered or out of view, so nothing was clicked.") }
+        try hover(point, over: visible, look, step)
+        // Some pages show a row's own controls only under the mouse, where a text stood before.
+        let isOther = ActionRefusal(reason: .gone, sentence: "Something else shows there now that the mouse is over it, so nothing was clicked. Choose from the new listing.")
         try guarded(step, slowChecks: {
-            guard isShown(element, at: point, in: look) else {
-                throw impossible("That control is covered or out of view, so nothing was clicked.")
-            }
+            // Still only what holds it: then a click there is one on the text too.
+            guard shown(element, at: point, in: look) != .other else { throw isOther }
             try check(step)
         }, quickChecks: { try checkPointer(at: visible, look) }, post: click.post)
     }
@@ -197,8 +201,17 @@ struct Actor {
         let spot = try place(Spot(x: x, y: y), in: look)
         try bringForward(look, step)
         let click = try ready(poster.click(at: CGPoint(x: x, y: y)))
+        try hover(CGPoint(x: x, y: y), over: spot, look, step)
         mark(Rect(x: x - 12, y: y - 12, width: 24, height: 24))
         try guarded(step, slowChecks: { try check(step) }, quickChecks: { try checkPointer(at: spot, look) }, post: click.post)
+    }
+
+    /// The mouse arrives before it is pressed, as a hand does it: many pages react only then.
+    private func hover(_ point: CGPoint, over visible: Rect, _ look: Look, _ step: Step) throws {
+        guard let move = poster.mouse(.mouseMoved, at: point) else { throw impossible("macOS didn't let Crucible send that.") }
+        try guarded(step, slowChecks: { try check(step) }, quickChecks: { try checkPointer(at: visible, look) },
+                    post: { move.post(tap: .cghidEventTap) })
+        Thread.sleep(forTimeInterval: Actor.hoverSeconds)
     }
 
     private func place(_ spot: Spot, in look: Look) throws -> Rect {
@@ -215,6 +228,7 @@ struct Actor {
         guard let down = poster.mouse(.leftMouseDown, at: point(start)), poster.mouse(.leftMouseUp, at: point(end)) != nil else {
             throw impossible("macOS didn't let Crucible send that.")
         }
+        try hover(point(start), over: places[0], look, step)
         mark(Rect(x: start.x - 12, y: start.y - 12, width: 24, height: 24))
         try carryOutDrag(along: dragPath(from: start, to: end), from: start, press: {
             try guarded(step, slowChecks: { try check(step) }, quickChecks: { for place in places { try checkPointer(at: place, look) } },
@@ -269,22 +283,29 @@ struct Actor {
         return pid
     }
 
-    /// Whether the app itself says the element is what is at `point`, and not a dialog over it.
-    private func isShown(_ element: AXElement, at point: CGPoint, in look: Look) -> Bool {
+    private enum Shown { case itself, holder, other }
+
+    /// What the app itself says is at `point`: the element, only what holds it, or something else, such
+    /// as a dialog over it.
+    private func shown(_ element: AXElement, at point: CGPoint, in look: Look) -> Shown {
         var found: AXUIElement?
         let application = AXUIElementCreateApplication(look.app.pid)
         guard AXUIElementCopyElementAtPosition(application, Float(point.x), Float(point.y), &found) == .success, let found else {
-            return false
+            return .other
         }
         // A text can be reported as what holds it.
-        if element.role == kAXStaticTextRole, let holder = element.parent, CFEqual(holder.element, found) { return true }
-        var current: AXElement? = AXElement(element: found, budget: element.budget)
-        for _ in 0..<Actor.maxAncestors {
-            guard let candidate = current else { return false }
-            if CFEqual(candidate.element, element.element) { return true }
-            current = candidate.parent
+        if element.role == kAXStaticTextRole, let holder = element.parent, CFEqual(holder.element, found) { return .itself }
+        func isWithin(_ inner: AXElement, _ outer: AXUIElement) -> Bool {
+            var current: AXElement? = inner
+            for _ in 0..<Actor.maxAncestors {
+                guard let candidate = current else { return false }
+                if CFEqual(candidate.element, outer) { return true }
+                current = candidate.parent
+            }
+            return false
         }
-        return false
+        if isWithin(AXElement(element: found, budget: element.budget), element.element) { return .itself }
+        return isWithin(element, found) ? .holder : .other
     }
 
     // MARK: Keyboard
@@ -328,8 +349,12 @@ struct Actor {
         let field = try element(id, in: look)
         try refuseTyping(text, into: field)
         mark(field.frame)
-        try guarded(step, slowChecks: { try check(step) }) {
-            AXUIElementSetAttributeValue(field.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        // Not where it already is: a page can close the field on that, and Safari's page then crashes
+        // (the name of an item in Monday, December 2026).
+        if !hasCursor(field, look) {
+            try guarded(step, slowChecks: { try check(step) }) {
+                AXUIElementSetAttributeValue(field.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            }
         }
         guard try wait(step, until: { hasCursor(field, look) }) else {
             throw impossible("The cursor couldn't be put in that field, so nothing was typed.")

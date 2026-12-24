@@ -175,3 +175,18 @@ def test_what_lies_below_a_menu_is_not_pressed_with_it() -> None:
     below, above = _window(mail, entry), _window(entry, mail)
     assert classify(step, below, {}) == "write" and not may_pay(step, below, {})
     assert may_pay(step, above, {})  # there it lies on top
+
+
+@pytest.mark.parametrize(("role", "height", "effect"), [
+    ("AXList", 36, "write"), ("AXRow", 36, "write"), ("AXList", 600, "outward"),
+    ("AXGroup", 36, "outward")])
+@pytest.mark.parametrize("declared", ["write", "outward"])
+def test_return_in_a_line_of_a_table_adds_an_entry(
+        role: str, height: int, effect: str, declared: str) -> None:
+    """A new item in Monday is a list one line high, with a field that has no name."""
+    line = _at("line", role, 0, 0, 800, height)
+    field = _at("f", "AXTextField", 50, 5, 300, 24, None, "Buy soil").model_copy(
+        update={"parent": "line"})
+    look = _window(line, field).model_copy(update={"focused": "f"})
+    typed = {field_key(field): "Buy soil"}
+    assert classify({"type": "key", "keys": "return", "effect": declared}, look, typed) == effect
