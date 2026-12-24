@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 import pytest
 
+from agentd.screen.cards import beside_send
 from agentd.screen.conversation import DOUBT, conversation_changes
 from agentd.screen.prompts import Element, Observation
 from tests.test_screen_driving import (
@@ -1010,3 +1011,8 @@ async def test_what_came_and_went_again_is_not_called_a_changed_message(
     await _run(_Model(OBSERVE, SEND, _done("Ready."), _done("Ready.")),
                _Mac(MAIL, MAIL, _beside("Ben Holt"), MAIL), user)
     assert user.cards[1].note == "This changed after you approved, so nothing was sent."
+
+
+def test_what_may_be_a_person_is_named_before_the_tools() -> None:
+    assert beside_send(["Bold", "Italic", "Link", "Ben Holt"], []) == (
+        "New beside Send: “Ben Holt”, “Bold”, “Italic” and more.")

@@ -47,11 +47,11 @@ def delivery_of(field: Element, before: Observation, after: Observation, user: s
     if own is None:
         return "unknown"
     # From the last message that was there on: a word before the text can be about it too.
-    beside = [text for part, _ in new[at - 1:] for text in _texts(part)]
+    beside = [text for part, _ in new[at - 1:] for text in _texts(part)
+              if part.id != own.id or text != message]
     # What stands in the history before that is what people wrote. All else in the window counts,
-    # without our own text, which can be about a failure.
-    others = [text.replace(message, " ").strip()
-              for text in (*beside, *_outside(after, found[0], new))]
+    # without our own text inside it, which can be about a failure.
+    others = [_without(message, text) for text in (*beside, *_outside(after, found[0], new))]
     gone = {text for _, text in old} - {text for _, text in new}
     if (before.truncated or after.truncated
             or any(map(_tells_of_trouble, others))
@@ -60,6 +60,13 @@ def delivery_of(field: Element, before: Observation, after: Observation, user: s
     # What already stood after the last message, such as a reaction to it, isn't about this one.
     came = _marks(new[at:], own, user) - _marks(old[_last_text(old) + 1:], None, user)
     return "unknown" if came else "sent"
+
+
+def _without(message: str, text: str) -> str:
+    """Only for a message that speaks of trouble itself: "No" is also in "No connection"."""
+    if text == message or not _tells_of_trouble(message):
+        return text
+    return re.sub(rf"(?<!\w){re.escape(message)}(?!\w)", " ", text).strip()
 
 
 def shows_trouble_later(before: Observation, later: Observation) -> bool:

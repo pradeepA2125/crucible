@@ -204,6 +204,8 @@ def beside_send(came: list[str], went: list[str]) -> str:
 
 
 def _names(names: list[str]) -> str:
+    """What may be a person or a file first: the others can fall behind "and more"."""
+    names = sorted(names, key=lambda each: bool(each) and is_plain_tool(each))
     shown = ", ".join(f"“{name}”" if (name := _name(each)) else "an item without a name"
                       for each in names[:_MAX_BESIDE])
     return f"{shown} and more" if len(names) > _MAX_BESIDE else shown

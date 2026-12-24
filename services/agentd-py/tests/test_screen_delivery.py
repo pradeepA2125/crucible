@@ -149,6 +149,11 @@ CASES: dict[str, tuple[Look, Look, Delivery]] = {
     **{f"right before it, there already: {said}": (
         _dm((*SEEN, said), draft=DRAFT), _dm((*SEEN, said, DRAFT)), "unknown")
        for said in ("Not delivered", "The build failed")},
+    # A short message is no reason to overlook the notice that holds its words.
+    **{f"the message {said!r} beside {notice!r}": (
+        _dm(draft=said), _with(_dm((*SEEN, said)), _outside(notice), after="head"), "unknown")
+       for said, notice in (("No", "No internet connection"), ("No", "Not sent"),
+                            ("No", "No connection"), ("Error", "Error"))},
     "a reaction to the message before it": (
         _with(BEFORE, _note(None, "AXButton", "1 heart"), after=f"m{len(SEEN) - 1}"),
         _with(SENT, _note(None, "AXButton", "1 heart"), after=f"m{len(SEEN) - 1}"), "sent"),
