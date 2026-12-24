@@ -59,4 +59,18 @@ describe("voice helpers on every platform", () => {
     await vi.waitFor(() => expect(lines).toEqual(["ready"]));
     await worker.close();
   });
+
+  it.skipIf(process.platform === "win32")("a helper that sends pictures may send longer lines", async () => {
+    const dir = await scratch();
+    const script = join(dir, "helper");
+    await writeFile(script, "#!/bin/sh\nhead -c 2500000 /dev/zero | tr '\\0' x\necho\ncat >/dev/null\n");
+    await chmod(script, 0o700);
+    const lengths: number[] = [], failed = vi.fn();
+    const voice = new LineWorker(script, [], line => lengths.push(line.length), failed);
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+    const screen = new LineWorker(script, [], line => lengths.push(line.length), failed, 32_000_000);
+    await vi.waitFor(() => expect(lengths).toEqual([2_500_000]));
+    expect(failed).toHaveBeenCalledOnce();
+    await Promise.all([voice.close(), screen.close()]);
+  });
 });

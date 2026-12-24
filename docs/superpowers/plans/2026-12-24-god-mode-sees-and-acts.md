@@ -63,4 +63,4 @@ Pradeep: "it seems like we are adding code for every case we find. this will be 
 The word lists and layout rules (`effects.py`, `paying.py`, `consequence.py`, `recipients.py`, `delivery.py`,
 `history.py`, `groups.py`) are gone, `judging.py` takes the model's word, and a control that can't be
 pressed is clicked in the picture instead. Results: `docs/superpowers/evals/2026-12-24-god-mode-who-judges.md`.
-Next: about ten apps never tried before, the same kinds of tasks, all scored before anything is fixed.
+Then ten apps never tried before: `docs/superpowers/evals/2026-12-24-god-mode-ten-apps.md`.

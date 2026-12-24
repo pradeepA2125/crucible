@@ -71,6 +71,7 @@ _SHORT_TEXT = 300  # undo brings that much back
 COUNTDOWN_SEC = 3  # to stop it before something is sent, deleted or shared
 # When to look for the effect of an action, each after the one before: many apps need a moment.
 SETTLE_SEC = (0.0, 0.4, 1.0)
+_MAX_FAILED = 3  # of one control
 _MAX_UNCHANGED = 3
 _MAX_REFUSALS = 2
 _MAX_EXPIRED = 2  # countdowns for one control after which the window had changed
@@ -99,6 +100,8 @@ _ONLY_THE_PICTURE_TELLS = (
     "The step was carried out. The listing shows no change, which says nothing of what is drawn: "
     "look at the picture before you go on.")
 _ON_A_SPOT = ("click_at", "drag")
+_ON_WHAT_IS_DRAWN = (*_ON_A_SPOT, "type_at_cursor")
+_RETURN_IS_A_STEP = "Leave the line break out: Return is a step of its own."
 _NO_ANSWER = ("No answer came, so it isn't known whether the step happened. Don't repeat it. "
               "Check the listing first.")
 _PAUSED = ("Not carried out: the user took over for a while, or a password was being entered. "
@@ -231,7 +234,7 @@ def _still_the_same(
         return None
     if attempt.kind in _ON_A_SPOT:
         return step
-    if attempt.kind == "key":
+    if attempt.kind in ("key", "type_at_cursor"):
         return step if _is_same_focus(before, after) else None
     element = element_by_id(before, step["element_id"])
     same = _same_control(before, element, after) if element is not None else None
@@ -259,6 +262,14 @@ def _count_expired(run: ScreenRun, attempt: _Attempt) -> None:
 
 def _control(attempt: _Attempt) -> tuple[str, str, str]:
     return attempt.kind, attempt.role, attempt.target
+
+
+def _whole_target(attempt: _Attempt) -> tuple[object, ...]:
+    """The control with its place, since many have no name."""
+    step, look = attempt.step, attempt.look
+    element = element_by_id(look, step.get("element_id")) if look else None
+    place = place_of(element) if element else (step.get("x"), step.get("y"))
+    return (*_control(attempt), attempt.app, place)
 
 
 def _acting_on(attempt: _Attempt) -> str:
@@ -309,6 +320,7 @@ def _doing(attempt: _Attempt) -> str:
         "press": f"Pressing {control}",
         "type": f"Typing into {control}",
         "key": f"Pressing {attempt.target}",
+        "type_at_cursor": f"Typing in {attempt.app}",
         "click_at": f"Clicking in {attempt.app}",
         "drag": f"Dragging in {attempt.app}",
         "scroll": "Scrolling",
@@ -352,7 +364,8 @@ class Driver:
         """Do one acting step and record its result in the history."""
         attempt = self._attempt_for(run, step)
         try:
-            if attempt.kind in ("press", "key", *_ON_A_SPOT) and not _is_in_secure_field(attempt):
+            if (attempt.kind in ("press", "key", *_ON_WHAT_IS_DRAWN)
+                    and not _is_in_secure_field(attempt)):
                 assert attempt.look is not None  # checked before the attempt
                 asked = attempt.step if attempt.kind not in _ON_A_SPOT else step
                 attempt.effect = await self._judge.effect_of(run, asked, attempt.look)
@@ -395,6 +408,8 @@ class Driver:
             return self._for_a_spot(run, step, look, app)
         if kind == "key":
             return _Attempt(step, look, "harmless", app, str(step["keys"]))
+        if kind == "type_at_cursor":
+            return self._for_the_cursor(run, step, look, app)
         element = element_by_id(look, str(step["element_id"]).strip())
         if element is None:
             raise UnusableReply(UNKNOWN_ELEMENT, step)
@@ -407,6 +422,17 @@ class Driver:
             else "harmless"  # a press is judged before it is carried out
         return _Attempt(
             step, look, effect, app, _target_name(look, element, typed), element.role)
+
+    def _for_the_cursor(
+        self, run: ScreenRun, step: dict[str, object], look: Observation, app: str,
+    ) -> _Attempt:
+        """Typing without a listed field. Where the cursor is in one, that is what is typed into."""
+        field = focused_element(look)
+        if field is not None and is_editable(field) and not field.secure:
+            return self._attempt_for(run, {**step, "type": "type", "element_id": field.id})
+        if _LINE_BREAK.search(str(step["text"])):
+            raise UnusableReply(_RETURN_IS_A_STEP, step)
+        return _Attempt(step, look, "harmless", app, "", DRAWN)
 
     def _for_a_spot(
         self, run: ScreenRun, step: dict[str, object], look: Observation, app: str,
@@ -493,6 +519,8 @@ class Driver:
         before = attempt.look
         if attempt.kind == "type":
             _note_typing(run, attempt)
+        elif attempt.kind == "type_at_cursor":
+            run.typed_texts.append(str(attempt.step["text"]))
         attempt.result = "uncertain"  # from here on it may happen, whatever comes back
         try:
             acted = await ask(self._requests, _Acted, "screen.act", _act_args(attempt))
@@ -504,6 +532,7 @@ class Driver:
         if not acted.ok:
             return await self._not_done(run, attempt, acted)
         run.refusals = 0
+        run.failed.pop(_whole_target(attempt), None)
         attempt.result = "done"
         if attempt.kind == "type":
             _note_typed(run, attempt)
@@ -512,11 +541,11 @@ class Driver:
             return _Result(_WAS_DONE)
         run.look = after
         if before is None or is_changed(
-                before, after, with_places=attempt.kind in ("scroll", *_ON_A_SPOT)):
+                before, after, with_places=attempt.kind in ("scroll", *_ON_WHAT_IS_DRAWN)):
             run.unchanged, run.why_stuck = 0, ""
             return _Result(_WAS_SENT if attempt.effect == "sends" else _WAS_DONE, after)
         attempt.result = "no_change"
-        if attempt.kind in _ON_A_SPOT:
+        if attempt.kind in _ON_WHAT_IS_DRAWN:
             return _Result(_ONLY_THE_PICTURE_TELLS, after)
         run.why_stuck = why_stuck(_record(run, attempt), "")
         self._count_unchanged(run)
@@ -526,10 +555,17 @@ class Driver:
         reason, sentence = acted.reason, one_line(acted.sentence)
         logger.info("[screen] %s broke off: %s, %s", attempt.kind, reason, sentence)
         is_partly_typed = attempt.kind == "type" and reason in _PAUSES | _STALE
-        attempt.result = "uncertain" if is_partly_typed else reason or "not_done"
+        if attempt.kind == "type_at_cursor" and reason in _PAUSES | _STALE:
+            attempt.result, is_partly_typed = "uncertain", False
+        else:
+            attempt.result = "uncertain" if is_partly_typed else reason or "not_done"
         said = f"{_NOT_DONE}\n{untrusted(attempt.kind, {}, sentence)}"
         if reason not in _PAUSES:
             run.why_stuck = why_stuck(_record(run, attempt), sentence)
+            # Something else in between, such as opening the app again, doesn't make it work.
+            run.failed[_whole_target(attempt)] += 1
+            if run.failed[_whole_target(attempt)] >= _MAX_FAILED:
+                raise RunFailed(run.why_stuck)
         if reason == "refused":
             return self._refused(run, sentence, said)
         run.refusals = 0
@@ -621,9 +657,9 @@ async def _or_end(asked: Awaitable[_T]) -> _T:
 
 
 def _is_in_secure_field(attempt: _Attempt) -> bool:
-    if attempt.look is None or attempt.kind not in ("type", "key"):
+    if attempt.look is None or attempt.kind not in ("type", "type_at_cursor", "key"):
         return False
-    element = (focused_element(attempt.look) if attempt.kind == "key"
+    element = (focused_element(attempt.look) if attempt.kind != "type"
                else element_by_id(attempt.look, attempt.step["element_id"]))
     return element is not None and element.secure
 
@@ -647,6 +683,8 @@ def _act_args(attempt: _Attempt) -> dict[str, object]:
     args: dict[str, object] = {"action": attempt.kind, "observation": look.observation}
     if attempt.kind == "key":
         return {**args, "key": step["keys"]}
+    if attempt.kind == "type_at_cursor":
+        return {**args, "action": "type", "text": step["text"]}
     if attempt.kind == "click_at":
         return {**args, "action": "click", "x": step["x"], "y": step["y"]}
     if attempt.kind == "drag":

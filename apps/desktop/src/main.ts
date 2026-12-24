@@ -54,7 +54,7 @@ import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
 import { UserPresence } from "./screen/presence.js";
 import { driverHandlerFor, driverProjects, enableGodMode, talkKeyPorts, voiceScreenTaskFor } from "./driver/wiring.js";
 import { StripWindow, panelNative, panelOptions } from "./strip-window.js";
-import { ScreenHelper, screenHelperPath, type ScreenHelperEvent, type UserInputKind } from "./screen/helper.js";
+import { SCREEN_LINE_MAX, ScreenHelper, screenHelperPath, type ScreenHelperEvent, type UserInputKind } from "./screen/helper.js";
 import { TalkKey } from "./screen/talk-key.js";
 import { LineWorker } from "./voice/workers.js";
 import { GodModeFeed } from "./driver/feed.js";
@@ -120,7 +120,7 @@ let diagnose: ReturnType<typeof localDiagnostics> = ()=>{};
 /** The screen helper (macOS only), or null in a build without it. It refuses this app's own process tree. */
 function openScreenHelper(onEvent:(event:ScreenHelperEvent,input?:UserInputKind)=>void):ScreenHelper|null{
   const path=screenHelperPath(__dirname);
-  return existsSync(path)?new ScreenHelper((onLine,onFailure)=>new LineWorker(path,[],onLine,onFailure),process.pid,undefined,onEvent):null;
+  return existsSync(path)?new ScreenHelper((onLine,onFailure)=>new LineWorker(path,[],onLine,onFailure,SCREEN_LINE_MAX),process.pid,undefined,onEvent):null;
 }
 const provisioner=new DesktopProvisioner(()=>{
  if(closing || closed)throw new Error("Crucible is closing.");

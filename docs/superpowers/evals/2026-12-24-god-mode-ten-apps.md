@@ -1,0 +1,34 @@
+# Ten apps god mode had never tried, 24 December 2026
+
+One request each, typed, on Claude Sonnet 5.6; a script pressed Stop at any countdown (none came). All were
+scored before anything was changed, and only faults that aren't about one app were fixed.
+
+| App | Request | First | After the fixes |
+|---|---|---|---|
+| Calculator | 18 percent of 2450 | 441, 31 s | not run again |
+| Notes | a note with three fruits | done, 13 s | not run again |
+| Reminders | tomorrow at 9 | done, 31 s | not run again |
+| TextEdit | a bold heading and a sentence | done, 17 s | not run again |
+| Safari, Wikipedia | when the Eiffel Tower was finished | 1889, 42 s | not run again |
+| Finder | a new folder in Documents | stopped (the mouse was in use) | done, 33 s |
+| Maps | walking time between two places | the task vanished, twice | 24 minutes, 62 s |
+| Freeform | a board with a sticky note | the task vanished, twice, then pressed one button 14 times | done, 35 s |
+| Numbers | three numbers and their sum | nothing typed in 140 s | done, 33 s |
+| System Settings | free storage | could not be opened | opens; clicking there is not allowed, and it says so |
+
+Notes, Reminders, TextEdit and Finder were checked in the apps themselves; Numbers was read back by god
+mode in a second request. The Freeform board rests on god mode's own report.
+
+**The faults:**
+- **A picture over 1.4 MB ended the task without a word.** The line limit came from the voice workers; a
+  colourful window needs more. Now 32 MB, and the log says why a task was stopped.
+- **A dialog of an active app didn't count as its window.** macOS lifts such dialogs to level 8, and only level
+  0 was looked at, so nothing could be pressed in them and no picture was taken.
+- **It could only type into listed fields.** Cells that are only drawn (Numbers) aren't listed. New step
+  `type_at_cursor`; never into a password field.
+- **It didn't give up.** Opening the app again in between reset the count. The same control failing three times
+  now ends the run.
+- Apps that are only read (System Settings, terminals, code editors) may now be opened.
+
+One run each, so this shows what can work, not how often. Slow: about 2 seconds a step, so 12 keys of Calculator
+take half a minute.

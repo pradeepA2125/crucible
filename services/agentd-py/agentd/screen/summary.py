@@ -99,6 +99,8 @@ def why_stuck(action: ActionRecord, sentence: str) -> str:
 
 
 def _what(action: ActionRecord) -> str:
+    if action.action == "type_at_cursor":
+        return f"typed in {action.app}"
     if action.action == "drag":
         return f"dragged something in {action.app}"
     name = (action.target if action.action == "key"

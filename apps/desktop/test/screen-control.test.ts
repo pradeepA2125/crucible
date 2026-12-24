@@ -135,7 +135,7 @@ describe("stopping", () => {
     expect(await h.control.handle("screen.drive", { state: "on" })).toMatchObject({ ok: true });
     h.control.polled(); await vi.advanceTimersByTimeAsync(60_000);
     expect(h.bodies(STOP)).toHaveLength(4);
-    expect(h.log).toHaveBeenCalledOnce();
+    expect(h.log).toHaveBeenCalledTimes(2); // why it stopped, and the first stop that wasn't heard
   });
 
   it("after the backoff a stop is sent again with the next poll that works", async () => {

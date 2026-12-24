@@ -93,7 +93,9 @@ final class ActionGuardTests: XCTestCase {
     }
 
     func testOpeningARefusedAppIsRefused() {
-        XCTAssertEqual(refusal(.open(app: "Terminal"), target: nil, front: nil, bundleId: "com.apple.Terminal")?.reason, .refused)
+        XCTAssertEqual(refusal(.open(app: "Keychain Access"), target: nil, front: nil, bundleId: "com.apple.keychainaccess")?.reason, .refused)
+        // Only read, never acted in: opening it is what lets it be read.
+        XCTAssertNil(refusal(.open(app: "System Settings"), target: nil, front: nil, bundleId: "com.apple.systempreferences"))
         XCTAssertEqual(refusal(.open(app: "Crucible"), target: nil, front: nil, bundleId: "io.crucible.desktop")?.reason, .refused)
     }
 

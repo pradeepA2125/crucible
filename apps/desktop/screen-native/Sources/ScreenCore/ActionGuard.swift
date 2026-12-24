@@ -37,7 +37,8 @@ public func actionRefusal(_ action: ScreenAction, target: ActionTarget?, latestO
         guard bundleId != nil else {
             return ActionRefusal(reason: .notPossible, sentence: "Crucible couldn't find that app.")
         }
-        return refusals.actingReason(bundleId: bundleId, pid: 0).map { ActionRefusal(reason: .refused, sentence: $0) }
+        // An app Crucible only reads may be opened, to read it.
+        return refusals.reason(bundleId: bundleId, pid: 0).map { ActionRefusal(reason: .refused, sentence: $0) }
     }
     guard let target else {
         return ActionRefusal(reason: .gone, sentence: "Crucible has to look at the app before it acts.")

@@ -103,7 +103,7 @@ export class ScreenControl {
     if (!this.active) return;
     switch (event) {
       case "esc_twice": case "stopped":
-        void this.stop();
+        void this.stop(event === "stopped" ? "the screen helper ended" : "Esc twice");
         return;
       case "user_input":
         // Never which key, or where: only what kind of input it was.
@@ -119,11 +119,12 @@ export class ScreenControl {
   }
 
   /** Ends the task, whichever way the user asked for it. */
-  async stop(): Promise<void> {
+  async stop(why = "asked to"): Promise<void> {
     this.stopped = true;
     // Written before anything else, so an action the helper hasn't begun never happens.
     this.tellHelper("halt");
     this.reset();
+    this.note(`stopped: ${why}`);
     const stop = ++this.stopCount;
     const task = this.epoch;
     await this.tellStop(stop, 0);
@@ -150,7 +151,7 @@ export class ScreenControl {
     if (!isResumed) {
       this.isUserPaused = true;
       this.note("the task could not continue");
-      await this.stop();
+      await this.stop("it could not continue");
       return;
     }
     this.render();
@@ -187,12 +188,12 @@ export class ScreenControl {
 
   /** The backend can't be reached, so nobody is driving. */
   backendLost(): void {
-    if (this.active) void this.stop();
+    if (this.active) void this.stop("the backend was lost");
   }
 
   /** A backend started. One still acting here is not its task, and it knows of no stop. */
   backendReady(): void {
-    if (this.active) void this.stop();
+    if (this.active) void this.stop("a backend started");
     else this.stopped = false;
   }
 
@@ -231,7 +232,7 @@ export class ScreenControl {
     const task = this.epoch;
     this.clearTheWay(args.element);
     // An act that gets no answer ends its own task, never the one after it.
-    const carryOut = screenOps(this.ports.helper, () => { if (this.epoch === task) void this.stop(); });
+    const carryOut = screenOps(this.ports.helper, () => { if (this.epoch === task) void this.stop("an action got no answer"); });
     const answer = await carryOut("screen.act", args);
     return this.epoch === task ? answer : STOPPED;
   }
@@ -304,7 +305,7 @@ export class ScreenControl {
     this.status = parsed.data;
     if (this.render()) return DONE;
     // Nobody could see that something drives, or stop it with a click.
-    void this.stop();
+    void this.stop("the strip could not be shown");
     return NO_STRIP;
   }
 

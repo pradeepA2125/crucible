@@ -6,6 +6,7 @@ serious steps in windows they weren't written for, and a model that saw the pict
 while it chooses a step is asked again, about that step alone."""
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -47,6 +48,9 @@ def is_surely_harmless(step: dict[str, object], look: Observation) -> bool:
 def _told(step: dict[str, object]) -> str:
     if step["type"] == "key":
         return f"The key {step['keys']} is pressed, with the cursor where the listing says."
+    if step["type"] == "type_at_cursor":
+        text = json.dumps(step["text"], ensure_ascii=False)
+        return f"The text {text} is typed where the cursor is."
     if step["type"] == "press":
         return f"Element {step['element_id']} is clicked."
     spot = f"{step['x']}, {step['y']}"

@@ -20,6 +20,9 @@ export type ScreenHelperEvent = z.infer<typeof helperEvent> | "stopped";
 /** What kind of input `user_input` was. */
 export type UserInputKind = z.infer<typeof userInput>;
 
+/** A picture of a colourful window comes as one line of several megabytes, one of each display as more. */
+export const SCREEN_LINE_MAX = 32_000_000;
+
 /** A failed screen request; the message is one sentence. */
 export class ScreenHelperError extends Error {}
 /** No answer in time: what was asked may still be going on. */

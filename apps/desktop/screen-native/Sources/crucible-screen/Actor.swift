@@ -151,6 +151,7 @@ struct Actor {
         switch step.action {
         case let .press(id): try press(id, look, step)
         case let .type(id, text, replace): try type(text, into: id, replace: replace, look, step)
+        case let .typeAtCursor(text): try typeAtCursor(text, look, step)
         case let .key(chord): try send(chord, look, step)
         case let .scroll(id, direction): try scroll(id, direction, look, step)
         case let .click(x, y): try click(x: x, y: y, look, step)
@@ -325,17 +326,44 @@ struct Actor {
         }, post: keys.post)
     }
 
+    /// Like keys, it goes wherever the app has its cursor, which must still be where it was seen. The
+    /// first character can move it, since a cell opens an editor; a password field is refused all along.
+    private func typeAtCursor(_ text: String, _ look: Look, _ step: Step) throws {
+        if let refusal = typingRefusal(text, role: "AXTextField", secure: false) { throw refusal }
+        try bringForward(look, step)
+        for (at, part) in typingSteps(text).enumerated() {
+            let input = try ready(poster.typing(part, to: look.app.pid))
+            try guarded(step, slowChecks: {
+                if at == 0 {
+                    try checkFocus(look)
+                    try check(step)
+                } else {
+                    _ = try focusedForKeys(look)
+                    guard isInFront(look) else {
+                        throw ActionRefusal(reason: .windowChanged, sentence: "Another app came to the front, so Crucible didn't type on.")
+                    }
+                }
+            }, post: input.post)
+            Thread.sleep(forTimeInterval: Actor.chunkPauseSeconds)
+        }
+    }
+
     /// What a key does depends on where the cursor is, and that was judged from the look.
     private func checkFocus(_ look: Look) throws {
+        guard isSame(try focusedForKeys(look), look.focused) else {
+            throw ActionRefusal(reason: .windowChanged, sentence: "The cursor moved since Crucible looked, so it did nothing.")
+        }
+    }
+
+    /// What has the cursor now. Throws when that is a password field.
+    private func focusedForKeys(_ look: Look) throws -> AXUIElement? {
         let application = AXElement(element: AXUIElementCreateApplication(look.app.pid), budget: newBudget())
         let focused = application.focusedElement
         if let focused, AXElement(element: focused, budget: application.budget).subrole == secureSubrole {
             throw ActionRefusal(reason: .refused, sentence: "Crucible sends no keys while a password field is selected.")
         }
         if application.budget.isSpent { throw notResponding(look) }
-        guard isSame(focused, look.focused) else {
-            throw ActionRefusal(reason: .windowChanged, sentence: "The cursor moved since Crucible looked, so it did nothing.")
-        }
+        return focused
     }
 
     private func isSame(_ one: AXUIElement?, _ other: AXUIElement?) -> Bool {

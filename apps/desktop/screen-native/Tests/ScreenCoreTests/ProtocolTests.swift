@@ -97,6 +97,8 @@ final class ProtocolTests: XCTestCase {
                        .act(id: "a1", observation: 7, action: .type(element: "e3", text: "hi", replace: true)))
         XCTAssertEqual(act(#""action":"type","element":"e3","text":"hi""#),
                        .act(id: "a1", observation: 7, action: .type(element: "e3", text: "hi", replace: false)))
+        XCTAssertEqual(act(#""action":"type","text":"hi""#), .act(id: "a1", observation: 7, action: .typeAtCursor(text: "hi")))
+        XCTAssertEqual(act(#""action":"type","text":"hi","replace":true"#), .invalid(id: "a1", error: "The act request has no usable action."))
         XCTAssertEqual(act(#""action":"key","key":"cmd+shift+d""#),
                        .act(id: "a1", observation: 7, action: .key(KeyChord.parse("cmd+shift+d")!)))
         XCTAssertEqual(act(#""action":"scroll","element":"e3","direction":"up""#),

@@ -23,7 +23,7 @@ enum WindowPicture {
             do {
                 // Also those in another space: a window in full screen has one of its own.
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-                let windows = content.windows.filter { $0.owningApplication?.processID == look.app.pid && $0.windowLayer == 0 }
+                let windows = content.windows.filter { $0.owningApplication?.processID == look.app.pid && isAppLevel($0.windowLayer) }
                 let frames = windows.map { Rect(x: $0.frame.minX, y: $0.frame.minY, width: $0.frame.width, height: $0.frame.height) }
                 guard let index = windowIndex(for: look.info.frame, among: frames),
                       let place = pictureRect(of: frames[index], in: look.info.frame, size: size, margin: 0) else { return }

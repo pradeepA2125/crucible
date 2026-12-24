@@ -124,7 +124,8 @@ private func decodeAction(_ object: [String: Any]) -> ScreenAction? {
     case "type":
         // Appending is the harmless reading of a request that doesn't say.
         let replace = object["replace"] == nil ? false : object["replace"] as? Bool
-        guard let element, let typed = text("text"), let replace else { return nil }
+        guard let typed = text("text"), let replace else { return nil }
+        guard let element else { return object["element"] == nil && !replace ? .typeAtCursor(text: typed) : nil }
         return .type(element: element, text: typed, replace: replace)
     case "key":
         return text("key").flatMap(KeyChord.parse).map { .key($0) }

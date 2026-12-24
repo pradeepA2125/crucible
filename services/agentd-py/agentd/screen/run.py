@@ -118,6 +118,8 @@ class ScreenRun:
     typed_texts: list[str] = field(default_factory=list)
     unchanged: int = 0  # acting steps in a row
     refusals: int = 0  # in a row
+    # How often each control could not be acted on, whatever was done in between.
+    failed: Counter[tuple[object, ...]] = field(default_factory=Counter)
     # Why the last step got nowhere, as the user may hear it. Empty after one that did something.
     why_stuck: str = ""
     waited: float = 0  # seconds, in all

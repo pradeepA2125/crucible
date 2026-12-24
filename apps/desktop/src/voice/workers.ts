@@ -60,7 +60,7 @@ export class LineWorker implements WorkerChannel {
   private tail = "";
   private closed = false;
 
-  constructor(path: string, args: string[], onLine: (line: string) => void, onFailure: (error: Error) => void) {
+  constructor(path: string, args: string[], onLine: (line: string) => void, onFailure: (error: Error) => void, private readonly longestLine = maxLineBytes) {
     this.child = spawn(path, args, {
       env: helperEnvironment(process.platform, process.env, dirname(path)),
       stdio: ["pipe", "pipe", "pipe"],
@@ -82,14 +82,14 @@ export class LineWorker implements WorkerChannel {
       this.tail += this.decoder.write(chunk);
       let boundary = this.tail.indexOf("\n");
       while (boundary >= 0) {
-        if (boundary > maxLineBytes) return failed();
+        if (boundary > this.longestLine) return failed();
         const line = this.tail.slice(0, boundary).trimEnd();
         this.tail = this.tail.slice(boundary + 1);
         if (line) onLine(line);
         if (this.closed) return;
         boundary = this.tail.indexOf("\n");
       }
-      if (this.tail.length > maxLineBytes) failed();
+      if (this.tail.length > this.longestLine) failed();
     });
   }
 

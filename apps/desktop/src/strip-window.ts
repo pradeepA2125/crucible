@@ -18,7 +18,7 @@ export interface PanelNative {
   onHidden(listener: () => void): void;
 }
 interface Event { sender: { id: number }; senderFrame: { url: string } | null }
-interface Control { stop(): Promise<void>; resume(): Promise<void> }
+interface Control { stop(why?: string): Promise<void>; resume(): Promise<void> }
 interface Ports {
   create(): PanelNative;
   control(): Control | undefined;
@@ -166,7 +166,7 @@ export class StripWindow implements ScreenSurface {
       case "screen/stop":
         if (this.strip.state === "idle") return; // the second click of a double click
         this.linger(panel);
-        await this.ports.control()?.stop();
+        await this.ports.control()?.stop("Stop on the strip");
         return;
       case "screen/continue":
         if (this.strip.reason === "user_input" && this.canClick(panel, payload.revision)) await this.ports.control()?.resume();
@@ -221,7 +221,7 @@ export class StripWindow implements ScreenSurface {
     // Forgotten first, as stopping can show things at once. Then stopped before anything that can
     // fail: without this window, nobody could stop the task.
     this.panel = undefined;
-    void this.ports.control()?.stop();
+    void this.ports.control()?.stop("the strip window failed");
     this.discard(panel);
     try {
       this.ports.log("[god mode] the strip window could not be shown\n");

@@ -55,6 +55,7 @@ describe("screen operations", () => {
       { observation: 3, action: "press", element: "e3" },
       { observation: 3, action: "type", element: "e3", text: "Hi", replace: true },
       { observation: 3, action: "type", element: "e3", text: "Hi" },
+      { observation: 3, action: "type", text: "10" },
       { observation: 3, action: "key", key: "cmd+return" },
       { observation: 3, action: "scroll", element: "e3", direction: "down" },
       { observation: 3, action: "open", app: "Slack" },

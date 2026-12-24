@@ -23,7 +23,7 @@ const name = z.string().min(1);
 const typed = z.string().refine(text => [...text].length <= MAX_TYPED);
 const actArgs = z.discriminatedUnion("action", [
   z.object({ action: z.literal("press"), observation, element: name }).strict(),
-  z.object({ action: z.literal("type"), observation, element: name, text: typed, replace: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal("type"), observation, element: name.optional(), text: typed, replace: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("key"), observation, key: name }).strict(),
   z.object({ action: z.literal("scroll"), observation, element: name, direction: z.enum(["up", "down", "left", "right"]) }).strict(),
   z.object({ action: z.literal("click"), observation, x: z.number().finite(), y: z.number().finite() }).strict(),

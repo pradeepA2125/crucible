@@ -66,6 +66,7 @@ answer with the Accessibility-permission error when the permission is missing.
 |---|---|---|
 | `press` | `element` | The element's own press action; without one, a click in the middle of what shows of it |
 | `type` | `element`, `text`, `replace` | Puts the cursor at the end of the field, or selects its text with `replace`, and types |
+| `type` | `text`, no `element` | Types where the app has its cursor, for a cell that is only drawn. No line breaks |
 | `key` | `key`, e.g. `return`, `cmd+shift+d` | Sent to where the cursor is. The allowed ones are in `Actions.swift` |
 | `scroll` | `element`, `direction` | Most of the element's visible height or width |
 | `open` | `app`, a name or bundle id | Opens or brings up a running app or one in the Applications folders. Needs no look |

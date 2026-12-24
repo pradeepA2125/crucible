@@ -5,6 +5,8 @@ public enum ScrollDirection: String, Equatable { case up, down, left, right }
 public enum ScreenAction: Equatable {
     case press(element: String)
     case type(element: String, text: String, replace: Bool)
+    /// Where the cursor is, for what no listed field stands for: a cell that is only drawn.
+    case typeAtCursor(text: String)
     case key(KeyChord)
     case scroll(element: String, direction: ScrollDirection)
     case open(app: String)

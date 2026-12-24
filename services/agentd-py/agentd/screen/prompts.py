@@ -58,7 +58,8 @@ KEYS = (*_PLAIN_KEYS, *(f"cmd+{key}" for key in _COMMAND_KEYS),
 # ---------------------------------------------------------------- steps
 
 
-ACTING_STEPS = frozenset({"press", "type", "key", "scroll", "open_app", "click_at", "drag"})
+ACTING_STEPS = frozenset({
+    "press", "type", "type_at_cursor", "key", "scroll", "open_app", "click_at", "drag"})
 _ALL_MODES: tuple[ScreenMode, ...] = ("read", "guide", "drive")
 _LOOKING: tuple[ScreenMode, ...] = ("read", "guide")
 _DRIVE: tuple[ScreenMode, ...] = ("drive",)
@@ -105,6 +106,10 @@ _STEPS: dict[str, _StepSpec] = {
     "type": _StepSpec(
         "Type at the end of a text field, or with replace instead of the text in it.",
         required=("element_id", "text", "effect"), optional=("replace",), modes=_DRIVE),
+    "type_at_cursor": _StepSpec(
+        "Type where the cursor is, for what the listing doesn't show as a text field, such as a "
+        "cell of a spreadsheet. Click there first. Return is a step of its own.",
+        required=("text", "effect"), modes=_DRIVE, needs_picture=True),
     "key": _StepSpec(
         "Press a key or a shortcut. It goes to where the cursor is.",
         required=("keys", "effect"), modes=_DRIVE),

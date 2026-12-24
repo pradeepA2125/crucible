@@ -30,6 +30,13 @@ final class WindowPickingTests: XCTestCase {
         XCTAssertEqual(frontWindow(in: windows, refusals: refusals)?.pid, 2)
     }
 
+    func testADialogOfAnActiveAppIsItsFrontWindow() {
+        // Freeform's welcome: macOS lifts such a dialog above the ordinary windows.
+        let windows = [window(5, layer: 25), window(2, layer: 8), window(3)]
+        XCTAssertEqual(frontWindow(in: windows, refusals: refusals)?.pid, 2)
+        XCTAssertEqual(windowsShown(atCentreOf: full, frontToBack: windows, excluding: 99).map(\.pid), [5, 2])
+    }
+
     func testFrontWindowNeverSkipsARefusedApp() {
         XCTAssertEqual(frontWindow(in: [window(100), window(4), window(2)], refusals: refusals)?.pid, 4)
     }

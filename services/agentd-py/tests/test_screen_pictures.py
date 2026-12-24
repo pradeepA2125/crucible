@@ -9,6 +9,7 @@ from agentd.driver.requests import HostRequestError
 from agentd.providers.image_capabilities import ImageCapability
 from agentd.screen.pictures import control_at
 from agentd.screen.prompts import Observation
+from agentd.screen.run import ActionRecord
 from tests.screen_looks import DM, _part, chat
 from tests.test_screen_driving import (
     OBSERVE,
@@ -280,3 +281,46 @@ async def test_a_control_that_cannot_be_pressed_is_offered_as_a_click_in_the_pic
     mac._acts = [{"ok": False, "reason": "failed", "sentence": "It is covered."}]
     await _run(model, mac)
     assert "click it there with click_at" in _result(model)
+
+
+def _cell(text: str = "10") -> Step:
+    return {"type": "type_at_cursor", "thought": "t", "text": text, "effect": "harmless"}
+
+
+@pytest.mark.asyncio
+async def test_a_cell_that_is_only_drawn_is_typed_into() -> None:
+    model, mac = _Seeing(OBSERVE, _click(200, 200), _cell(), _done()), _Eyes(_board())
+    records: list[ActionRecord] = []
+    await _run(model, mac, records=records)
+    assert mac.acts[1] == {"action": "type", "observation": mac.acts[1]["observation"],
+                           "text": "10"}
+    assert "look at the picture" in _result(model)  # the listing can't tell
+    assert [(each.action, each.target) for each in records] == [
+        ("click_at", ""), ("type_at_cursor", "")]
+
+
+@pytest.mark.asyncio
+async def test_with_the_cursor_in_a_listed_field_that_is_the_field() -> None:
+    model, mac = _Seeing(OBSERVE, _cell("Hi"), _done()), _Eyes(
+        {**chat(**DM), "focused": "field"})
+    await _run(model, mac)
+    assert mac.acts[0]["element"] == "field" and mac.acts[0]["text"] == "Hi"
+
+
+@pytest.mark.asyncio
+async def test_a_line_break_at_the_cursor_is_a_step_of_its_own() -> None:
+    model, mac = _Seeing(OBSERVE, _cell("10\n20"), _done()), _Eyes(_board())
+    await _run(model, mac)
+    assert mac.acts == [] and "Return is a step" in _result(model)
+
+
+@pytest.mark.asyncio
+async def test_what_fails_three_times_ends_the_run_whatever_is_done_in_between() -> None:
+    """Freeform's welcome, 24 December 2026: opened again and pressed again, for 40 steps."""
+    opening: Step = {"type": "open_app", "thought": "t", "app": "Chatter"}
+    press: Step = {"type": "press", "thought": "t", "element_id": "send", "effect": "harmless"}
+    changed = {"ok": False, "reason": "window_changed", "sentence": "The window changed."}
+    mac = _Eyes(*[chat(**DM), chat(draft="x", **DM)] * 20)
+    mac._acts = [{"ok": True}, changed] * 9
+    outcome = await _run(_Seeing(*[opening, press] * 9), mac)
+    assert outcome.state == "failed" and len(mac.acts) == 6

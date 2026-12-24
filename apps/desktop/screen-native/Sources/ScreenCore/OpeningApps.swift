@@ -18,6 +18,6 @@ public func installedApp(_ query: String, in apps: [InstalledApp]) -> InstalledA
 /// Why an app that is already running may not be brought up, or nil. Its bundle id can't tell a
 /// development copy of Crucible, which runs in Electron's own bundle; its process does.
 public func openingRefusal(bundleId: String?, runningPids: [Int32], refusals: RefusalList) -> ActionRefusal? {
-    runningPids.lazy.compactMap { refusals.actingReason(bundleId: bundleId, pid: $0) }.first
+    runningPids.lazy.compactMap { refusals.reason(bundleId: bundleId, pid: $0) }.first
         .map { ActionRefusal(reason: .refused, sentence: $0) }
 }

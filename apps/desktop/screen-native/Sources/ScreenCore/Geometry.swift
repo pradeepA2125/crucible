@@ -25,7 +25,7 @@ public func windowsShown(atCentreOf rect: Rect, frontToBack windows: [ScreenWind
         let frame = window.frame
         guard x >= frame.x, x < frame.x + frame.width, y >= frame.y, y < frame.y + frame.height else { continue }
         shown.append(window)
-        if window.layer <= 0 { break }
+        if window.layer <= 0 || isAppLevel(window.layer) { break }
     }
     return shown
 }

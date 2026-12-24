@@ -2,10 +2,14 @@ import Foundation
 
 public let windowListUnavailable = "Crucible couldn't check what is on screen."
 
+/// Whether windows at this level are an app's own: the ordinary ones, and dialogs such as Freeform's
+/// welcome, which macOS lifts to the level for modal panels (8) while their app is active.
+public func isAppLevel(_ layer: Int) -> Bool { layer == 0 || layer == 8 }
+
 extension ScreenWindow {
     /// An app's normal window, as opposed to menus, panels, the desktop and system overlays.
     /// Some apps keep an invisible one-point window at this level.
-    var isOrdinary: Bool { layer == 0 && alpha > 0 && frame.width > 1 && frame.height > 1 }
+    var isOrdinary: Bool { isAppLevel(layer) && alpha > 0 && frame.width > 1 && frame.height > 1 }
 }
 
 /// The front-most ordinary window outside Crucible's own process tree. A window of an app on the
@@ -41,7 +45,7 @@ public func pointRefusal(at rect: Rect, windows: [ScreenWindow]?, observed: AppR
         if refusals.isCrucible(bundleId: id, pid: window.pid) { return covered }
         if let reason = refusals.reason(bundleId: id, pid: window.pid, ownerName: window.ownerName) { return reason }
     }
-    guard let window = shown.last, window.layer <= 0, window.pid == observed.pid else { return covered }
+    guard let window = shown.last, window.layer <= 0 || isAppLevel(window.layer), window.pid == observed.pid else { return covered }
     return nil
 }
 
@@ -57,7 +61,7 @@ public func pointerRefusal(at rect: Rect, windows: [ScreenWindow]?, displays: [R
                                  bundleId: bundleId, excluding: helperPid) { return reason }
     let isCovered = windowsShown(atCentreOf: rect, frontToBack: windows ?? [], excluding: helperPid).contains { window in
         // The Window Server's own are the menu bar and the mouse cursor itself.
-        if window.layer <= 0 || window.pid == observed.pid || window.ownerName == "Window Server" { return false }
+        if window.layer <= 0 || isAppLevel(window.layer) || window.pid == observed.pid || window.ownerName == "Window Server" { return false }
         // Its window is as large as the display while one notification shows, so what matters is
         // whether that is at this very spot. Unknown counts as covered.
         if bundleId(window.pid) == notificationCenterId {
