@@ -586,7 +586,8 @@ async def test_two_steps_without_effect_stop_the_run() -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("agentd.screen.operator.asyncio.sleep", _instant)
         outcome = await _run(model, mac, records=records)
-    assert outcome == ScreenOutcome("failed", "That didn't work, so I stopped.", 4)
+    assert outcome == ScreenOutcome(
+        "failed", "I had to stop: I pressed “tab” in Slack, but nothing changed there.", 4)
     assert "nothing in the window changed" in _result(model, 2)
     assert [record.result for record in records] == ["no_change", "no_change"]
     # Each action is looked for three times, the last time in whatever app is in front.
@@ -1384,8 +1385,8 @@ async def test_the_payload_replays_natively() -> None:
 
 
 def test_the_prompt_says_what_counts() -> None:
-    prompt = screen_system_prompt("drive", framed=True)
-    for said in ("the utterance counts", "Declare effect honestly", "Never sign in",
+    prompt = " ".join(screen_system_prompt("drive", framed=True).split())
+    for said in ("does the utterance count", "Declare effect honestly", "Never sign in",
                  "a password, a card number or a code", "step of its own"):
         assert said in prompt
     assert json.dumps("point") not in prompt

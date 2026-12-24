@@ -28,6 +28,7 @@ from agentd.screen.names import name_or_kind
 from agentd.screen.prompts import (
     ACTING_STEPS,
     CLEARED,
+    MAX_TOTAL_WAIT_SEC,
     POINTED,
     UNKNOWN_ELEMENT,
     UNREADABLE_REPLY,
@@ -59,6 +60,7 @@ from agentd.screen.summary import (
     finished_summary,
     is_unbacked_claim,
     spoken,
+    with_reason,
 )
 from agentd.trust.config import is_injection_defense_enabled
 
@@ -71,6 +73,9 @@ _MAX_STEPS: dict[ScreenMode, int] = {"read": 20, "guide": 20, "drive": 40}
 _OUT_OF_STEPS = "I ran out of steps before finishing."
 _NO_USABLE_REPLY = "The model kept replying in a way I could not use, so I had to stop."
 _PROVIDER_FAILED = "The model provider returned an error, so I had to stop."
+_NO_TIME_LEFT = (
+    "There is no waiting time left. If the app is ready now, go on. If it still isn't, finish with "
+    "done and say that it wasn't ready.")
 STOPPED = "I stopped looking at the screen."
 
 
@@ -170,7 +175,7 @@ class ScreenOperator:
             state, sentence = "stopped", STOPPED_WHILE_ACTING
         else:
             return ScreenOutcome("done", finished_summary(
-                summary, run.actions, drafted_at=run.drafted_at,
+                with_reason(summary, run.why_stuck), run.actions, drafted_at=run.drafted_at,
                 addresses_opened=run.addresses_opened, last_look=run.look,
                 is_draft_untouched=run.is_draft_untouched), run.steps)
         finally:
@@ -280,7 +285,8 @@ class ScreenOperator:
         else:
             run.host_errors = 0
             if run.mode == "drive" and kind in ("observe", "wait"):
-                result, listing = "", result
+                is_out_of_time = kind == "wait" and run.waited >= MAX_TOTAL_WAIT_SEC
+                result, listing = _NO_TIME_LEFT if is_out_of_time else "", result
         run.record(reply, kind, result, listing)
 
     async def _observe(self, run: ScreenRun, app: str) -> str:
@@ -288,9 +294,11 @@ class ScreenOperator:
         return await self._listing(run, app)
 
     async def _wait(self, run: ScreenRun, reply: dict[str, object]) -> str:
-        run.announce("Waiting for the app")
-        await asyncio.sleep(float(str(reply["seconds"])))
         app = run.look.app if run.look is not None else None
+        run.announce(f"Waiting for {app.name if app else 'the app'}")
+        seconds = min(float(str(reply["seconds"])), MAX_TOTAL_WAIT_SEC - run.waited)
+        run.waited += seconds
+        await asyncio.sleep(seconds)
         return await self._listing(run, (app.bundle_id or app.name) if app else "")
 
     async def _listing(self, run: ScreenRun, app: str) -> str:

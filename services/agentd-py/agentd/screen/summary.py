@@ -17,6 +17,10 @@ from agentd.screen.run import ActionRecord
 _SUMMARY_MAX = 600  # about 40 seconds of speech
 _SENTENCE_END = re.compile(r"[.!?…]+[\"'”’)]*(?=\s)|[。！？]")
 _MAX_NAMED_STEPS = 3
+# By what the helper says (Actor.swift).
+_HINDRANCES = {"covered or out of view": "it was covered or out of view",
+               "switched off": "it was switched off",
+               "isn't there any more": "it was no longer there"}
 
 NEEDS_APPROVAL: frozenset[Effect] = frozenset({"outward", "destructive"})
 # Hedged: in an app in another language a button that sends can look like any other.
@@ -96,6 +100,19 @@ def spoken(summary: str) -> str:
     return kept.rstrip() + "…"
 
 
+# A sentence that says that it went wrong, and nothing else.
+_BARE_FAILURE = re.compile(
+    r"(?:(?:sorry|unfortunately)\W+(?:but )?)?(?:that|it|this|i)\s+(?:didn['’]t|did not|"
+    r"couldn['’]t|could not|can['’]t|cannot|wasn['’]t able to|was not able to)\s+"
+    r"(?:work|do|finish|complete|manage)(?:\s+(?:that|it|this))?"
+    r"(?:,?\s+(?:so|and)\s+i\s+(?:had to stop|stopped))?\W*", re.IGNORECASE)
+
+
+def with_reason(summary: str, reason: str) -> str:
+    """A model that says only that it didn't work leaves the user guessing."""
+    return reason if reason and _BARE_FAILURE.fullmatch(summary.strip()) else summary
+
+
 def _claims(text: str) -> list[str]:
     text = text.replace("’", "'")
     return [match.group() for match in _CLAIM.finditer(text)
@@ -111,6 +128,22 @@ def _sentences(text: str) -> list[str]:
     ends = [0, *(match.end() for match in _SENTENCE_END.finditer(text)), len(text)]
     return [part for start, end in zip(ends, ends[1:], strict=False)
             if (part := text[start:end].strip())]
+
+
+def why_stuck(action: ActionRecord, sentence: str) -> str:
+    """Why a step got nowhere: `sentence` is Crucible's own, from the helper, and empty when the
+    step went out but changed nothing. Names only what may be repeated (names.py)."""
+    app = action.app or "the app"
+    if action.result == "no_change":
+        done = {"scroll": f"scrolled in {app}", "open_app": f"opened {app}"}.get(
+            action.action) or _what(action)
+        return f"I had to stop: I {done}, but nothing changed there."
+    if action.action == "press":
+        for words, reason in _HINDRANCES.items():
+            if words in sentence:
+                return f"I couldn't press what I needed in {app}: {reason}."
+    return (f"I had to stop. {sentence}" if sentence
+            else f"I had to stop, because {app} didn't take the last step.")
 
 
 def _what(action: ActionRecord) -> str:

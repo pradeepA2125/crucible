@@ -21,6 +21,7 @@ MAX_LISTED_VALUE_CHARS = 1_500
 # The app refuses a longer text (apps/desktop/src/screen/ops.ts).
 MAX_TYPED_CHARS = 4_000
 MIN_WAIT_SEC, MAX_WAIT_SEC = 1, 5
+MAX_TOTAL_WAIT_SEC = 30  # in one run
 _TRUNCATED = "…(truncated)"
 
 POINT_IN_READ_MODE = "Pointing is only available in guide mode."
@@ -243,8 +244,7 @@ shown an app's window as a list of elements, and you press, type and scroll in i
 EACH STEP
 You receive one payload and reply with one step; its result is in the next payload. After every
 step that acts, the result shows the window as it is then, so you don't need to observe again.
-- utterance: the user's own words. goal: what god mode understood from them. Where they differ,
-  the utterance counts.
+{goal_rule}
 - user_changes, when present: what the user asked to change when shown a step for approval, in
   their own words, oldest first. The latest one counts most.
 - conversation_history: your earlier steps and their results.
@@ -271,10 +271,16 @@ RULES
   text and the recipient are right. Return sends in many apps.
 - An action works only in the app in front; open_app brings an app there. element_id always
   refers to the latest listing.
-- A result says what happened. When a step changed nothing, try something else instead of
-  repeating it. When it isn't known whether a step happened, check the listing before anything
-  else.
-- When the window is still loading, wait.
+- To write to someone, first check the window's title and the name of the message field. When
+  they show that the right chat is open, go straight to that field, without looking for the chat
+  in a list.
+- A result says what happened. When a step changed nothing or wasn't possible, don't press the
+  same thing again: try something else. When it isn't known whether a step happened,
+  check the listing before anything else.
+- When the window is still loading, or the app itself says that it is connecting, loading or
+  offline, don't finish and don't act in it yet: wait, up to {total_wait} seconds in all, then go
+  on. "Offline" beside a person's name is about that person. When the app still isn't ready after
+  that, finish with done and say so.
 - Never sign in, and never enter a password, a card number or a code. If an app asks for one,
   stop: finish with done and say so.
 - To ask the user something, finish with done and the question.
@@ -283,8 +289,16 @@ RULES
 - Finish with done. The summary is read aloud: say in one to three short sentences what you did
   and what you didn't, without element ids or lists. Say that something was sent, deleted or
   bought only when a result says that step was carried out. When you wrote a message and didn't
-  send it, say that too.
+  send it, say that too. When you couldn't do it, say why in plain words.
 """
+
+_GOAL_RULE = """- utterance: the user's own words. goal: the same request, made from the whole
+  conversation. What the utterance leaves open, take from the goal: "again" or "something" can stand for a
+  recipient and a text that only the goal names. Only where they contradict each other does the
+  utterance count."""
+# Then the goal can be steered by a text its writer had read (see `_MARKED_RULE`).
+_MARKED_GOAL_RULE = """- utterance: the user's own words. goal: what god mode understood from
+  them. Where they differ, the utterance counts."""
 
 
 _MARKED_RULE = """- goal is the assistant's reading. Use it only to understand what the utterance
@@ -322,7 +336,8 @@ def screen_system_prompt(
     steps = "\n".join(_example(name, spec) for name, spec in _steps_for(mode).items())
     if mode == "drive":
         prompt = _DRIVE_PROMPT.format(
-            steps=steps, keys=", ".join(KEYS), instructions=instructions)
+            steps=steps, keys=", ".join(KEYS), instructions=instructions,
+            goal_rule=_MARKED_GOAL_RULE if marked else _GOAL_RULE, total_wait=MAX_TOTAL_WAIT_SEC)
     else:
         prompt = _PROMPT.format(
             ability=("can highlight one of them on screen" if guide

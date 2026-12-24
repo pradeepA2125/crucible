@@ -67,7 +67,7 @@ from agentd.screen.run import (
     raise_if_stopped,
     untrusted,
 )
-from agentd.screen.summary import NEEDS_APPROVAL, sent_steps
+from agentd.screen.summary import NEEDS_APPROVAL, sent_steps, why_stuck
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,6 @@ _TELLING_WORDS = 3
 _TELLING_CHARS = 8
 
 SECURE_FIELD = "I can't type into password fields."
-NO_EFFECT = "That didn't work, so I stopped."
 NOT_SENT = "I didn't send it. The draft is still there."
 LEFT_ALONE = "I left it as it was."
 _MESSAGE_CHANGED = "the message changed after you approved"
@@ -444,6 +443,11 @@ def _doing(attempt: _Attempt) -> str:
     }.get(attempt.kind, f"Opening {attempt.app}")
 
 
+def _record(run: ScreenRun, attempt: _Attempt) -> ActionRecord:
+    return ActionRecord(run.steps, attempt.kind, attempt.effect, attempt.app, attempt.target,
+                        attempt.result, attempt.role, _field_id(attempt), attempt.approved_by)
+
+
 class Driver:
     def __init__(self, requests: HostRequests, gate: ApprovalGate, was_asked_for: WasAskedFor,
                  on_action: Callable[[ActionRecord], None] | None = None) -> None:
@@ -489,9 +493,7 @@ class Driver:
         run.record(step, attempt.kind, words, listing)
 
     def _note(self, run: ScreenRun, attempt: _Attempt) -> None:
-        record = ActionRecord(run.steps, attempt.kind, attempt.effect, attempt.app,
-                              attempt.target, attempt.result, attempt.role, _field_id(attempt),
-                              attempt.approved_by)
+        record = _record(run, attempt)
         if attempt.card is not None and attempt.result in CARRIED_OUT:
             run.so_far.approved.append(attempt.card)
         run.actions.append(record)
@@ -751,9 +753,10 @@ class Driver:
         run.look = after
         if before is None or is_changed(
                 before, after, with_places=attempt.kind == "scroll"):
-            run.unchanged = 0
+            run.unchanged, run.why_stuck = 0, ""
             return _Result(_WAS_DONE, after)
         attempt.result = "no_change"
+        run.why_stuck = why_stuck(_record(run, attempt), "")
         self._count_unchanged(run)
         return _Result(_NO_CHANGE, after)
 
@@ -763,6 +766,8 @@ class Driver:
         is_partly_typed = attempt.kind == "type" and reason in _PAUSES | _STALE
         attempt.result = "uncertain" if is_partly_typed else reason or "not_done"
         said = f"{_NOT_DONE}\n{untrusted(attempt.kind, {}, sentence)}"
+        if reason not in _PAUSES:
+            run.why_stuck = why_stuck(_record(run, attempt), sentence)
         if reason == "refused":
             return self._refused(run, sentence, said)
         run.refusals = 0
@@ -806,7 +811,7 @@ class Driver:
     def _count_unchanged(run: ScreenRun) -> None:
         run.unchanged += 1
         if run.unchanged >= _MAX_UNCHANGED:
-            raise RunFailed(NO_EFFECT)
+            raise RunFailed(run.why_stuck)
 
     # ------------------------------------------------------------ looking
 

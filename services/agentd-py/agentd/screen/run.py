@@ -121,6 +121,9 @@ class ScreenRun:
     sending_steps: list[int] = field(default_factory=list)  # may_end_a_draft
     unchanged: int = 0  # acting steps in a row
     refusals: int = 0  # in a row
+    # Why the last step got nowhere, as the user may hear it. Empty after one that did something.
+    why_stuck: str = ""
+    waited: float = 0  # seconds, in all
     was_claim_corrected: bool = False
     # Approvals that no longer counted, by step type, role and name of the control.
     expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
@@ -146,7 +149,7 @@ class ScreenRun:
         """A look that wasn't part of an action. An effect that only shows now still counts."""
         if (self.look is not None and look.app.name == self.look.app.name
                 and is_changed(self.look, look)):
-            self.unchanged = 0
+            self.unchanged, self.why_stuck = 0, ""
         self.look = look
 
     def record(self, reply: dict[str, object] | None, label: str, result: str,
