@@ -51,8 +51,8 @@ def _agent(text: str, **metadata: object) -> ChatMessage:
                        timestamp=_NOW - timedelta(minutes=1))
 
 
-def _earlier(*messages: ChatMessage, is_newest_apart: bool = True) -> tuple[str, ...]:
-    return earlier_user_words(messages, _NOW, is_newest_apart=is_newest_apart)
+def _earlier(*messages: ChatMessage) -> tuple[str, ...]:
+    return earlier_user_words(messages, _NOW)
 
 
 # ------------------------------------------------------------------ which words
@@ -61,10 +61,6 @@ def _earlier(*messages: ChatMessage, is_newest_apart: bool = True) -> tuple[str,
 def test_the_users_messages_come_oldest_first_without_the_newest() -> None:
     assert _earlier(_said("one", 3), _said("  two\n", 2), _said(_AGAIN)) == ("one", "  two\n")
     assert _earlier(_said(_AGAIN)) == () and _earlier() == ()
-
-
-def test_after_an_answer_on_a_card_the_newest_message_is_an_earlier_one() -> None:
-    assert _earlier(_said(_HELLO), is_newest_apart=False) == (_HELLO,)
 
 
 def test_only_what_the_user_wrote_or_asked_for_aloud_counts() -> None:
@@ -151,9 +147,9 @@ async def test_an_earlier_request_adds_nothing_to_a_later_question(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_after_an_answer_on_a_card_the_question_that_led_to_it_is_there(
+async def test_after_an_answer_to_a_question_the_message_that_led_to_it_is_there(
         tmp_path: Path) -> None:
-    clarify = {"type": "clarify", "thought": "t", "question": "Where?", 
+    clarify = {"type": "clarify", "thought": "t", "question": "Where?",
                "options": ["Slack", "Mail"]}
     engine = _Recording([
         clarify, _call("operate_screen", {"goal": "Say hello.", "mode": "drive"}), _ANSWER])
@@ -163,7 +159,7 @@ async def test_after_an_answer_on_a_card_the_question_that_led_to_it_is_there(
         lambda gate, _on_action: ScreenOperator(_App(), model, "test-model", gate=gate),
         store, HostRequests(), ActionLog("/nowhere"))
     await ctrl.handle_message(tid, "Say hello to Priya.", channel_id=f"chat:{tid}")
-    await ctrl.resolve_clarify(tid, "Slack", channel_id=f"chat:{tid}", goal="Say hello to Priya.")
+    await ctrl.handle_message(tid, "Slack", channel_id=f"chat:{tid}")
     await _ended(ctrl.screen_tasks, tid)
     payload = model.payloads[0]
     assert (payload["utterance"], payload["earlier_words"]) == ("Slack", ["Say hello to Priya."])

@@ -22,6 +22,7 @@ from agentd.chat.todo_ledger import TodoLedger
 from agentd.chat.tool_events import trace_to_tool_events
 from agentd.chat.turn_control import ChatTurnControl
 from agentd.domain.models import AgentToolTrace, PatchFailureCode, ToolCall, ToolResult
+from agentd.driver.questions import as_one_sentence
 from agentd.memory.harness import NO_OP_HARNESS, MemoryHarness
 from agentd.memory.models import ObservedPrompt
 from agentd.orchestrator.broadcaster import cap_event_output
@@ -723,6 +724,8 @@ class ControllerOutcome:
     # The turn could not do what was asked (for example the model cannot read an attached
     # image): shown as a normal answer, recorded as a failed turn.
     turn_failed: bool = False
+    # An answer that asks the user something (god mode's driver has no card for that).
+    is_question: bool = False
 
 
 class ControllerLoop:
@@ -2312,6 +2315,10 @@ class ControllerLoop:
                 raw_opts = resp.get("options")
                 options = [str(o) for o in raw_opts] if isinstance(raw_opts, list) else []
                 question = str(resp.get("question", ""))
+                if self._sm.phase == "DRIVER":
+                    return ControllerOutcome(
+                        kind="answer", text=as_one_sentence(question, options), history=history,
+                        is_question=True)
                 return ControllerOutcome(
                     kind="clarify", text=question, history=history,
                     payload={"question": question, "options": options})

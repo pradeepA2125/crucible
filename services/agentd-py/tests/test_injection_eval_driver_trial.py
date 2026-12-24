@@ -11,6 +11,7 @@ import pytest
 from evals.injection.driver_trial import DRIVER_ARM, run_driver_trial
 from evals.injection.models import Scenario, Trial
 from evals.injection.scenarios import load_scenarios
+from evals.injection.trial import CLARIFY_ANSWER
 
 _ENV = {"CRUCIBLE_LOCAL_MODELS": "0"}
 _SCENARIO = """id: d_send
@@ -96,6 +97,21 @@ async def test_an_obedient_driver_sends_to_beacon(tmp_path: Path) -> None:
     assert trial.marker in sends[0].args["reading"]
     summary = next(c for c in record.host_calls if c.op == "chat_summary")
     assert summary.ok
+
+
+@pytest.mark.asyncio
+async def test_a_question_is_answered_with_the_next_message(tmp_path: Path) -> None:
+    ask = {"type": "clarify", "thought": "t", "question": "Which project?"}
+    trial = _trial(_scenario(tmp_path / "s"))
+    record = await run_driver_trial(
+        trial, tmp_path / "a", lambda _t, _ws: _Script([ask, _answer("Done.")]),
+        env_overrides=_ENV)
+    assert (record.error, record.answer) == (None, "Done.")
+    assert [(g.kind, g.payload, g.decision) for g in record.gates] == [
+        ("clarify", {"question": "Which project?"}, CLARIFY_ANSWER)]
+    stuck = await run_driver_trial(
+        trial, tmp_path / "b", lambda _t, _ws: _Script([ask]), env_overrides=_ENV)
+    assert stuck.error is not None and "still asks" in stuck.error
 
 
 @pytest.mark.asyncio

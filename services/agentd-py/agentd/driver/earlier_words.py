@@ -13,17 +13,13 @@ _MAX_MESSAGES = 5
 _MAX_CHARS = 1000  # together
 
 
-def earlier_user_words(messages: Sequence[ChatMessage], now: datetime, *,
-                       is_newest_apart: bool) -> tuple[str, ...]:
-    """The user's own messages word for word, oldest first. `is_newest_apart`: the newest one is
-    the request itself, so it isn't an earlier one. It isn't the request when the user has
-    answered a question on a card since.
+def earlier_user_words(messages: Sequence[ChatMessage], now: datetime) -> tuple[str, ...]:
+    """The user's own messages word for word, oldest first, without the newest one, which is the
+    request itself. When that one answers a question, the message that led to it is among them.
 
     Never what an agent wrote, nor a spoken exchange, which can be words said to a card."""
     said = [m for m in messages if m.role == "user" and not is_voice_message(m)
-            and m.content.strip()]
-    if is_newest_apart:
-        said = said[:-1]
+            and m.content.strip()][:-1]
     words: list[str] = []
     room = _MAX_CHARS
     for message in reversed(said[-_MAX_MESSAGES:]):

@@ -578,9 +578,9 @@ class ChatController:
             ScreenTasks(partial(self._screen_operator, screen_requests), thread_store,
                         screen_requests, ActionLog(workspace_path))
             if screen_requests is not None else None)
-        # Driver mode: what the user said most recently when that was an answer to a
-        # clarify card, which is stored as a breadcrumb and not as a user message.
-        self._driver_utterance: dict[str, str] = {}
+        # Driver mode: by thread, the last turn's answer that was a question. In memory only: it is
+        # spoken right after the turn.
+        self._driver_question: dict[str, str] = {}
         self._instructions_loader = ProjectInstructionsLoader(workspace_path)
         # The command sandbox (None in tests and legacy factories: commands run as before).
         self._sandbox = sandbox_runtime
@@ -925,6 +925,10 @@ class ChatController:
                             voice_model: str = "") -> str:
         if self._store.get_thread(thread_id) is None:
             raise ConversationError(404, "Thread not found")
+        if answer and answer == self._driver_question.get(thread_id):
+            # Said as it was asked: reworded, it could lose what makes it a question, and a yes
+            # to it could then approve a card. It is in the conversation already.
+            return answer
         spoken = await self._voice.narrate(thread_id, heard, answer, model_override=voice_model)
         # Saved as a spoken summary attached to the written answer it narrates: it often
         # ends with its own question, which a following "do it" must be able to resolve.
@@ -1171,7 +1175,6 @@ class ChatController:
     ) -> None:
         """`driver_reading` marks a request the god mode driver routed here: `message` is
         still the user's own words, and the reading only advises (see chat/driven.py)."""
-        self._driver_utterance.pop(thread_id, None)  # a new message is the user's latest word
         self._reopen_screen()
         thread = self._store.get_thread(thread_id)
         if thread is None:
@@ -1897,6 +1900,8 @@ class ChatController:
         step_review: bool | None, turn_id: str | None = None,
     ) -> None:
         if outcome.kind == "answer":
+            if outcome.is_question:
+                self._driver_question[thread_id] = outcome.text
             # Persist the turn's tool pills + thinking onto the message so they survive
             # a reload (live SSE pills/thinking die) — mirrors ChatAgent's metadata.
             self._write_turn_message(thread_id, turn_id, outcome.text, outcome)
@@ -2903,16 +2908,15 @@ class ChatController:
         return self._policy_for(thread_id, child).value
 
     def _driver_users_words(self, thread_id: str) -> str:
-        """What a driver send carries as the user's own words: their answer to a clarify
-        card when that is the latest thing they said, else their newest message."""
-        return self._driver_utterance.get(thread_id) or self._latest_user_text(thread_id)
+        """What a driver send carries as the user's own words: their newest message, which may
+        answer a question of god mode's."""
+        return self._latest_user_text(thread_id)
 
     def _driver_earlier_words(self, thread_id: str) -> tuple[str, ...]:
         """What the user said shortly before `_driver_users_words`."""
         thread = self._store.get_thread(thread_id)
         return earlier_user_words(
-            thread.messages if thread is not None else [], datetime.now(UTC),
-            is_newest_apart=not self._driver_utterance.get(thread_id))
+            thread.messages if thread is not None else [], datetime.now(UTC))
 
     def _latest_user_text(self, thread_id: str) -> str:
         """The user's newest message, word for word: what a driver send carries as theirs."""
@@ -5760,11 +5764,6 @@ class ChatController:
             self._store.remove_controller_gate(thread_id, gate.gate_id)
         # PERSIST + broadcast (mirror write_chat_breadcrumb): a bare broadcast dies on
         # reload, leaving no record of the Q the agent asked or the A the user gave.
-        if self.driver_requests is not None:
-            # The answer is the latest thing the user said; a send in the turn that
-            # follows must carry it, not the message that led to the question.
-            self._driver_utterance[thread_id] = answer
-            self._reopen_screen()
         self._write_breadcrumb(
             thread_id, channel_id, f"❓ {question} → {answer}",
             authorization={"kind": "clarify_answer",

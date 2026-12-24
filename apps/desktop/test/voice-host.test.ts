@@ -960,6 +960,16 @@ describe("answering god mode's approval card by voice", () => {
       await h.voice.say("Send it."); expect(h.counted()).toBe(false); h.control.end();
     });
 
+    it("so does a question of the driver's, said as it was asked while a card is open", async () => {
+      const asked = "Should I send hello again: in Slack or by mail?";
+      const h = await real("system"); h.voice.narrate.mockImplementationOnce(async (_heard, answer) => answer);
+      const { utteranceId } = await h.voice.begin(); await h.voice.host.request({ type: "submit", sessionId: h.voice.sessionId, utteranceId, text: "again", intent: "auto" });
+      const hooks = h.voice.sendIdle.mock.calls[0]![2]; hooks.chunk(asked); hooks.finish();
+      await vi.waitFor(() => expect(mocks.speak).toHaveBeenCalledWith(asked, expect.any(Function), expect.any(AbortSignal)));
+      await vi.waitFor(() => expect(h.voice.host.replying()).toBe(false));
+      await h.voice.say("Send it."); expect(h.counted()).toBe(false); expect(h.voice.said().at(-1)).toBe(ASK); h.control.end();
+    });
+
     it("it stays so when that yes was not understood the first time", async () => {
       const h = await real(); h.voice.host.announce("Should I fix the tests?");
       await h.voice.say("Mumble."); await h.voice.say("Send it."); expect(h.counted()).toBe(false); expect(h.voice.said().at(-1)).toBe(ASK); h.control.end();

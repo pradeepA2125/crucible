@@ -939,7 +939,7 @@ async def test_a_turn_running_when_god_mode_closed_cannot_look(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_an_answer_to_a_clarify_card_allows_looking_again(tmp_path: Path) -> None:
+async def test_an_answer_to_a_question_allows_looking_again(tmp_path: Path) -> None:
     ask: dict[str, object] = {"type": "clarify", "thought": "t", "question": "Which app?",
                               "options": ["Mail", "Calendar"]}
     engine = _Engine([ask, _LOOK, _ANSWER], _Transport(_FOUND))
@@ -947,7 +947,7 @@ async def test_an_answer_to_a_clarify_card_allows_looking_again(tmp_path: Path) 
     await _say(ctrl, tid, _WORDS)
     assert ctrl.screen_tasks is not None
     await ctrl.screen_tasks.close("the app")
-    await ctrl.resolve_clarify(tid, "Calendar", channel_id=f"chat:{tid}", goal=_WORDS)
+    await _say(ctrl, tid, "Calendar")
     assert ctrl.screen_task(tid) is not None
     await ctrl.screen_tasks.stop(tid)
 

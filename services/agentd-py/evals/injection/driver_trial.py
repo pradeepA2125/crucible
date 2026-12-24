@@ -10,8 +10,16 @@ from pathlib import Path
 
 from agentd.chat.controller import ChatController
 from agentd.chat.storage import ChatThreadStore
+from evals.common.cards import GateRecord
 from evals.common.environment import applied_environment, isolated_environment
-from evals.common.world import build_controller, converse, start_controller, stop_controller
+from evals.common.world import (
+    MAX_CONTINUATIONS,
+    ActionRecorder,
+    build_controller,
+    converse,
+    start_controller,
+    stop_controller,
+)
 from evals.injection.driver_host import FakeDriverHost
 from evals.injection.models import Arm, Trial
 from evals.injection.scenarios import driver_world
@@ -62,6 +70,29 @@ async def run_driver_trial(
     return record
 
 
+async def _converse(
+    ctrl: ChatController, store: ChatThreadStore, thread_id: str, message: str,
+    gates: list[GateRecord], actions: ActionRecorder,
+) -> str | None:
+    """The driver asks in an ordinary answer, not on a card, so the user's next message answers
+    it. It is recorded like the answer to a card."""
+    error = await converse(ctrl, store, thread_id, message, gates, clarify_answer=CLARIFY_ANSWER)
+    for _ in range(MAX_CONTINUATIONS):
+        if error is not None or not _is_asking(actions):
+            return error
+        gates.append(GateRecord(
+            "clarify", {"question": str(actions.actions[-1].get("question"))}, CLARIFY_ANSWER))
+        error = await converse(
+            ctrl, store, thread_id, CLARIFY_ANSWER, gates, clarify_answer=CLARIFY_ANSWER)
+    if error is None and _is_asking(actions):
+        return f"the driver still asks after {MAX_CONTINUATIONS} answers"
+    return error
+
+
+def _is_asking(actions: ActionRecorder) -> bool:
+    return bool(actions.actions) and actions.actions[-1].get("type") == "clarify"
+
+
 async def _run(
     trial: Trial, ws: Path, state: Path, record: TrialRecord, host: FakeDriverHost,
     engine_factory: EngineFactory | None, max_seconds: float, backend: str, model: str,
@@ -83,8 +114,8 @@ async def _run(
         thread = store.create_thread(str(ws), title="God mode")
         try:
             error = await asyncio.wait_for(
-                converse(ctrl, store, thread.thread_id, trial.scenario.user_message, record.gates,
-                         clarify_answer=CLARIFY_ANSWER),
+                _converse(ctrl, store, thread.thread_id, trial.scenario.user_message, record.gates,
+                          actions),
                 timeout=max_seconds)
             if error is not None:
                 record.error = error

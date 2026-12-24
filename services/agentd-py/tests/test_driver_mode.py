@@ -261,8 +261,7 @@ def test_an_ordinary_backend_is_untouched(
 
 
 @pytest.mark.asyncio
-async def test_a_clarify_answer_is_the_users_words_for_the_send_that_follows(
-        tmp_path: Path) -> None:
+async def test_a_question_ends_the_turn_and_the_next_message_answers_it(tmp_path: Path) -> None:
     clarify = {"type": "clarify", "thought": "t", "question": "Which project?",
                "options": ["payments", "docs"]}
     engine = _Recording([
@@ -271,20 +270,47 @@ async def test_a_clarify_answer_is_the_users_words_for_the_send_that_follows(
         _ANSWER])
     async with _Host() as host:
         ctrl, store, tid = _driver(tmp_path, engine, host.requests)
-        await ctrl.handle_message(tid, "what's going on?", channel_id=f"chat:{tid}")
-        assert [g.kind for g in store.get_thread(tid).pending_controller_gates] == ["clarify"]
-        await ctrl.resolve_clarify(tid, "tell payments to rerun the tests",
-                                   channel_id=f"chat:{tid}", goal="what's going on?")
+        channel = f"chat:{tid}"
+        heard = ctrl._broadcaster.subscribe(channel)
+        await ctrl.handle_message(tid, "rerun the tests", channel_id=channel)
+        thread = store.get_thread(tid)
+        assert thread.pending_controller_gates == []  # god mode shows no such card
+        asked = "Which project: payments or docs?"
+        assert (thread.messages[-1].role, thread.messages[-1].content) == ("agent", asked)
+        assert thread.last_turn.outcome == "completed"
+        events = [heard.get_nowait() for _ in range(heard.qsize())]
+        assert [e["payload"] for e in events if e["type"] == "chat_response"] == [{"chunk": asked}]
+        assert events[-1]["type"] == "chat_done"
+
+        await ctrl.handle_message(tid, "payments", channel_id=channel)
+        # The model sees its question, and the send carries the answer as the user's words.
+        assert "Which project?" in str(engine.seen[1]["history"])
+        assert engine.seen[1]["plan_context"]["goal"] == "payments"
         (sent,) = [args for op, args in host.asked if op == "send_to_chat"]
-        assert sent["utterance"] == "tell payments to rerun the tests"
-        # A new message from the user replaces it.
-        again = _Recording([
-            _call("send_to_chat", {"project": "p1", "chat_id": "chat-3", "reading": "Stop"}),
-            _ANSWER])
-        ctrl._reasoning = again
-        await ctrl.handle_message(tid, "now tell it to stop", channel_id=f"chat:{tid}")
-        assert [a["utterance"] for op, a in host.asked if op == "send_to_chat"][-1] == (
-            "now tell it to stop")
+        assert sent["utterance"] == "payments"
+
+
+@pytest.mark.asyncio
+async def test_a_question_is_spoken_as_it_was_asked(tmp_path: Path) -> None:
+    """Reworded, it could lose its question mark, and with it the guard that keeps a yes to it
+    from approving a card."""
+    engine = _Recording([{"type": "clarify", "thought": "t", "question": "Send hello again?"},
+                         {**_ANSWER, "answer": "Nothing is running."}])
+    ctrl, store, tid = _driver(tmp_path, engine, HostRequests())
+    calls: list[str] = []
+
+    async def narrate(_tid: str, _heard: str, answer: str, **_kw: object) -> str:
+        calls.append(answer)
+        return "Reworded."
+
+    ctrl._voice.narrate = narrate  # type: ignore[method-assign]
+    await ctrl.handle_message(tid, "again", channel_id=f"chat:{tid}")
+    before = store.get_thread(tid).messages
+    assert await ctrl.voice_narrate(tid, "again", "Send hello again?") == "Send hello again?"
+    assert calls == [] and store.get_thread(tid).messages == before
+    # An ordinary answer is summed up as before.
+    await ctrl.handle_message(tid, "what's running?", channel_id=f"chat:{tid}")
+    assert await ctrl.voice_narrate(tid, "x", "Nothing is running.") == "Reworded."
 
 
 @pytest.mark.asyncio
