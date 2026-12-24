@@ -16,7 +16,12 @@ step has a real consequence, and an approval holds.
 | Approved steps refused, asked again | After a yes the whole window was compared, not what is being sent |
 | "Slack is still connecting", 30 s wait, gave up | Leftover text in Slack's window, and `wait` is a fixed sleep |
 
-## Rules
+## Changed the same day
+Pradeep, after more needless cards: "we should remove the cards itself", then yes to a three-second Stop before sending
+or deleting, and to pictures always on. So rules 1, 3, 5 and the "off until switched on" of task 5 no longer hold: no
+cards, no settings, and paying is left to the user.
+
+## Rules (before that)
 
 1. **A card only for:** sending, posting, sharing, deleting or overwriting the user's text, paying or booking, calls,
    accepting or declining, signing up or out, granting access. Paying always needs a click.
@@ -30,16 +35,16 @@ step has a real consequence, and an approval holds.
 
 ## Tasks
 
-- [ ] **1. Cards** (`effects.py`, `prompts.py`): rules 1 to 4. The instructions say what "outward" is not.
-- [ ] **2. An approval holds** (`driving.py`, `recipients.py`): rule 5, for the wait before a card as well.
-- [ ] **3. See what is in front** (`Elements.swift`, `AXBridge.swift`, `prompts.py`): when a window has too much, leave
+- [x] **1. Cards** (`effects.py`, `prompts.py`): rules 1 to 4. The instructions say what "outward" is not.
+- [x] **2. An approval holds** (`driving.py`, `recipients.py`): rule 5, for the wait before a card as well.
+- [x] **3. See what is in front** (`Elements.swift`, `AXBridge.swift`, `prompts.py`): when a window has too much, leave
   out what is scrolled away and cap each long list, so what comes after a list is there. Up to 800 items.
-- [ ] **4. Waiting** (`operator.py`, prompt): `wait` looks every second and ends as soon as the window changes. A notice
+- [x] **4. Waiting** (`operator.py`, prompt): `wait` looks every second and ends as soon as the window changes. A notice
   that the app is connecting counts only when the app also lacks what is needed.
-- [ ] **5. Pictures** (`Picture.swift`, `pictures.py`, Settings): one window, at most 1568 px, taken after each step and
+- [x] **5. Pictures** (`Picture.swift`, `pictures.py`, Settings): one window, at most 1568 px, taken after each step and
   shown to the operator's model with the list; the newest two only. Password fields black; refused apps never. Off until
   switched on in Settings › God mode; macOS asks once for Screen Recording. Without either, everything works as before.
-- [ ] **6. Clicking what it sees** (`Actor.swift`, `driving.py`): `click_at {x, y, what}` on the picture. Where a control
+- [x] **6. Clicking what it sees** (`Actor.swift`, `driving.py`): `click_at {x, y, what}` on the picture. Where a control
   is known at that point it becomes a press on it, with its rules. Elsewhere one card per task and window.
 - [ ] **7. Live, by Claude first:** a Slack message, a Gmail draft and a Calendar question, each up to the card, three times. Then
   Pradeep: click, then voice.

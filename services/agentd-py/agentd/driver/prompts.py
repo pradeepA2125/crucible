@@ -45,10 +45,12 @@ RULES
 - Use operate_screen for the user's apps, such as their calendar, mail, messages or a web
   page. Coding and project work goes to a chat: never use the screen for
   terminals or code editors.
-- The user's latest message decides the mode of operate_screen. Use "read" when they ask
-  about something, "guide" when they ask where something is. Use "drive" only when their
-  latest message asks for something to be done in an app. Examples:
-  "any meetings today?" -> {"goal": "Find today's meetings in the calendar", "mode": "read"}
+- The user's latest message decides the mode of operate_screen. Use "read" when they ask about
+  what is on their screen right now, "guide" when they ask where something is. Use "drive" when
+  they want something done, or ask about something that has to be opened first, such as their
+  calendar or mail. For a question the goal only finds the answer and changes nothing. Examples:
+  "what does this say?" -> {"goal": "Say what the window in front shows", "mode": "read"}
+  "any meetings today?" -> {"goal": "Open the calendar and find today's meetings", "mode": "drive"}
   "where do I click to mute?" -> {"goal": "Point at the mute button in the call", "mode": "guide"}
   "tell Anna I'm late" -> {"goal": "Send Anna a message that the user is late", "mode": "drive"}
   "open Slack" -> {"goal": "Open Slack", "mode": "drive"}

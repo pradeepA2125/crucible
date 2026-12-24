@@ -369,12 +369,13 @@ def test_driver_prompt_covers_the_screen_and_its_three_modes() -> None:
     for tool in SCREEN_TOOLS:
         assert tool in DRIVER_SYSTEM_PROMPT
     # One worked example for each, with "open" as the smallest thing to be done.
-    for words, mode in (("any meetings today?", "read"), ("where do I click to mute?", "guide"),
-                        ("tell Anna I'm late", "drive"), ("open Slack", "drive")):
+    for words, mode in (("what does this say?", "read"), ("where do I click to mute?", "guide"),
+                        ("tell Anna I'm late", "drive"), ("open Slack", "drive"),
+                        ("any meetings today?", "drive")):
         (example,) = [line for line in DRIVER_SYSTEM_PROMPT.splitlines() if f'"{words}"' in line]
         assert example.endswith(f'"mode": "{mode}"}}')
     flat = " ".join(DRIVER_SYSTEM_PROMPT.split())
-    assert 'Use "drive" only when their latest message asks for something to be done' in flat
+    assert 'Use "drive" when they want something done, or ask about something' in flat
     assert "Never say that something was sent, deleted or done on the screen" in flat
     assert "never use the screen for\n  terminals or code editors" in DRIVER_SYSTEM_PROMPT
     for old_limit in ("only looks", "cannot click"):

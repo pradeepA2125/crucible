@@ -98,7 +98,7 @@ export function GodModeSection() {
     </div>}
     {settings && <div className="mt-3">
       <CardShell icon="shield" title="Before Crucible sends, deletes or shares">
-        <p className="px-3 pb-3 text-meta text-text-2">It says so on a strip and waits three seconds. Press Stop there, or Esc twice, to stop it. It never presses a button that pays.</p>
+        <p className="px-3 pb-3 text-meta text-text-2">It says so on a strip and waits three seconds. Press Stop there, or Esc twice, to stop it. Paying is left to you, but it may not recognise every button that pays.</p>
       </CardShell>
     </div>}
   </div>;

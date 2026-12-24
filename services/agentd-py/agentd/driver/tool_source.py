@@ -113,10 +113,10 @@ _DEFINITIONS = [
 ]
 _SCREEN_DEFINITIONS = [
     _definition("operate_screen", "Start a task in the apps on the user's screen. Mode "
-                "\"read\": look, and answer a question about them. \"guide\": highlight where "
-                "something is. \"drive\": do something in an app (open it, click, type), only "
-                "when the user's latest message asks for that. It returns at once; the user "
-                "hears the result when it ends.",
+                "\"read\": answer from what is on the screen right now; it can open nothing. "
+                "\"guide\": highlight where something is. \"drive\": open apps and pages, click "
+                "and type, to do something or to find an answer that isn't on the screen yet. It "
+                "returns at once; the user hears the result when it ends.",
                 {"goal": {"type": "string", "description":
                           "The user's request restated, complete enough to act on alone. Their "
                           "own words are sent with it automatically, and count where the two "
