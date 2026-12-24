@@ -98,7 +98,7 @@ def _observe(app: str | None = "Calendar") -> dict[str, object]:
 
 
 def _done(summary: str = "All set.") -> dict[str, object]:
-    return {"type": "done", "thought": "finished", "summary": summary}
+    return {"type": "done", "thought": "finished", "summary": summary, "went_out": "nothing"}
 
 
 def _point(element_id: str = "e1", note: str = "Here") -> dict[str, object]:

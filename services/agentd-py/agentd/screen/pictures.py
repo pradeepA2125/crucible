@@ -13,9 +13,9 @@ from pydantic import BaseModel
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.providers.contracts import ModelJsonTransport
 from agentd.providers.image_capabilities import resolve_image_capability
-from agentd.screen.effects import is_row
 from agentd.screen.prompts import Element, Observation
 from agentd.screen.reading import (
+    ITEM_ROLES,
     PRESSABLE_ROLES,
     Point,
     Rect,
@@ -27,6 +27,7 @@ from agentd.screen.run import ScreenRun, ask, raise_if_stopped
 
 logger = logging.getLogger(__name__)
 
+_CLICKED_WHOLE = PRESSABLE_ROLES | (ITEM_ROLES - {"AXGroup"})
 _MAX_FAILURES = 2  # then this run goes on without
 # The helper's sentence (WindowPicture.swift). It is over once the app is brought to the front.
 _IN_ANOTHER_SPACE = "That window is in another space, so there is no picture of it."
@@ -100,4 +101,4 @@ def control_at(look: Observation, point: Point) -> Element | None:
         return None
     on_top = covering[-1]
     return next((each for each in (on_top, *reversed(elements_around(look, on_top)))
-                 if each.role in PRESSABLE_ROLES or is_editable(each) or is_row(each)), None)
+                 if each.role in _CLICKED_WHOLE or is_editable(each)), None)

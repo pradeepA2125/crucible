@@ -1,9 +1,8 @@
-"""Carrying out the steps that act in the user's apps, one at a time: judge what the step does,
-announce it where it has a consequence, act, and look at what came of it.
+"""Carrying out the steps that act in the user's apps, one at a time: hear what the step does
+(judging.py), announce it where it sends or loses something, act, and look at what came of it.
 
-What sends, deletes or shares is announced for a few seconds in which the user can stop it.
-Nothing else stands before it, so what is done then must be exactly what was announced. What may
-pay is never done."""
+What is announced can be stopped for a few seconds. Nothing else stands before it, so the window
+must then still hold what it held: the same texts, the same control. What pays is never done."""
 from __future__ import annotations
 
 import asyncio
@@ -16,23 +15,12 @@ from typing import Protocol, TypeVar
 from pydantic import BaseModel
 
 from agentd.driver.requests import HostRequestError, HostRequests
-from agentd.screen.consequence import Consequence, consequence_of, message_to_send, window_of
-from agentd.screen.delivery import delivery_of, shows_trouble_later, user_name
-from agentd.screen.effects import (
-    Effect,
-    can_hold_a_draft,
-    classify,
-    control_names,
-    has_open_draft,
-    is_row,
-    may_end_a_draft,
-    parse_chord,
-)
+from agentd.screen.judging import Judge
 from agentd.screen.names import DRAWN, name_or_kind, repeatable_name
-from agentd.screen.paying import asks_for_money, raised_if_it_may_pay
 from agentd.screen.pictures import control_at
 from agentd.screen.prompts import (
     UNKNOWN_ELEMENT,
+    Effect,
     Element,
     Observation,
     one_line,
@@ -54,12 +42,14 @@ from agentd.screen.reading import (
     place_of,
     read_field,
     row_of,
+    selected_items,
     texts_inside,
+    without_unread_count,
 )
-from agentd.screen.recipients import who_gets_it
 from agentd.screen.run import (
     CARRIED_OUT,
     ActionRecord,
+    Content,
     RunFailed,
     RunStopped,
     ScreenRun,
@@ -70,18 +60,18 @@ from agentd.screen.run import (
     raise_if_stopped,
     untrusted,
 )
-from agentd.screen.summary import NEEDS_COUNTDOWN, sent_steps, why_stuck
+from agentd.screen.summary import NEEDS_COUNTDOWN, why_stuck, with_consequence
 
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
 
 DRIVE_OFF_TIMEOUT_SEC = 2.0
-_SHORT_TEXT = 300
+_SHORT_TEXT = 300  # undo brings that much back
 COUNTDOWN_SEC = 3  # to stop it before something is sent, deleted or shared
 # When to look for the effect of an action, each after the one before: many apps need a moment.
 SETTLE_SEC = (0.0, 0.4, 1.0)
-_MAX_UNCHANGED = 2
+_MAX_UNCHANGED = 3
 _MAX_REFUSALS = 2
 _MAX_EXPIRED = 2  # countdowns for one control after which the window had changed
 _MAX_TARGET_CHARS = 60
@@ -101,7 +91,7 @@ _NOT_IN_THE_PICTURE = (
 _LISTING = "The window now:"
 _NO_LISTING = "The app couldn't be looked at after that. Observe it before the next step."
 _WAS_DONE = "The step was carried out."
-_IS_SHOWN = f"{_WAS_DONE} The chat now shows the text as a new message, so it was sent."
+_WAS_SENT = f"{_WAS_DONE} Look whether it went out before you say so."
 _NO_CHANGE = ("The step was carried out, but nothing in the window changed. Don't repeat it "
               "unless there is a reason to expect something else.")
 # What is drawn can change without the listing.
@@ -114,6 +104,7 @@ _NO_ANSWER = ("No answer came, so it isn't known whether the step happened. Don'
 _PAUSED = ("Not carried out: the user took over for a while, or a password was being entered. "
            "The window may be another one now. Decide again what to do.")
 _NOT_DONE = "Not carried out. The app says:"
+_USE_THE_PICTURE = "If the picture shows it, click it there with click_at."
 _ALL_TYPED = "The whole text is in the field, so don't type it again."
 _NONE_TYPED = "Nothing was typed: the field is as it was."
 _MAYBE_TYPED = "Part of the text may have been typed. Check the field."
@@ -126,7 +117,6 @@ _SENT_BEFORE = (
 _CHANGED_MEANWHILE = (
     "Not carried out: the window changed right before it. Look at the listing and decide again.")
 
-_SENDING_ACTIONS = frozenset({"press", "key"})
 _PAUSES = frozenset({"paused", "secure_input"})
 # The window isn't the one the step was chosen from.
 _STALE = frozenset({"window_changed", "gone"})
@@ -161,8 +151,6 @@ class _Attempt:
     target: str
     role: str = ""  # the control's
     result: str = "not_done"
-    drafted_before: int | None = None  # the run's drafted_at before this one typed
-    consequence: Consequence | None = None  # of a step that was announced
 
     @property
     def kind(self) -> str:
@@ -183,7 +171,7 @@ def _same_control(before: Observation, element: Element, after: Observation) -> 
     """The same control in a later look, where its id can be another one's. Without a name, or
     where several are called the same, it is the one in the same place and in the same entry."""
     later = equal_controls(before, element, after)
-    is_named = bool(control_names(element) or texts_inside(before, element))
+    is_named = bool((element.label or element.value or "").strip() or texts_inside(before, element))
     if is_named and len(later) == 1 and len(equal_controls(before, element, before)) == 1:
         return later[0]
     entry = _entry_of(before, element)
@@ -219,54 +207,42 @@ def _is_same_focus(before: Observation, after: Observation) -> bool:
     return field_key(old) == field_key(new)
 
 
-def _written_field(run: ScreenRun, step: dict[str, object], look: Observation) -> Element | None:
-    """The field with the message that the step sends, where that is known."""
-    if step["type"] == "key":
-        field = focused_element(look)
-    else:
-        element = element_by_id(look, step["element_id"])
-        field = (message_to_send(look, element, run.last_typed, run.typed)
-                 if element is not None else None)
-    return (field if field is not None and is_editable(field)
-            and not is_address_bar(look, field) else None)
+def content_of(look: Observation) -> Content:
+    """Without the address bar, which changes by itself."""
+    texts = [(field_key(field), "".join(read_field(look, field).text.split()))
+             for field in look.elements
+             if is_editable(field) and not field.secure and not is_address_bar(look, field)]
+    return Content(
+        (look.app.bundle_id or look.app.name,
+         one_line(without_unread_count(look.window.title or ""))),
+        tuple((name, text) for name, text in texts if text),
+        tuple(item.text for item in selected_items(look)))
 
 
 def _still_the_same(
-    run: ScreenRun, consequence: Consequence, step: dict[str, object], before: Observation,
-    after: Observation,
+    attempt: _Attempt, before: Observation, after: Observation,
 ) -> dict[str, object] | None:
-    """The step for the later look, when it is still for what was announced: the same window, the
-    same people and text, the same control. Whatever else moved doesn't matter."""
-    if after.observation is None or window_of(before) != window_of(after):
+    """The step for the later look, when that still holds what was announced. Whatever else moved
+    doesn't matter."""
+    old, new, step = content_of(before), content_of(after), attempt.step
+    # What is selected may be what gets lost. For a message it says nothing.
+    if after.observation is None or (old.window, old.fields) != (new.window, new.fields) or (
+            attempt.effect == "loses" and old.selected != new.selected):
         return None
-    if step["type"] == "key":
-        moved = step if _is_same_focus(before, after) else None
-    else:
-        element = element_by_id(before, step["element_id"])
-        same = _same_control(before, element, after) if element is not None else None
-        moved = {**step, "element_id": same.id} if same is not None else None
-    if moved is None:
-        return None
-    if consequence.kind != "send":  # what is selected may be what it deletes
-        is_same = consequence_of(moved, after, run.typed, run.last_typed) == consequence
-        return moved if is_same else None
-    field = _written_field(run, step, before)
-    if field is None:
-        return moved
-    later = _written_field(run, moved, after)
-    if (later is None or field_key(later) != field_key(field)
-            or who_gets_it(before, field) != who_gets_it(after, later)):
-        return None
-    return moved if has_same_text(
-        read_field(before, field).text, read_field(after, later).text) else None
+    if attempt.kind in _ON_A_SPOT:
+        return step
+    if attempt.kind == "key":
+        return step if _is_same_focus(before, after) else None
+    element = element_by_id(before, step["element_id"])
+    same = _same_control(before, element, after) if element is not None else None
+    return {**step, "element_id": same.id} if same is not None else None
 
 
-def _announcement(attempt: _Attempt, consequence: Consequence) -> str:
+def _announcement(attempt: _Attempt) -> str:
     """For the strip: what the countdown is for."""
-    doing = {"send": "Sending", "delete": "Deleting", "share": "Sharing"}.get(consequence.kind)
-    if consequence.kind == "replace":
+    if attempt.kind == "type":
         return "Replacing the text"
-    return f"{doing} in {attempt.app}" if doing else _doing(attempt)
+    return f"{'Sending' if attempt.effect == 'sends' else 'Deleting'} in {attempt.app}"
 
 
 def _count_expired(run: ScreenRun, attempt: _Attempt) -> None:
@@ -276,14 +252,9 @@ def _count_expired(run: ScreenRun, attempt: _Attempt) -> None:
     run.expired[control] += 1
     if run.expired[control] < _MAX_EXPIRED:
         return
-    more = "Nothing more" if sent_steps(run.actions) else "Nothing"
+    more = "Nothing more" if with_consequence(run.actions) else "Nothing"
     raise RunFailed(f"The window keeps changing, so I stopped before {_acting_on(attempt)}. "
                     f"{more} was sent.")
-
-
-def _is_in_a_conversation(look: Observation, field: Element) -> bool:
-    """Or in a document. The address bar belongs to neither."""
-    return is_editable(field) and not is_address_bar(look, field)
 
 
 def _control(attempt: _Attempt) -> tuple[str, str, str]:
@@ -344,31 +315,17 @@ def _doing(attempt: _Attempt) -> str:
     }.get(attempt.kind, f"Opening {attempt.app}")
 
 
-def note_deliveries(run: ScreenRun) -> None:
-    """Which of the sent messages the latest look shows. Where it doesn't tell, such as in another
-    window, what an earlier look told stays."""
-    if run.look is None:
-        return
-    # The latest first: one new message counts for one press, and an earlier one that showed
-    # nothing until then may have come to nothing.
-    for step, (field, before) in sorted(run.sends.items(), key=lambda send: -send[0]):
-        if delivery_of(field, before, run.look, user_name()) == "sent":
-            if all(other <= step for other in run.shown_as_sent):
-                run.shown_as_sent.add(step)
-        elif shows_trouble_later(before, run.look):
-            run.shown_as_sent.discard(step)
-
-
 def _record(run: ScreenRun, attempt: _Attempt) -> ActionRecord:
     return ActionRecord(run.steps, attempt.kind, attempt.effect, attempt.app, attempt.target,
-                        attempt.result, attempt.role, _field_id(attempt))
+                        attempt.result, attempt.role)
 
 
 class Driver:
-    def __init__(self, requests: HostRequests, gate: DrivingGate,
+    def __init__(self, requests: HostRequests, gate: DrivingGate, judge: Judge,
                  on_action: Callable[[ActionRecord], None] | None = None) -> None:
         self._requests = requests
         self._gate = gate
+        self._judge = judge
         self._on_action = on_action
 
     async def switch_on(self) -> None:
@@ -395,8 +352,11 @@ class Driver:
         """Do one acting step and record its result in the history."""
         attempt = self._attempt_for(run, step)
         try:
-            result = (await self._on_a_spot(run, attempt) if attempt.kind in _ON_A_SPOT
-                      else await self._attempt(run, attempt))
+            if attempt.kind in ("press", "key", *_ON_A_SPOT) and not _is_in_secure_field(attempt):
+                assert attempt.look is not None  # checked before the attempt
+                asked = attempt.step if attempt.kind not in _ON_A_SPOT else step
+                attempt.effect = await self._judge.effect_of(run, asked, attempt.look)
+            result = await self._attempt(run, attempt)
         finally:
             self._note(run, attempt)
         words, listing = result.words, ""
@@ -410,8 +370,8 @@ class Driver:
 
     def _note(self, run: ScreenRun, attempt: _Attempt) -> None:
         record = _record(run, attempt)
-        if attempt.consequence is not None and attempt.result in CARRIED_OUT:
-            run.so_far.done.append(attempt.consequence)
+        if attempt.effect == "sends" and attempt.look and attempt.result in CARRIED_OUT:
+            run.so_far.sent.append(content_of(attempt.look))
         run.actions.append(record)
         if self._on_action is None:
             return
@@ -427,14 +387,14 @@ class Driver:
         kind, look = str(step["type"]), run.look
         if kind == "open_app":
             app = one_line(str(step["app"]))
-            return _Attempt({**step, "app": app}, look, "read", app, "")
+            return _Attempt({**step, "app": app}, look, "harmless", app, "")
         if look is None or look.observation is None:
             raise UnusableReply(_LOOK_FIRST, step)
         app = one_line(look.app.name)
         if kind in _ON_A_SPOT:
             return self._for_a_spot(run, step, look, app)
         if kind == "key":
-            return _Attempt(step, look, _effect_of(run, step, look), app, str(step["keys"]))
+            return _Attempt(step, look, "harmless", app, str(step["keys"]))
         element = element_by_id(look, str(step["element_id"]).strip())
         if element is None:
             raise UnusableReply(UNKNOWN_ELEMENT, step)
@@ -443,7 +403,8 @@ class Driver:
         if kind == "type":
             _check_text(step, element)
             typed.append(str(step["text"]))
-        effect: Effect = "read" if kind == "scroll" else _effect_of(run, step, look)
+        effect: Effect = "loses" if kind == "type" and _loses_a_text(run, step, element, look) \
+            else "harmless"  # a press is judged before it is carried out
         return _Attempt(
             step, look, effect, app, _target_name(look, element, typed), element.role)
 
@@ -466,58 +427,28 @@ class Driver:
             return self._attempt_for(run, {
                 "type": "press", "element_id": control.id,
                 "effect": step["effect"]})
-        declared = str(step["effect"])
-        # An entry of a list can be dropped into a bin or a shared folder. A drag sends no draft.
-        is_serious = (declared in NEEDS_COUNTDOWN or asks_for_money(look)
-                      or (control is not None and is_row(control) if is_drag
-                          else has_open_draft(look, run.typed, _draft_app(run))))
-        effect: Effect = "destructive" if declared == "destructive" else (
-            "outward" if is_serious else "write")
         step = {**step, "x": point[0], "y": point[1]}
         if is_drag:
             step["to_x"], step["to_y"] = on_screen("to_x", "to_y")
-        return _Attempt(step, look, effect, app, "", DRAWN)
-
-    async def _on_a_spot(self, run: ScreenRun, attempt: _Attempt) -> _Result:
-        """Nothing says what is drawn there, so what the model says it does decides."""
-        look = attempt.look
-        assert look is not None  # checked before the attempt
-        if attempt.effect in NEEDS_COUNTDOWN:
-            if asks_for_money(look):
-                attempt.result = "left_to_user"
-                return _Result(_LEFT_TO_USER, look)
-            fresh = await self._count_down(run, attempt, _doing(attempt), look)
-            if window_of(fresh) != window_of(look):
-                return _Result(_CHANGED_MEANWHILE, fresh)
-            attempt.look = fresh
-        return await self._act(run, attempt)
+        return _Attempt(step, look, "harmless", app, "", DRAWN)
 
     async def _announce_first(self, run: ScreenRun, attempt: _Attempt) -> _Result | None:
-        """Say what is about to happen and give the user time to stop it. None when it may go on.
-        Paying is left to the user."""
+        """Say what is about to happen and give the user time to stop it. None when it may go on."""
         look = attempt.look
         assert look is not None  # only opening an app goes without, and that has no consequence
-        consequence = consequence_of(attempt.step, look, run.typed, run.last_typed)
-        if consequence.pays:
-            attempt.result = "left_to_user"
-            return _Result(_LEFT_TO_USER, look)
-        if consequence.kind in ("send", "share") and any(
-                map(consequence.is_repeat_of, run.so_far.done)):
+        content = content_of(look)
+        if attempt.effect == "sends" and content.fields and any(
+                (content.window, content.fields) == (sent.window, sent.fields)
+                for sent in run.so_far.sent):
             attempt.result = "not_repeated"
             return _Result(_SENT_BEFORE, look)
-        if consequence.kind == "replace" and len(consequence.text) <= _SHORT_TEXT:
-            return None  # a few words in a field: nothing goes out, and undo brings them back
-        logger.info("[screen] counting down: %s", consequence.kind)
-        fresh = await self._count_down(run, attempt, _announcement(attempt, consequence), look)
-        step = _still_the_same(run, consequence, attempt.step, look, fresh)
+        logger.info("[screen] counting down: %s", attempt.effect)
+        fresh = await self._count_down(run, attempt, _announcement(attempt), look)
+        step = _still_the_same(attempt, look, fresh)
         if step is None:
             _count_expired(run, attempt)
             return _Result(_CHANGED_MEANWHILE, fresh)
         attempt.step, attempt.look = step, fresh
-        attempt.consequence = consequence_of(step, fresh, run.typed, run.last_typed)
-        if attempt.consequence.pays:
-            attempt.result = "left_to_user"
-            return _Result(_LEFT_TO_USER, fresh)
         return None
 
     async def _count_down(
@@ -542,6 +473,9 @@ class Driver:
         if _is_in_secure_field(attempt):
             attempt.result = "secure_field"
             return self._refused(run, SECURE_FIELD, SECURE_FIELD)
+        if attempt.effect == "pays":
+            attempt.result = "left_to_user"
+            return _Result(_LEFT_TO_USER, attempt.look)
         if attempt.effect in NEEDS_COUNTDOWN:
             try:
                 held_back = await self._announce_first(run, attempt)
@@ -559,11 +493,6 @@ class Driver:
         before = attempt.look
         if attempt.kind == "type":
             _note_typing(run, attempt)
-        elif _opens_an_address(attempt):
-            run.addresses_opened.append(run.steps)
-        elif before is not None and may_end_a_draft(attempt.step, before):
-            run.sending_steps.append(run.steps)
-        self._remember_sending(run, attempt)
         attempt.result = "uncertain"  # from here on it may happen, whatever comes back
         try:
             acted = await ask(self._requests, _Acted, "screen.act", _act_args(attempt))
@@ -585,23 +514,13 @@ class Driver:
         if before is None or is_changed(
                 before, after, with_places=attempt.kind in ("scroll", *_ON_A_SPOT)):
             run.unchanged, run.why_stuck = 0, ""
-            note_deliveries(run)
-            return _Result(_IS_SHOWN if run.steps in run.shown_as_sent else _WAS_DONE, after)
+            return _Result(_WAS_SENT if attempt.effect == "sends" else _WAS_DONE, after)
         attempt.result = "no_change"
         if attempt.kind in _ON_A_SPOT:
             return _Result(_ONLY_THE_PICTURE_TELLS, after)
         run.why_stuck = why_stuck(_record(run, attempt), "")
         self._count_unchanged(run)
         return _Result(_NO_CHANGE, after)
-
-    @staticmethod
-    def _remember_sending(run: ScreenRun, attempt: _Attempt) -> None:
-        look, consequence = attempt.look, attempt.consequence
-        if look is None or consequence is None or consequence.kind != "send":
-            return
-        field = _written_field(run, attempt.step, look)
-        if field is not None:
-            run.sends[run.steps] = field, look
 
     async def _not_done(self, run: ScreenRun, attempt: _Attempt, acted: _Acted) -> _Result:
         reason, sentence = acted.reason, one_line(acted.sentence)
@@ -634,6 +553,8 @@ class Driver:
             return _Result(said, await self._look_once(run))
         if reason not in _STALE:
             self._count_unchanged(run)
+            if attempt.kind == "press" and run.picture is not None:
+                said = f"{said}\n{_USE_THE_PICTURE}"
             return _Result(said, await self._look_once(run))
         before = run.look
         after = await self._look_once(run)
@@ -738,30 +659,13 @@ def _act_args(attempt: _Attempt) -> dict[str, object]:
     return args
 
 
-def _opens_an_address(attempt: _Attempt) -> bool:
-    """Return in an address bar, which never sends a draft."""
-    if attempt.kind != "key" or attempt.look is None:
-        return False
-    chord, field = parse_chord(attempt.step["keys"]), focused_element(attempt.look)
-    return (chord is not None and chord.key == "return" and field is not None
-            and is_address_bar(attempt.look, field))
-
-
-def _effect_of(run: ScreenRun, step: dict[str, object], look: Observation) -> Effect:
-    return raised_if_it_may_pay(
-        classify(step, look, run.typed, _draft_app(run)), step, look, run.typed)
-
-
-def _draft_app(run: ScreenRun) -> str | None:
-    """The app in which the latest draft was typed, unless a step that by its name sends,
-    posts, buys or deletes was carried out there since. Any other can be the "Next" of a form."""
-    if run.drafted_at is None:
-        return None
-    app = next((action.app for action in run.actions if action.step == run.drafted_at), None)
-    is_let_go = any(
-        action.app == app and action.step > run.drafted_at and action.result == "done"
-        and action.step in run.sending_steps for action in sent_steps(run.actions))
-    return None if is_let_go else app
+def _loses_a_text(
+    run: ScreenRun, step: dict[str, object], field: Element, look: Observation,
+) -> bool:
+    """Whether it takes the place of a longer text that isn't the run's own."""
+    old = read_field(look, field).text
+    return bool(step.get("replace")) and len(old.strip()) > _SHORT_TEXT and not has_same_text(
+        old, run.typed.get(field_key(field), ""))
 
 
 def _typed_field(attempt: _Attempt) -> tuple[Observation, Element]:
@@ -771,29 +675,11 @@ def _typed_field(attempt: _Attempt) -> tuple[Observation, Element]:
     return attempt.look, field
 
 
-def _field_id(attempt: _Attempt) -> str:
-    """Tells the field of a typing step from every other. Empty when typing there again leaves
-    open what the first try did: a line break can have sent it."""
-    if attempt.kind != "type" or "\n" in str(attempt.step["text"]):
-        return ""
-    look, field = _typed_field(attempt)
-    place = place_of(field)
-    if place is None:
-        return ""
-    return "|".join((look.app.name, look.window.title or "", field_key(field),
-                     f"{place.x},{place.y}"))
-
-
 def _note_typing(run: ScreenRun, attempt: _Attempt) -> None:
     """Before the text goes out: from now on the field may hold some of it."""
-    look, field = _typed_field(attempt)
-    attempt.drafted_before = run.drafted_at
-    run.last_typed = field_key(field)
-    run.typed.setdefault(run.last_typed, "")
-    text = str(attempt.step["text"])
-    run.typed_texts.append(text)
-    if text.strip() and can_hold_a_draft(look, field):
-        run.drafted_at = run.steps
+    _, field = _typed_field(attempt)
+    run.typed.setdefault(field_key(field), "")
+    run.typed_texts.append(str(attempt.step["text"]))
 
 
 def _settle_typing(
@@ -816,7 +702,6 @@ def _settle_typing(
         if not is_same_window or was_paused or "\n" in text:
             return _MAYBE_TYPED
         attempt.result = "not_done"
-        run.drafted_at = attempt.drafted_before
         return _NONE_TYPED
     is_alone = bool(attempt.step.get("replace")) or not old.text.strip()
     is_only_here = is_same_window or text not in run.typed_texts[:-1]

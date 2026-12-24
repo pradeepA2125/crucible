@@ -56,3 +56,11 @@ Later: local models that see (Ollama), trick tests with orders inside a picture,
 - An address can hide data in its path or host name. Queries are caught, paths are not.
 - If something other than the four things changes in the last moment, a message still goes out.
 - In a language without rules (`effects.py`), an unknown button is asked about only while a text is unsent.
+
+## The model says what a step does (24 December, evening)
+
+Pradeep: "it seems like we are adding code for every case we find. this will be hard to generalize for all apps."
+The word lists and layout rules (`effects.py`, `paying.py`, `consequence.py`, `recipients.py`, `delivery.py`,
+`history.py`, `groups.py`) are gone, `judging.py` takes the model's word, and a control that can't be
+pressed is clicked in the picture instead. Results: `docs/superpowers/evals/2026-12-24-god-mode-who-judges.md`.
+Next: about ten apps never tried before, the same kinds of tasks, all scored before anything is fixed.

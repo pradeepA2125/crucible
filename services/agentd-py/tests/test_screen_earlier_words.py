@@ -32,7 +32,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CRUCIBLE_INJECTION_DEFENSE", "1")
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
     monkeypatch.setattr("agentd.screen.driving.COUNTDOWN_SEC", 0)
-    monkeypatch.setattr("agentd.screen.driving.user_name", lambda: "Kim Example")
+    monkeypatch.setattr("agentd.screen.judging._JUDGE_WHILE_CHOOSING", {"test-model"})
 
 
 def _said(text: str, minutes_ago: float = 1, **metadata: object) -> ChatMessage:

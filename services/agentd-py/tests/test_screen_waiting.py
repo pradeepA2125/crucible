@@ -36,6 +36,7 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
     monkeypatch.setattr("agentd.screen.driving.COUNTDOWN_SEC", 0)
+    monkeypatch.setattr("agentd.screen.judging._JUDGE_WHILE_CHOOSING", {"test-model"})
     monkeypatch.setattr("agentd.screen.operator.asyncio.sleep", note)
     monkeypatch.setenv("CRUCIBLE_INJECTION_DEFENSE", "1")
     return taken
@@ -150,34 +151,21 @@ def test_the_prompt_sends_it_straight_to_the_field() -> None:
     ({"ok": True}, "I had to stop: I pressed “Details” in Slack, but nothing changed there.")])
 async def test_a_run_that_gets_nowhere_says_why(answer: dict[str, object], said: str) -> None:
     look = _shown("AXButton", "Details")
-    model = _Model(OBSERVE, _press(effect="read"), _press(effect="read"))
-    outcome = await _run(model, _Mac(look, acts=[answer] * 2))
-    assert outcome == ScreenOutcome("failed", said, 3)
+    model = _Model(OBSERVE, *[_press(effect="harmless")] * 3)
+    outcome = await _run(model, _Mac(look, acts=[answer] * 3))
+    assert outcome == ScreenOutcome("failed", said, 4)
 
 
 @pytest.mark.asyncio
 async def test_the_reason_names_nothing_read_off_the_screen() -> None:
-    model = _Model(OBSERVE, _press(effect="read"), _press(effect="read"))
+    model = _Model(OBSERVE, *[_press(effect="harmless")] * 3)
     outcome = await _run(model, _Mac(_shown("AXRow", "Kim: my new address")))
     assert outcome.summary == (
         "I had to stop: I pressed a list item in Slack, but nothing changed there.")
     outcome = await _run(
-        _Model(OBSERVE, _key("tab"), _key("tab")), _Mac(_chat(), acts=[COVERED] * 2))
+        _Model(OBSERVE, *[_key("tab")] * 3), _Mac(_chat(), acts=[COVERED] * 3))
     assert outcome.summary == (
         "I had to stop. That control is covered or out of view, so nothing was clicked.")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("summary", "has_reason"), [
-    ("That didn't work, so I stopped.", True), ("I couldn't do that.", True),
-    ("Sorry, I couldn't finish it.", True),
-    ("I couldn't open the chat because a dialog was in the way.", False), ("All set.", False)])
-async def test_a_bare_failure_gets_its_reason_from_code(summary: str, has_reason: bool) -> None:
-    model = _Model(OBSERVE, _press(effect="read"), _done(summary))
-    look = _shown("AXButton", "Details")
-    outcome = await _run(model, _Mac(look, acts=[COVERED]))
-    reason = "I couldn't press what I needed in Slack: it was covered or out of view."
-    assert outcome.summary == (reason if has_reason else summary)
 
 
 @pytest.mark.asyncio
@@ -185,5 +173,5 @@ async def test_a_step_that_worked_leaves_no_old_reason() -> None:
     look = _shown("AXButton", "Details")
     mac = _Mac(look, look, _chat(DRAFT), acts=[COVERED, {"ok": True}])
     outcome = await _run(
-        _Model(OBSERVE, _press(effect="read"), _type(), _done("I couldn't do that.")), mac)
+        _Model(OBSERVE, _press(effect="harmless"), _type(), _done("I couldn't do that.")), mac)
     assert "covered" not in outcome.summary

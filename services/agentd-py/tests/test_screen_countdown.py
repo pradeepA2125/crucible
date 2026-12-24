@@ -42,7 +42,7 @@ def _mac(*looks: Look, is_there: bool = True) -> _Mac:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", [SEND, _key("return", "outward")])
+@pytest.mark.parametrize("step", [SEND, _key("return", "sends")])
 async def test_a_message_is_announced_and_then_sent_without_a_card(
         step: Step, slept: list[float]) -> None:
     mac, steps = _mac(chat(**DM), chat(**DM), SENT), []
@@ -103,7 +103,7 @@ async def test_what_pays_is_left_to_the_user(label: str) -> None:
     look = _with(chat(**DM), _part("buy", "AXButton", 300, 50, 90, 30, parent="main",
                                    label=label), after="head")
     mac = _mac(look)
-    model = _Model(OBSERVE, _press("buy", "write"), _done("It is ready for you."))
+    model = _Model(OBSERVE, _press("buy", "pays"), _done("It is ready for you."))
     await _run(model, mac)
     assert mac.acts == []
     assert "only the user presses" in _result(model)
@@ -140,7 +140,7 @@ OTHER: dict[str, Look] = {
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", [SEND, _key("return", "outward")])
+@pytest.mark.parametrize("step", [SEND, _key("return", "sends")])
 @pytest.mark.parametrize("name", MOVED)
 async def test_what_moves_in_the_window_holds_nothing_up(name: str, step: Step) -> None:
     mac = _mac(chat(**DM), MOVED[name], SENT)

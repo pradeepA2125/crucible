@@ -35,6 +35,7 @@ def can_see(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     monkeypatch.setattr("agentd.screen.pictures.resolve_image_capability", capability)
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
     monkeypatch.setattr("agentd.screen.driving.COUNTDOWN_SEC", 0)
+    monkeypatch.setattr("agentd.screen.judging._JUDGE_WHILE_CHOOSING", {"test-model"})
     return state
 
 
@@ -68,7 +69,7 @@ class _Seeing(_Model):
         return await super().generate_json(**request)
 
 
-def _click(x: float, y: float, effect: str = "write") -> Step:
+def _click(x: float, y: float, effect: str = "harmless") -> Step:
     return {"type": "click_at", "thought": "t", "x": x, "y": y, "effect": effect}
 
 
@@ -85,7 +86,7 @@ SHAPE, TOP = (200, 200), (400, 400)  # in the picture, and where that is on the 
 
 @pytest.mark.asyncio
 async def test_every_step_sees_the_window_as_it_is_then() -> None:
-    model, mac = _Seeing(OBSERVE, _press("search", "read"), _done()), _Eyes(chat(**DM))
+    model, mac = _Seeing(OBSERVE, _press("search", "harmless"), _done()), _Eyes(chat(**DM))
     await _run(model, mac)
     assert model.images[0] is None  # nothing was looked at yet
     assert model.images[1:] == [["data:image/png;base64,AQI="]] * 2
@@ -99,7 +100,7 @@ async def test_every_step_sees_the_window_as_it_is_then() -> None:
 @pytest.mark.parametrize("why", ["no permission", "blind"])
 async def test_without_pictures_it_works_as_before(why: str, can_see: dict[str, bool]) -> None:
     can_see["yes"] = why != "blind"
-    model = _Seeing(OBSERVE, _press("search", "read"), OBSERVE, OBSERVE, _done("Ready."))
+    model = _Seeing(OBSERVE, _press("search", "harmless"), OBSERVE, OBSERVE, _done("Ready."))
     mac = _Eyes(chat(**DM), picture=HostRequestError("Crucible needs the permission."))
     assert (await _run(model, mac)).summary == "Ready."
     assert set(map(str, model.images)) == {"None"} and "picture" not in model.payloads[-1]
@@ -126,7 +127,7 @@ async def test_an_endpoint_that_takes_no_pictures_is_asked_without_one() -> None
 @pytest.mark.asyncio
 async def test_a_click_on_a_known_control_is_a_press_with_all_its_rules() -> None:
     # Send is at 900..980, 750..780 on the screen.
-    model, mac = _Seeing(OBSERVE, _click(470, 382, "read"), _done()), _Eyes(chat(**DM))
+    model, mac = _Seeing(OBSERVE, _click(470, 382, "sends"), _done()), _Eyes(chat(**DM))
     await _run(model, mac)
     assert _is_announced(mac)
     assert mac.acts[0]["action"] == "press" and mac.acts[0]["element"] == "send"
@@ -138,7 +139,7 @@ def _is_announced(mac: _Mac) -> bool:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("effect", "is_announced"), [
-    ("write", False), ("outward", True), ("destructive", True)])
+    ("harmless", False), ("sends", True), ("loses", True)])
 async def test_a_spot_on_a_drawing_board_is_clicked(effect: str, is_announced: bool) -> None:
     mac = _Eyes(_board())
     await _run(_Seeing(OBSERVE, _click(*SHAPE, effect), _done()), mac)
@@ -146,13 +147,13 @@ async def test_a_spot_on_a_drawing_board_is_clicked(effect: str, is_announced: b
     assert _is_announced(mac) is is_announced
 
 
-def _drag(x: float, y: float, to_x: float, to_y: float, effect: str = "write") -> Step:
+def _drag(x: float, y: float, to_x: float, to_y: float, effect: str = "harmless") -> Step:
     return {"type": "drag", "thought": "t", "x": x, "y": y, "to_x": to_x, "to_y": to_y,
             "effect": effect}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("effect", "is_announced"), [("write", False), ("destructive", True)])
+@pytest.mark.parametrize(("effect", "is_announced"), [("harmless", False), ("loses", True)])
 async def test_something_drawn_is_dragged(effect: str, is_announced: bool) -> None:
     mac = _Eyes(_board())
     model = _Seeing(OBSERVE, _drag(*SHAPE, *SHAPE, effect), _done())
@@ -161,14 +162,6 @@ async def test_something_drawn_is_dragged(effect: str, is_announced: bool) -> No
     assert (act["action"], act["x"], act["y"], act["toX"], act["toY"]) == ("drag", *TOP, *TOP)
     assert _is_announced(mac) is is_announced
     assert "look at the picture" in _result(model)
-
-
-@pytest.mark.asyncio
-async def test_an_entry_of_a_list_is_not_dragged_unannounced() -> None:
-    row = _part("mail", "AXRow", 0, 300, 1000, 200, parent="board", label="Dana, Friday")
-    mac = _Eyes(_board("Inbox", row))
-    await _run(_Seeing(OBSERVE, _drag(*SHAPE, *SHAPE), _done()), mac)
-    assert len(mac.acts) == 1 and _is_announced(mac)
 
 
 @pytest.mark.asyncio
@@ -186,17 +179,9 @@ async def test_what_only_the_picture_can_show_never_counts_as_nothing_happening(
 
 
 @pytest.mark.asyncio
-async def test_a_spot_beside_a_price_is_left_to_the_user() -> None:
-    price = _part("p", "AXStaticText", 10, 60, 80, 20, parent="board", value="Total $20")
-    model, mac = _Seeing(OBSERVE, _click(*SHAPE), _done()), _Eyes(_board("Shop", price))
-    await _run(model, mac)
-    assert mac.acts == [] and "only the user presses" in _result(model)
-
-
-@pytest.mark.asyncio
 async def test_no_click_when_the_window_changed_during_the_countdown() -> None:
     mac = _Eyes(_board(), _board("Another - Mural"))
-    await _run(_Seeing(OBSERVE, _click(*SHAPE, "outward"), _done("No.")), mac)
+    await _run(_Seeing(OBSERVE, _click(*SHAPE, "sends"), _done("No.")), mac)
     assert mac.acts == []
 
 
@@ -286,3 +271,12 @@ async def test_without_a_picture_the_list_of_windows_still_answers(
     assert model.images == [None, None]
     said = str(model.payloads[1]["conversation_history"])
     assert "no picture of the screen" in said and "Priya (DM)" in said
+
+
+@pytest.mark.asyncio
+async def test_a_control_that_cannot_be_pressed_is_offered_as_a_click_in_the_picture() -> None:
+    model = _Seeing(OBSERVE, _press("send", "harmless"), _done())
+    mac = _Eyes(chat(**DM))
+    mac._acts = [{"ok": False, "reason": "failed", "sentence": "It is covered."}]
+    await _run(model, mac)
+    assert "click it there with click_at" in _result(model)

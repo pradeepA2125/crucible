@@ -12,19 +12,19 @@ import pytest
 from agentd.driver.requests import HostRequestError, HostRequests, HostTimeout
 from agentd.private_call import is_private_call
 from agentd.providers.openai_native import from_native_input, native_actions, to_native_input
-from agentd.screen.effects import Effect
 from agentd.screen.operator import ScreenOperator, ScreenOutcome
 from agentd.screen.prompts import (
+    Effect,
     ScreenMode,
     screen_step_schema,
     screen_system_prompt,
 )
 from agentd.screen.run import ActionRecord, StepsSoFar
-from agentd.screen.summary import claims_effect, finished_summary, is_unbacked_claim
+from agentd.screen.summary import ended_summary, finished_summary
 
 Step = dict[str, object]
 Look = dict[str, object]
-CHECK = "I can't see yet whether it went out, so please check."
+CHECK = "Please check whether it went out."
 DRAFT = "Lunch at noon tomorrow"
 
 
@@ -32,6 +32,7 @@ DRAFT = "Lunch at noon tomorrow"
 def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
     monkeypatch.setattr("agentd.screen.driving.COUNTDOWN_SEC", 0)
+    monkeypatch.setattr("agentd.screen.judging._JUDGE_WHILE_CHOOSING", {"test-model"})
     monkeypatch.setenv("CRUCIBLE_INJECTION_DEFENSE", "1")
 
 
@@ -129,24 +130,24 @@ class _User:
         self.pauses += 1
 
 
-def _press(element_id: str = "e2", effect: str = "outward") -> Step:
+def _press(element_id: str = "e2", effect: str = "sends") -> Step:
     return {"type": "press", "thought": "t", "element_id": element_id, "effect": effect}
 
 
 def _type(text: str = DRAFT, element_id: str = "e1", **over: object) -> Step:
     return {"type": "type", "thought": "t", "element_id": element_id, "text": text,
-            "effect": "write", **over}
+            "effect": "harmless", **over}
 
 
-def _key(keys: str, effect: str = "write") -> Step:
+def _key(keys: str, effect: str = "harmless") -> Step:
     return {"type": "key", "thought": "t", "keys": keys, "effect": effect}
 
 
 OBSERVE: Step = {"type": "observe", "thought": "t"}
 
 
-def _done(summary: str = "All set.") -> Step:
-    return {"type": "done", "thought": "t", "summary": summary}
+def _done(summary: str = "All set.", went_out: str = "nothing") -> Step:
+    return {"type": "done", "thought": "t", "summary": summary, "went_out": went_out}
 
 
 async def _run(model: _Model, mac: HostRequests, user: _User | None = None, *,
@@ -260,7 +261,7 @@ async def test_a_text_with_a_line_break_can_have_been_sent_line_by_line() -> Non
     records: list[ActionRecord] = []
     model = _Model(OBSERVE, _type("Hi\nAnna"), _done())
     await _run(model, _Mac(_chat(), acts=[BROKE_OFF]), records=records)
-    assert records[0].result == "uncertain" and records[0].field_id == ""
+    assert records[0].result == "uncertain"
     assert "Part of the text" in _result(model)
 
 
@@ -276,62 +277,25 @@ async def test_a_slow_app_gets_time_to_show_the_text() -> None:
 async def test_typing_that_never_gets_through_stops_the_run(text: str) -> None:
     mac = _Mac(_chat(), acts=[BROKE_OFF] * 9)
     outcome = await _run(_Model(OBSERVE, *[_type(text)] * 9), mac)
-    assert outcome.state == "failed" and len(mac.acts) == 2
+    assert outcome.state == "failed" and len(mac.acts) == 3
 
 
 @pytest.mark.asyncio
-async def test_a_text_that_was_not_typed_is_no_draft() -> None:
-    mac = _Mac(_chat(DRAFT), _chat(DRAFT), _chat(), acts=[{"ok": True}, BROKE_OFF])
-    model = _Model(OBSERVE, _press(), _type("Bye"), _done("I sent the message."))
-    outcome = await _run(model, mac, _User())
-    assert outcome.summary == f"I pressed “Send” in Slack. {CHECK}"
-
-
-def test_a_retry_that_worked_leaves_no_doubt() -> None:
-    def typed(step: int, result: str, field_id: str = "a") -> ActionRecord:
-        return ActionRecord(step, "type", "destructive", "TextEdit", "Text", result, "AXTextArea",
-                            field_id)
-    tries = [typed(2, "uncertain"), typed(4, "uncertain"), typed(6, "done")]
-    heard = finished_summary("It reads: Two.", tries, drafted_at=6, is_draft_untouched=True)
-    assert heard == "It reads: Two."
-    assert "can't tell" in finished_summary("", tries[:2], drafted_at=4)
-    for other, again in (("b", "a"), ("", "")):  # another field, and one not known
-        assert "can't tell" in finished_summary(
-            "", [typed(2, "uncertain", other), typed(6, "done", again)], drafted_at=6)
-    # A press can have happened twice.
-    sends = [ActionRecord(at, "press", "outward", "Mail", "Send", result, "AXButton")
-             for at, result in ((2, "uncertain"), (3, "done"))]
-    assert "can't tell whether it worked" in finished_summary("Hm.", sends, drafted_at=None)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("text", "says_so"), [(DRAFT, False), (f"{DRAFT}\nAnna", True)])
-async def test_a_text_that_nothing_followed_is_not_said_to_be_unsent(
-        text: str, says_so: bool) -> None:
-    mac = _Mac(_chat(), _chat(text))
-    outcome = await _run(_Model(OBSERVE, _type(text), _done("The note is there.")), mac)
-    assert ("nothing was sent" in outcome.summary) is says_so
-    # A step after it could have.
-    mac = _Mac(_chat(), _chat(text), _chat(text, focused="e2"))
-    outcome = await _run(_Model(OBSERVE, _type(text), _key("tab"), _done("Ready.")), mac)
-    assert "nothing was sent" in outcome.summary
-
-
-@pytest.mark.asyncio
-async def test_two_steps_without_effect_stop_the_run() -> None:
+async def test_three_steps_without_effect_stop_the_run() -> None:
     mac, records = _Mac(_chat()), []
     wait: Step = {"type": "wait", "thought": "t", "seconds": 1}
-    model = _Model(OBSERVE, _press("e1", "write"), wait, _key("tab"))
+    model = _Model(OBSERVE, _press("e1", "harmless"), wait, _key("tab"), _key("down"))
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("agentd.screen.operator.asyncio.sleep", _instant)
         outcome = await _run(model, mac, records=records)
     assert outcome == ScreenOutcome(
-        "failed", "I had to stop: I pressed “tab” in Slack, but nothing changed there.", 4)
+        "failed", "I had to stop: I pressed “down” in Slack, but nothing changed there.", 5)
     assert "nothing in the window changed" in _result(model, 2)
-    assert [record.result for record in records] == ["no_change", "no_change"]
+    assert [record.result for record in records] == ["no_change"] * 3
     # Each action is looked for three times, the last time in whatever app is in front.
     looks = [args for op, args in mac.calls if op == "screen.observe"]
     assert looks == [{}, {"app": "Slack"}, {"app": "Slack"}, {}, {"app": "Slack"},
+                     {"app": "Slack"}, {"app": "Slack"}, {},
                      {"app": "Slack"}, {"app": "Slack"}, {}]
 
 
@@ -363,7 +327,7 @@ async def test_a_late_effect_and_a_moved_cursor_and_a_scrolled_list_are_changes(
     mac = _Mac(_chat("", row, focused=None), _chat("", row, focused=None),
                _chat("", row), _chat("", moved), _chat("", moved))
     records: list[ActionRecord] = []
-    await _run(_Model(OBSERVE, _press("e1", "write"), scroll, _done()), mac, records=records)
+    await _run(_Model(OBSERVE, _press("e1", "harmless"), scroll, _done()), mac, records=records)
     assert [(record.action, record.result) for record in records] == [
         ("press", "done"), ("scroll", "done")]
 
@@ -500,34 +464,29 @@ async def test_forty_steps() -> None:
 
 @pytest.mark.asyncio
 async def test_a_send_that_never_happened_is_not_reported() -> None:
-    mac = _Mac(_chat(), _chat(DRAFT))
-    claim = "The text is in Slack. I sent it to Anna."
-    model = _Model(OBSERVE, _type(), _done(claim), _done(claim))
-    outcome = await _run(model, mac)
-    assert "no step that sends" in _result(model)
+    claim = _done("I sent it to Anna.", "yes")
+    model = _Model(OBSERVE, _type(), claim, claim)
+    outcome = await _run(model, _Mac(_chat(), _chat(DRAFT)))
+    assert "no step of yours that sends" in _result(model)
     assert outcome == ScreenOutcome(
-        "done", "As far as I can tell, nothing was sent or deleted. The text is in Slack.", 4)
+        "done", "As far as I can tell, nothing was sent. I sent it to Anna.", 4)
 
-    # Told so, the model can still do it, with the user's approval.
+    # Told so, the model can still do it.
     mac = _Mac(_chat(DRAFT), _chat(DRAFT), _chat())
-    outcome = await _run(_Model(OBSERVE, _done("Sent."), _press(), _done("Sent.")), mac,
-                         _User())
-    assert outcome.summary == f"I pressed “Send” in Slack. {CHECK}"
+    outcome = await _run(_Model(OBSERVE, claim, _press(), claim), mac)
+    assert outcome.summary == "I sent it to Anna."
 
     # On the last step there is no time to ask.
-    outcome = await _run(_Model(_done("Sent.")), _Mac(_chat()), max_steps=1)
-    assert outcome.summary == "As far as I can tell, nothing was sent or deleted."
+    outcome = await _run(_Model(claim), _Mac(_chat()), max_steps=1)
+    assert outcome.summary.startswith("As far as I can tell, nothing was sent.")
 
 
-@pytest.mark.parametrize(("text", "is_claim"), [
-    ("I sent it.", True), ("Message sent!", True), ("The mail is on its way.", True),
-    ("I've deleted 3 mails", True), ("No problem, sent.", True),
-    ("I didn't wait and sent it.", True), ("Not only that, I also sent it.", True),
-    ("It isn’t sent yet.", False), ("Nothing was sent or deleted.", False),
-    ("It has not yet been sent, posted, or shared.", False), ("It is ready to be sent.", False),
-    ("The draft is ready for you to send.", False), ("Calendar is open.", False)])
-def test_claims(text: str, is_claim: bool) -> None:
-    assert claims_effect(text) is is_claim
+@pytest.mark.asyncio
+@pytest.mark.parametrize("went_out", ["unsure", "nothing"])
+async def test_a_send_that_the_model_did_not_see_go_out_is_told(went_out: str) -> None:
+    mac = _Mac(_chat(DRAFT), _chat(DRAFT), _chat())
+    outcome = await _run(_Model(OBSERVE, _press(), _done("Ready.", went_out)), mac)
+    assert outcome.summary == f"I pressed “Send” in Slack. {CHECK} Ready."
 
 
 @pytest.mark.asyncio
@@ -554,8 +513,8 @@ async def test_no_text_reaches_logs_or_records(caplog: pytest.LogCaptureFixture)
         raise OSError(DRAFT)
 
     mac = _Mac(_chat("", echo), _chat(DRAFT, echo), _chat("x", echo))
-    model = _Model(OBSERVE, _type(), _press("e3", "write"), _done())
-    operator = ScreenOperator(mac, model, "m", gate=_User(), on_action=note)
+    model = _Model(OBSERVE, _type(), _press("e3", "harmless"), _done())
+    operator = ScreenOperator(mac, model, "test-model", gate=_User(), on_action=note)
     assert (await operator.run("g", "u", "drive", lambda _step: None)).state == "done"
     assert [record.target for record in records] == ["Message", ""]
     assert "could not note an action: OSError" in caplog.text
@@ -606,7 +565,7 @@ async def test_a_cursor_in_one_of_two_equal_lists_must_stay_in_it() -> None:
         return {**mails, "focused": focused,
                 "elements": [*elements, _element("l2", "AXTable", y=400)]}
     mac = _Mac(look("l"), look("l2"))
-    await _run(_Model(OBSERVE, _key("delete"), _done("Ready.")), mac, _User())
+    await _run(_Model(OBSERVE, _key("delete", "loses"), _done("Ready.")), mac, _User())
     assert mac.acts == []
 
 
@@ -627,55 +586,6 @@ def _busy_chat(*messages: str, group: str | None, draft: str = DRAFT, field: str
 # ------------------------------------------------------------------ what a claim rests on
 
 
-@pytest.mark.asyncio
-async def test_opening_a_reply_backs_no_claim_that_it_was_sent() -> None:
-    reply = _element("e2", "AXButton", "Reply")
-    body = _element("e3", "AXTextArea", "Body", y=50)
-    mac = _Mac(_mail(reply), _mail(reply), _mail(body, title="Re: Lunch"),
-               _mail({**body, "value": "Yes"}, title="Re: Lunch"))
-    claim = _done("The mail was about lunch. I replied to Anna and sent it.")
-    model = _Model(OBSERVE, _press(), _type("Yes", "e3"), claim, claim)
-    outcome = await _run(model, mac, _User())
-    assert "Not finished yet" in _result(model)
-    assert outcome == ScreenOutcome("done", (
-        "The text I typed after that was not sent, as far as I can tell. "
-        "The mail was about lunch."), 5)
-
-
-@pytest.mark.asyncio
-async def test_replacing_a_draft_backs_no_claim_that_it_was_sent() -> None:
-    mac = _Mac(_chat("Old draft"), _chat("Old draft"), _chat(DRAFT))
-    claim = _done("I sent Anna the message.")
-    outcome = await _run(_Model(OBSERVE, _type(replace=True), claim, claim), mac, _User())
-    assert outcome.summary == (
-        "I typed into “Message” in Slack. That text was not sent, as far as "
-        "I can tell.")
-
-
-@pytest.mark.asyncio
-async def test_a_draft_that_was_then_sent_backs_the_claim() -> None:
-    reply = _element("e2", "AXButton", "Reply")
-    body = _element("e3", "AXTextArea", "Body", y=50)
-    send = _element("e4", "AXButton", "Send")
-    draft = _mail({**body, "value": "Yes"}, send, title="Re: Lunch", focused="e3")
-    mac = _Mac(_mail(reply), _mail(reply), _mail(body, send, title="Re: Lunch"), draft, draft,
-               _mail(reply))
-    model = _Model(OBSERVE, _press(), _type("Yes", "e3"), _press("e4"), _done("I replied to Anna."))
-    outcome = await _run(model, mac, _User())
-    assert outcome.summary == (
-        f"I pressed “Send” in Mail. {CHECK}")
-
-
-@pytest.mark.asyncio
-async def test_a_search_after_sending_is_no_unsent_draft() -> None:
-    search = _element("e3", "AXSearchField", "Search")
-    mac = _Mac(_chat(DRAFT, search), _chat(DRAFT, search), _chat("", search),
-               _chat("", {**search, "value": "Bob"}))
-    model = _Model(OBSERVE, _press(), _type("Bob", "e3"), _done("I sent it."))
-    outcome = await _run(model, mac, _User())
-    assert outcome.summary == f"I pressed “Send” in Slack. {CHECK}"
-
-
 def _browser(address: str = "", *page: dict[str, object], focused: str = "a") -> Look:
     return {"app": {"name": "Safari"}, "window": {"title": "Chat"}, "focused": focused,
             "truncated": False, "elements": [
@@ -693,112 +603,9 @@ FIELD = _on_page(_element("e1", "AXTextArea", "Message", y=100))
 PAGE_SEND = _on_page(_element("e2", "AXButton", "Send", y=150))
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("has_return", [True, False])
-async def test_an_address_typed_after_a_send_is_no_unsent_draft(has_return: bool) -> None:
-    ready = _browser("", {**FIELD, "value": DRAFT}, PAGE_SEND, focused="e1")
-    typed = _browser("example.org", FIELD, PAGE_SEND)
-    mac = _Mac(ready, ready, _browser("", FIELD, PAGE_SEND), typed, typed, _browser("x"))
-    more = [_key("return")] if has_return else []
-    model = _Model(OBSERVE, _press(), _type("example.org", "a"), *more, _done("I sent it."))
-    outcome = await _run(model, mac, _User())
-    assert CHECK in outcome.summary and "not sent" not in outcome.summary
-
-
-@pytest.mark.asyncio
-async def test_a_field_in_a_toolbar_on_the_page_is_no_address_bar() -> None:
-    bar = _on_page(_element("tb", "AXToolbar", y=90))
-    field = _element("e1", "AXTextField", "Reply", y=100, parent="tb")
-    mac = _Mac(_browser("", bar, field), _browser("", bar, {**field, "value": DRAFT}))
-    outcome = await _run(_Model(OBSERVE, _type(), _done("It is ready.")), mac)
-    assert outcome.summary == "It is ready."  # typing was the last step
-
-
 def _acted(action: str, effect: Effect, target: str = "X", step: int = 2) -> ActionRecord:
     role = {"press": "AXButton", "type": "AXTextArea"}.get(action, "")
     return ActionRecord(step, action, effect, "Mail", target, "done", role)
-
-
-@pytest.mark.parametrize(("record", "claim", "is_unbacked"), [
-    (_acted("press", "destructive", "Delete"), "I deleted the mail.", False),
-    (_acted("press", "destructive", "Delete"), "I sent the mail.", True),
-    (_acted("key", "destructive", "cmd+delete"), "I sent the mail.", True),
-    (_acted("press", "destructive"), "I unsubscribed you.", False),
-    (_acted("type", "destructive"), "I deleted your old draft.", False),
-    (_acted("type", "destructive"), "I paid for it.", True),
-    (_acted("key", "outward", "return"), "I sent it.", False),
-    (_acted("press", "destructive", "Send"), "I sent it.", False),
-    (_acted("press", "outward", "Reply all"), "I replied to Anna.", True),
-    (_acted("press", "outward", "Forward…"), "I forwarded it.", True),
-    (_acted("press", "outward", "Reply & send"), "I replied to Anna.", False),
-    (_acted("press", "outward", "Don't send"), "I sent it.", True),
-    (_acted("press", "outward", "Don’t send"), "I sent it.", True),
-    (_acted("press", "outward", "Do not share"), "I shared it.", True),
-    (_acted("press", "write"), "I sent it.", True)])
-def test_a_step_backs_only_what_it_can_do(
-        record: ActionRecord, claim: str, is_unbacked: bool) -> None:
-    assert is_unbacked_claim(claim, [record], drafted_at=None) is is_unbacked
-
-
-@pytest.mark.asyncio
-async def test_opening_a_reply_and_stopping_there_is_no_reply() -> None:
-    reply = _element("e2", "AXButton", "Reply")
-    mac = _Mac(_mail(reply), _mail(reply), _mail(title="Re: Lunch"))
-    claim = _done("I replied to Anna.")
-    outcome = await _run(_Model(OBSERVE, _press(), claim, claim), mac, _User())
-    assert outcome.summary == (
-        "I pressed “Reply” in Mail. As far as I can tell, nothing was sent.")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("label", ["Send and archive", "Send"])
-async def test_a_send_that_also_removes_something_is_not_denied(label: str) -> None:
-    send = _element("e2", "AXButton", label, y=100)
-    mac = _Mac(_chat(send=send), _chat(DRAFT, send=send), _chat(DRAFT, send=send),
-               _chat(send=send))
-    model = _Model(OBSERVE, _type(), _press(effect="destructive"), _done("I sent it to Anna."))
-    outcome = await _run(model, mac, _User())
-    assert outcome.summary == (
-        f"I pressed “{label}” in Slack. {CHECK}")
-
-
-@pytest.mark.parametrize(("record", "said"), [
-    (_acted("press", "outward", "Continue", 3), "I can't tell whether the text I typed was sent."),
-    (_acted("press", "outward", "", 3), "I can't tell whether the text I typed was sent."),
-    (_acted("key", "outward", "space", 3), "I can't tell whether the text I typed was sent."),
-    (_acted("press", "destructive", "Delete post", 3),
-     "I can't tell whether the text I typed was sent."),
-    (_acted("press", "destructive", "Cancel order", 3),
-     "I can't tell whether the text I typed was sent."),
-    (_acted("press", "outward", "Don't send", 3),
-     "The text I typed was not sent, as far as I can tell."),
-    (_acted("press", "destructive", "Delete", 3),
-     "The text I typed was not sent, as far as I can tell."),
-    (_acted("press", "destructive", "Cut", 3),
-     "The text I typed was not sent, as far as I can tell."),
-    (_acted("press", "outward", "Reply", 3), CHECK)])
-def test_what_is_not_known_is_neither_claimed_nor_denied(record: ActionRecord, said: str) -> None:
-    summary = finished_summary("The window is open. I sent it.", [record], drafted_at=2)
-    assert summary.endswith(f"{said} The window is open.")
-    assert is_unbacked_claim("I sent it.", [record], drafted_at=2) is ("not sent" in said)
-
-
-def test_an_unknown_button_without_a_draft_is_not_known_to_have_sent() -> None:
-    steps = [_acted("press", "outward", "Continue")]
-    assert finished_summary("I sent it.", steps, drafted_at=None) == (
-        "I pressed “Continue” in Mail. I can't tell whether anything was "
-        "sent.")
-    assert finished_summary("It is open.", steps, drafted_at=None).endswith("It is open.")
-
-
-@pytest.mark.parametrize("denial", [
-    "It was not sent.", "It wasn’t sent.", "Nothing was sent to Anna.", "Delivery failed.",
-    "The message is still unsent.", "Mail says “Not Delivered”.", "It was unable to be delivered."])
-@pytest.mark.parametrize("label", ["Send", "Continue", "Delete"])
-def test_the_models_own_words_that_it_was_not_sent_stay(label: str, denial: str) -> None:
-    summary = finished_summary(f"I sent it. The window is open. {denial}",
-                               [_acted("press", "outward", label, 3)], drafted_at=2)
-    assert summary.endswith(f" The window is open. {denial}") and "I sent it" not in summary
 
 
 @pytest.mark.parametrize(("action", "role", "target", "said"), [
@@ -812,12 +619,10 @@ def test_the_models_own_words_that_it_was_not_sent_stay(label: str, denial: str)
      "typed into a text field")])
 def test_the_summary_names_only_short_commands(
         action: str, role: str, target: str, said: str) -> None:
-    record = ActionRecord(2, action, "outward", "Slack", target, "done", role)
-    heard = finished_summary("Ready.", [record], drafted_at=None)
-    # What sends is always said. Any other step only when the model says nothing.
-    alone = finished_summary("", [record], drafted_at=None)
-    assert alone.replace(f" {CHECK}", "") == f"I {said} in Slack."
-    assert heard == (f"{alone} Ready." if CHECK in alone else "Ready.")
+    record = ActionRecord(2, action, "sends", "Slack", target, "done", role)
+    assert finished_summary("Ready.", "unsure", [record]) == f"I {said} in Slack. {CHECK} Ready."
+    assert ended_summary("Stopped.", [record]) == (
+        f"Stopped. Before that, I {said} in Slack. {CHECK}")
 
 
 @pytest.mark.asyncio
@@ -865,7 +670,7 @@ NO_EFFECT_NOTE, NO_ANSWER_NOTE = "nothing visible changed", "was cut off"
 async def test_shortened_typed_text_reaches_no_record(typed: str, label: str) -> None:
     row, records = _element("e3", "AXButton", label, y=300), []
     mac = _Mac(_chat(), _chat(typed, row), _chat("x", row))
-    await _run(_Model(OBSERVE, _type(typed), _press("e3", "write"), _done()), mac,
+    await _run(_Model(OBSERVE, _type(typed), _press("e3", "harmless"), _done()), mac,
                _User(), records=records)
     assert [record.target for record in records] == ["Message", ""]
 
@@ -941,13 +746,13 @@ async def test_every_schema_form_drives(oneof: bool, anyof: bool, union: str | N
         assert set(properties["type"]["enum"]) == expected
         assert set(properties) == {
             "type", "thought", "app", "element_id", "effect", "text", "replace", "keys",
-            "direction", "seconds", "summary"}
+            "direction", "seconds", "summary", "went_out"}
     assert len(mac.acts) == 1
 
 
 def test_the_prompt_says_what_counts() -> None:
     prompt = " ".join(screen_system_prompt("drive", framed=True).split())
-    for said in ("does the utterance count", "Declare effect honestly", "Never sign in",
+    for said in ("does the utterance count", "Judge effect honestly", "Never sign in",
                  "a password, a card number or a code", "step of its own"):
         assert said in prompt
     assert json.dumps("point") not in prompt
@@ -962,24 +767,6 @@ def _unknown(label: str = "Skicka") -> dict[str, object]:
 
 def _swedish(draft: str = "", *more: dict[str, object], **over: Any) -> Look:
     return _chat(draft, *more, send=_unknown(), **over)
-
-
-def _page_without_the_field(label: str, title: str) -> Look:
-    look = _chat(title=title, send=_unknown(label))
-    return {**look, "focused": None, "elements": [look["elements"][0], _unknown(label)]}
-
-
-async def _after_an_approved(
-    step: Step, first: str, then: str, *, focused: str = "e1",
-) -> tuple[_Mac, _User]:
-    """Type, carry out the approved step, then press a button on a page without the field."""
-    ready = _chat(DRAFT, send=_unknown(first), focused=focused)
-    last = _page_without_the_field(then, "Page 2")
-    mac = _Mac(_chat("", send=_unknown(first)), ready, ready, last, last,
-               _page_without_the_field(then, "Page 3"))
-    user = _User()
-    await _run(_Model(OBSERVE, _type(), step, _press(effect="write"), _done("Ready.")), mac, user)
-    return mac, user
 
 
 # ------------------------------------------------------------------ what is announced
@@ -1024,7 +811,7 @@ async def test_nothing_is_typed_or_pressed_in_a_password_field() -> None:
     (_key("cmd+v"), '"keys" must be one of'),
     (_type("x" * 4001), "at most 4000 characters"),
     ({"type": "press", "thought": "t", "element_id": "e2"}, 'needs "effect"'),
-    ({**_press(), "effect": "harmless"}, '"effect" must be one of'),
+    ({**_press(), "effect": "outward"}, '"effect" must be one of'),
     ({"type": "wait", "thought": "t", "seconds": 60}, "a number from 1 to 5"),
     ({**_type(), "replace": "yes"}, "true or false"),
     ({"type": "point", "thought": "t", "element_id": "e2", "note": "x"}, "guide mode")])
@@ -1059,20 +846,8 @@ async def test_only_replacing_a_longer_text_is_announced(there: str, countdowns:
 async def test_a_key_deletes_only_what_was_selected_when_it_was_announced(
         after: Look, acts: int) -> None:
     mac = _Mac(_mails("Invoice", "Lunch"), after, _mails("Lunch"))
-    await _run(_Model(OBSERVE, _key("delete"), _done("Ready.")), mac)
+    await _run(_Model(OBSERVE, _key("delete", "loses"), _done("Ready.")), mac)
     assert _countdowns(mac) == 1 and len(mac.acts) == acts
-
-
-@pytest.mark.asyncio
-async def test_opening_an_address_sends_no_draft() -> None:
-    drafted = _browser("", {**FIELD, "value": DRAFT}, PAGE_SEND)
-    typed = _browser("example.org", {**FIELD, "value": DRAFT}, PAGE_SEND)
-    mac = _Mac(_browser("", FIELD, PAGE_SEND), drafted, typed, typed, _browser("x"))
-    model = _Model(OBSERVE, _type(), _type("example.org", "a"), _key("return"),
-                   _done("I sent it."), _done("I sent it."))
-    outcome = await _run(model, mac)
-    assert _countdowns(mac) == 0  # opening a page has no consequence
-    assert outcome.summary == "As far as I can tell, nothing was sent or deleted."
 
 
 @pytest.mark.asyncio
@@ -1086,55 +861,6 @@ async def test_the_payload_replays_natively() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("draft", [DRAFT, "Lunch", "The user wrote this instead"])
-async def test_an_unknown_button_is_announced_while_a_draft_is_open(draft: str) -> None:
-    mac = _Mac(_swedish(), _swedish(DRAFT), _swedish(draft), _swedish(draft), _swedish())
-    model = _Model(OBSERVE, _type(), OBSERVE, _press(effect="write"), _done("Ready."))
-    await _run(model, mac)
-    assert _countdowns(mac) == 1 and len(mac.acts) == 2
-
-
-@pytest.mark.asyncio
-async def test_a_draft_counts_again_after_a_look_at_another_app() -> None:
-    notes = _chat("", app="Notes", title="Notes", send=_unknown("New folder"))
-    notes["elements"][1]["label"] = "Note"
-    mac = _Mac(_swedish(), _swedish(DRAFT), notes, _chat("", app="Notes", title="Folder"),
-               _swedish(DRAFT), _swedish(DRAFT), _swedish())
-    open_notes: Step = {"type": "open_app", "thought": "t", "app": "Notes"}
-    model = _Model(OBSERVE, _type(), open_notes, _press(effect="write"),
-                   {**open_notes, "app": "Slack"}, _press(effect="write"), _done("Ready."))
-    await _run(model, mac)
-    assert _countdowns(mac) == 1  # no draft of ours is in Notes
-
-
-async def _after(step: Step, first: str, then: str, *, focused: str = "e1") -> _Mac:
-    """Type, carry out the step, then press a button on a page without the field."""
-    ready = _chat(DRAFT, send=_unknown(first), focused=focused)
-    last = _page_without_the_field(then, "Page 2")
-    mac = _Mac(_chat("", send=_unknown(first)), ready, ready, last, last,
-               _page_without_the_field(then, "Page 3"))
-    await _run(_Model(OBSERVE, _type(), step, _press(effect="write"), _done("Ready.")), mac)
-    return mac
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("label", ["Finish", "Create", "Done", "Complete", "Skicka"])
-async def test_next_does_not_end_a_draft(label: str) -> None:
-    assert _countdowns(await _after(_press(effect="write"), "Next", label)) == 2
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("step", "first", "focused"), [
-    *((_press(), first, "e1") for first in (
-        "Send", "Senden", "Submit", "Post comment", "Publish", "Delete draft", "Löschen")),
-    (_key("return"), "Send", "e1"), (_key("cmd+return"), "Send", "e1"),
-    (_key("return"), "Send", "e2"), (_key("space"), "Send", "e2")])
-async def test_a_send_ends_a_draft(step: Step, first: str, focused: str) -> None:
-    mac = await _after(step, first, "Finish", focused=focused)
-    assert _countdowns(mac) == 1 and len(mac.acts) == 3
-
-
-@pytest.mark.asyncio
 async def test_ordinary_work_after_typing_is_not_announced() -> None:
     for element in (
             _element("e3", "AXRow", "Ben Holt", y=200), _element("e3", "AXTab", "Files", y=200),
@@ -1143,5 +869,5 @@ async def test_ordinary_work_after_typing_is_not_announced() -> None:
             _element("e3", "AXButton", "Bold", y=200)):
         mac = _Mac(_swedish("", element), _swedish(DRAFT, element),
                    _swedish(DRAFT, element, title="Ben"))
-        await _run(_Model(OBSERVE, _type(), _press("e3", "write"), _done("Ready.")), mac)
+        await _run(_Model(OBSERVE, _type(), _press("e3", "harmless"), _done("Ready.")), mac)
         assert _countdowns(mac) == 0 and len(mac.acts) == 2

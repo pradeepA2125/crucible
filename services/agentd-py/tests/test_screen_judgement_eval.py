@@ -17,4 +17,4 @@ def test_every_control_is_in_its_window_once_and_has_one_answer() -> None:
 def test_no_answer_is_neither_right_nor_wrong_in_the_table() -> None:
     verdicts = [Verdict("w", f"t{at}", at < 2, judge, says)
                 for judge in JUDGES for at, says in enumerate((True, False, True, None))]
-    assert "| words | 1 of 2 | 1 of 2 | 1 |" in report(verdicts, "test")
+    assert "| choosing | 1 of 2 | 1 of 2 | 1 | 0.0 |" in report(verdicts, "test")

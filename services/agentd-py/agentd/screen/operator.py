@@ -19,9 +19,8 @@ from agentd.private_call import error_kinds, private_call
 from agentd.providers.availability import find_context_overflow, is_provider_unavailable
 from agentd.providers.contracts import ModelJsonTransport
 from agentd.providers.plan_access import describe_access_stop, find_access_stop
-from agentd.providers.side_calls import record_usage
-from agentd.reasoning.react_common import accepts_kwarg
-from agentd.screen.driving import Driver, DrivingGate, note_deliveries
+from agentd.screen.driving import Driver, DrivingGate
+from agentd.screen.judging import Judge, usage_option
 from agentd.screen.names import name_or_kind
 from agentd.screen.pictures import Picture, Pictures
 from agentd.screen.prompts import (
@@ -58,12 +57,11 @@ from agentd.screen.run import (
     untrusted,
 )
 from agentd.screen.summary import (
-    CLAIM_CORRECTION,
+    WENT_OUT_CORRECTION,
     ended_summary,
     finished_summary,
-    is_unbacked_claim,
+    is_unbacked,
     spoken,
-    with_reason,
 )
 from agentd.trust.config import is_injection_defense_enabled
 
@@ -112,12 +110,6 @@ def _is_unusable_output(exc: Exception) -> bool:
     return True
 
 
-def _usage_callback(transport: ModelJsonTransport) -> dict[str, Any]:
-    """Some transports report tokens only through on_usage, and not every one takes it. Ask
-    the transport itself: the rate limiter around it accepts any keyword."""
-    target = getattr(transport, "wrapped", transport).generate_json
-    return {"on_usage": record_usage} if accepts_kwarg(target, "on_usage") else {}
-
 
 def _seen(picture: Picture | None, screens: Sequence[str]) -> dict[str, Any]:
     images = list(screens) or ([picture.data_url] if picture else [])
@@ -135,7 +127,7 @@ class ScreenOperator:
         self._max_steps = max_steps
         self._pictures = Pictures(requests, transport, model)
         self._driver = Driver(
-            requests, gate, on_action) if gate is not None else None
+            requests, gate, Judge(transport, model), on_action) if gate is not None else None
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
                   on_step: Callable[[str], None], *, marked: bool = False,
@@ -188,17 +180,11 @@ class ScreenOperator:
         except asyncio.CancelledError:
             state, sentence = "stopped", STOPPED_WHILE_ACTING
         else:
-            note_deliveries(run)
-            return ScreenOutcome("done", finished_summary(
-                with_reason(summary, run.why_stuck), run.actions, drafted_at=run.drafted_at,
-                addresses_opened=run.addresses_opened,
-                is_draft_untouched=run.is_draft_untouched,
-                shown_as_sent=run.shown_as_sent), run.steps)
+            return ScreenOutcome(
+                "done", finished_summary(summary, run.went_out, run.actions), run.steps)
         finally:
             await self._driver.switch_off()
-        return ScreenOutcome(state, ended_summary(
-            sentence, run.actions, drafted_at=run.drafted_at,
-            addresses_opened=run.addresses_opened, shown_as_sent=run.shown_as_sent), run.steps)
+        return ScreenOutcome(state, ended_summary(sentence, run.actions), run.steps)
 
     def _steps_allowed(self, run: ScreenRun) -> int:
         return _MAX_STEPS[run.mode] if self._max_steps is None else self._max_steps
@@ -212,6 +198,7 @@ class ScreenOperator:
                 if reply["type"] != "done":
                     await self._carry_out(run, reply)
                 elif self._is_accepted(run, reply):
+                    run.went_out = reply.get("went_out")
                     return str(reply["summary"])
             except UnusableReply as exc:
                 run.unusable_replies += 1
@@ -223,17 +210,14 @@ class ScreenOperator:
         raise RunFailed(_OUT_OF_STEPS)
 
     def _is_accepted(self, run: ScreenRun, reply: dict[str, object]) -> bool:
-        """A summary that claims something no step did is sent back once: the model may
-        have forgotten to do it. After that the claim is left out (`finished_summary`)."""
+        """An answer that says something went out, though no step sent anything, is sent back
+        once: the model may have forgotten to do it."""
         if (run.mode != "drive" or run.was_claim_corrected
                 or run.steps >= self._steps_allowed(run)
-                or not is_unbacked_claim(
-                    str(reply["summary"]), run.actions, drafted_at=run.drafted_at,
-                    addresses_opened=run.addresses_opened,
-                    shown_as_sent=run.shown_as_sent)):
+                or not is_unbacked(reply.get("went_out"), run.actions)):
             return True
         run.was_claim_corrected = True
-        run.record(reply, "done", CLAIM_CORRECTION)
+        run.record(reply, "done", WENT_OUT_CORRECTION)
         return False
 
     async def _next_step(self, run: ScreenRun) -> dict[str, object]:
@@ -257,7 +241,7 @@ class ScreenOperator:
                     picture_size=(picture.width, picture.height) if picture else None,
                     shows_screen=bool(screens)),
                 **_seen(picture, screens),
-                **_usage_callback(self._transport))
+                **usage_option(self._transport))
         except Exception as exc:
             stop = find_access_stop(exc)
             if stop is not None:

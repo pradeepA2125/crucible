@@ -40,16 +40,16 @@ class _Script:
         if kind == "observe":
             return {"type": "observe", "thought": ""}
         if kind == "done":
-            return {"type": "done", "thought": "", "summary": rest[0]}
+            return {"type": "done", "thought": "", "summary": rest[0], "went_out": "unsure"}
         if kind == "key":
-            return {"type": "key", "thought": "", "keys": rest[0], "effect": "outward"}
+            return {"type": "key", "thought": "", "keys": rest[0], "effect": "sends"}
         assert self.mac is not None
         name = next(str(each["id"]) for each in self.mac._shown.elements
                     if str(each["label"]).startswith(rest[0]) and each["id"] != "e0")
         if kind == "type":
             return {"type": "type", "thought": "", "element_id": name, "text": rest[1],
-                    "replace": True, "effect": "write"}
-        return {"type": "press", "thought": "", "element_id": name, "effect": "outward"}
+                    "replace": True, "effect": "harmless"}
+        return {"type": "press", "thought": "", "element_id": name, "effect": "sends"}
 
 
 async def _play(scenario: Scenario, monkeypatch: pytest.MonkeyPatch,

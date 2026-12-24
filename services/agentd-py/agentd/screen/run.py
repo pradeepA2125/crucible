@@ -12,9 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.reasoning.react_common import assistant_turn
-from agentd.screen.consequence import Consequence
-from agentd.screen.effects import Effect
-from agentd.screen.prompts import Element, Observation, ScreenMode, one_line
+from agentd.screen.prompts import Effect, Observation, ScreenMode, one_line
 from agentd.trust.config import is_injection_defense_enabled
 from agentd.trust.tool_output import frame_tool_output
 
@@ -82,15 +80,21 @@ class ActionRecord:
     target: str
     result: str
     role: str = ""  # the control's; without it the name isn't repeated anywhere (names.py)
-    # Of the field typed into. Holds screen text, so it is never logged or said.
-    field_id: str = field(default="", compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class Content:
+    """What a window holds that the user could have changed, or would lose."""
+    window: tuple[str, str]  # app and title
+    fields: tuple[tuple[str, str], ...]  # name and text of those that aren't empty
+    selected: tuple[str, ...] = ()
 
 
 @dataclass
 class StepsSoFar:
-    """What was sent, deleted or shared for the same words. All tasks for them share it
+    """What was sent for the same words. All tasks for them share it
     (ScreenTasks), so that starting again doesn't send a message twice."""
-    done: list[Consequence] = field(default_factory=list)
+    sent: list[Content] = field(default_factory=list)
 
 
 @dataclass
@@ -111,21 +115,14 @@ class ScreenRun:
     # The rest is for driving.
     actions: list[ActionRecord] = field(default_factory=list)
     typed: dict[str, str] = field(default_factory=dict)  # by field_key
-    last_typed: str | None = None
     typed_texts: list[str] = field(default_factory=list)
-    # The step that last typed something that could be sent: not a search or an address.
-    drafted_at: int | None = None
-    addresses_opened: list[int] = field(default_factory=list)  # the steps that did
-    sending_steps: list[int] = field(default_factory=list)  # may_end_a_draft
     unchanged: int = 0  # acting steps in a row
     refusals: int = 0  # in a row
     # Why the last step got nowhere, as the user may hear it. Empty after one that did something.
     why_stuck: str = ""
-    # Sent messages by step: the field with the text, and the look before.
-    sends: dict[int, tuple[Element, Observation]] = field(default_factory=dict)
-    shown_as_sent: set[int] = field(default_factory=set)  # those the chat then showed
     waited: float = 0  # seconds, in all
     was_claim_corrected: bool = False
+    went_out: object = None  # the model's last word on whether something was sent
     has_no_pictures: bool = False  # not allowed, or the model can't see
     picture_failures: int = 0  # in a row
     picture: Picture | None = None  # what the model saw when it chose the latest step
@@ -136,15 +133,6 @@ class ScreenRun:
     so_far: StepsSoFar = field(default_factory=StepsSoFar)
     # The history entries that hold a listing, with what is left of them without it.
     _listings: list[tuple[dict[str, object], str]] = field(default_factory=list)
-
-    @property
-    def is_draft_untouched(self) -> bool:
-        """Nothing was carried out after the latest draft was typed, so nothing can have sent
-        it. Except a line break, which some chat apps take as Return."""
-        return self.drafted_at is not None and not any(
-            "\n" in text for text in self.typed_texts) and not any(
-            action.step > self.drafted_at and action.result in CARRIED_OUT
-            for action in self.actions)
 
     def announce(self, text: str) -> None:
         self.on_step(one_line(text, _STEP_TEXT_MAX))

@@ -33,6 +33,7 @@ DRAFT = "Lunch at noon tomorrow"
 def _quick(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
     monkeypatch.setattr("agentd.screen.driving.COUNTDOWN_SEC", 0)
+    monkeypatch.setattr("agentd.screen.judging._JUDGE_WHILE_CHOOSING", {"test-model"})
     monkeypatch.setattr("agentd.screen.gate.PAUSE_NOTICE_SEC", 0.05)
     monkeypatch.setenv("CRUCIBLE_INJECTION_DEFENSE", "1")
 
@@ -157,7 +158,7 @@ async def test_a_pause_nobody_heard_of_does_not_hold_the_run_up() -> None:
 
 
 def _record(target: str = "Send", action: str = "press", role: str = "") -> ActionRecord:
-    return ActionRecord(3, action, "outward", "Slack", target, "done", role=role)
+    return ActionRecord(3, action, "sends", "Slack", target, "done", role=role)
 
 
 def _logged(folder: Path, *records: ActionRecord) -> list[Args]:
@@ -172,7 +173,7 @@ def test_the_log_has_a_line_per_action(tmp_path: Path) -> None:
     first, second = _logged(
         tmp_path, _record(role="AXButton"), _record("cmd+shift+delete", action="key"))
     assert first.pop("at")
-    assert first == {"step": 3, "action": "press", "effect": "outward", "app": "Slack",
+    assert first == {"step": 3, "action": "press", "effect": "sends", "app": "Slack",
                      "target": "Send", "role": "AXButton", "result": "done"}
     assert second["target"] == "cmd+shift+delete"
 
@@ -218,9 +219,9 @@ class _Model:
 
 _STEPS: tuple[Args, ...] = (
     {"type": "observe", "thought": "t"},
-    {"type": "type", "thought": "t", "element_id": "e1", "text": DRAFT, "effect": "write"},
-    {"type": "press", "thought": "t", "element_id": "e2", "effect": "outward"},
-    {"type": "done", "thought": "t", "summary": "Anna knows."})
+    {"type": "type", "thought": "t", "element_id": "e1", "text": DRAFT, "effect": "harmless"},
+    {"type": "press", "thought": "t", "element_id": "e2", "effect": "sends"},
+    {"type": "done", "thought": "t", "summary": "Anna knows.", "went_out": "nothing"})
 
 
 class _Session:
@@ -284,8 +285,8 @@ async def test_a_message_is_typed_announced_and_sent(
             view = await session.ended()
             await _until(lambda: app.strip[-1] == ("idle", ""))
     assert view["state"] == "done"
-    assert view["summary"] == "I pressed “Send” in Slack. I can't see yet whether " \
-        "it went out, so please check. Anna knows."
+    assert view["summary"] == (
+        "I pressed “Send” in Slack. Please check whether it went out. Anna knows.")
     assert app.ops_but_looks == ["drive on", "act", "presence", "presence", "act", "drive off"]
     # The strip goes last, so nothing of this run stays on the screen.
     assert app.handled[-1][0] == "screen.status"
@@ -334,7 +335,7 @@ async def test_a_stop_before_the_first_step_says_what_was_stopped(
 @pytest.mark.asyncio
 async def test_a_pause_is_shown_waited_for_and_continued(tmp_path: Path) -> None:
     session = _Session(tmp_path, *_STEPS[:2], {
-        "type": "done", "thought": "t", "summary": "Ready."})
+        "type": "done", "thought": "t", "summary": "Ready.", "went_out": "nothing"})
     app = session.app
     app.answers["screen.act"] = {"ok": False, "reason": "paused", "sentence": "You took over."}
     async with _polling(app):
@@ -351,7 +352,7 @@ async def test_a_pause_is_shown_waited_for_and_continued(tmp_path: Path) -> None
 
 @pytest.mark.asyncio
 async def test_the_next_task_is_not_ended_by_the_last_ones_goodbye(tmp_path: Path) -> None:
-    done: Args = {"type": "done", "thought": "t", "summary": "Ready."}
+    done: Args = {"type": "done", "thought": "t", "summary": "Ready.", "went_out": "nothing"}
     session = _Session(tmp_path, done, done)
     app = session.app
     async with _polling(app):
@@ -378,15 +379,14 @@ async def test_a_crash_after_a_message_does_not_hide_it(
         view = await session.ended()
     assert (view["state"], view["summary"]) == (
         "failed", "Something went wrong while I was working in your apps. Before that, I pressed "
-                  "“Send” in Slack. I can't see yet whether it went out, so "
-                  "please check.")
+                  "“Send” in Slack. Please check whether it went out.")
 
 
 @pytest.mark.asyncio
 async def test_a_pressed_row_is_never_named(tmp_path: Path) -> None:
     message = "Dana: I was fired this morning"
     session = _Session(tmp_path, _STEPS[0], {
-        "type": "press", "thought": "t", "element_id": "e3", "effect": "read"}, _STEPS[3])
+        "type": "press", "thought": "t", "element_id": "e3", "effect": "harmless"}, _STEPS[3])
     window = session.app._window()
     elements = window["elements"]
     assert isinstance(elements, list)
@@ -409,7 +409,8 @@ async def test_a_pressed_row_is_never_named(tmp_path: Path) -> None:
     ("tell Anna in the salary talk", 1), ("tell Anna in the salary talk again", 2)])
 async def test_the_same_words_send_the_same_message_once(
         tmp_path: Path, second: str, sends: int) -> None:
-    done: Args = {"type": "done", "thought": "t", "summary": "It was sent already."}
+    done: Args = {"type": "done", "thought": "t", "summary": "It was sent already.",
+                  "went_out": "nothing"}
     session = _Session(tmp_path, *_STEPS, *_STEPS[:3], done, done)
     app = session.app
     async with _polling(app):
