@@ -14,7 +14,7 @@ ON_IT_TEXT = "On it."
 _STEP_KINDS = {
     "Looking": "looking", "Listing": "looking", "Waiting": "waiting for the app",
     "Opening": "opening an app", "Pressing": "pressing", "Typing": "typing",
-    "Scrolling": "scrolling", "Clicking": "pressing",
+    "Scrolling": "scrolling", "Clicking": "pressing", "Dragging": "dragging",
     "Sending": "about to send", "Deleting": "about to delete", "Sharing": "about to share",
     "Replacing": "typing",
     "Pointing": "pointing", "Clearing": "pointing",

@@ -146,6 +146,45 @@ async def test_a_spot_on_a_drawing_board_is_clicked(effect: str, is_announced: b
     assert _is_announced(mac) is is_announced
 
 
+def _drag(x: float, y: float, to_x: float, to_y: float, effect: str = "write") -> Step:
+    return {"type": "drag", "thought": "t", "x": x, "y": y, "to_x": to_x, "to_y": to_y,
+            "effect": effect}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("effect", "is_announced"), [("write", False), ("destructive", True)])
+async def test_something_drawn_is_dragged(effect: str, is_announced: bool) -> None:
+    mac = _Eyes(_board())
+    model = _Seeing(OBSERVE, _drag(*SHAPE, *SHAPE, effect), _done())
+    await _run(model, mac)
+    (act,) = mac.acts
+    assert (act["action"], act["x"], act["y"], act["toX"], act["toY"]) == ("drag", *TOP, *TOP)
+    assert _is_announced(mac) is is_announced
+    assert "look at the picture" in _result(model)
+
+
+@pytest.mark.asyncio
+async def test_an_entry_of_a_list_is_not_dragged_unannounced() -> None:
+    row = _part("mail", "AXRow", 0, 300, 1000, 200, parent="board", label="Dana, Friday")
+    mac = _Eyes(_board("Inbox", row))
+    await _run(_Seeing(OBSERVE, _drag(*SHAPE, *SHAPE), _done()), mac)
+    assert len(mac.acts) == 1 and _is_announced(mac)
+
+
+@pytest.mark.asyncio
+async def test_a_drag_has_to_end_in_the_picture_too() -> None:
+    model, mac = _Seeing(OBSERVE, _drag(*SHAPE, 9_999, 10), _done()), _Eyes(_board())
+    await _run(model, mac)
+    assert mac.acts == [] and "picture" in _result(model)
+
+
+@pytest.mark.asyncio
+async def test_what_only_the_picture_can_show_never_counts_as_nothing_happening() -> None:
+    mac = _Eyes(_board())
+    outcome = await _run(_Seeing(OBSERVE, *[_drag(*SHAPE, *SHAPE)] * 6, _done("Moved.")), mac)
+    assert outcome.summary == "Moved." and len(mac.acts) == 6
+
+
 @pytest.mark.asyncio
 async def test_a_spot_beside_a_price_is_left_to_the_user() -> None:
     price = _part("p", "AXStaticText", 10, 60, 80, 20, parent="board", value="Total $20")

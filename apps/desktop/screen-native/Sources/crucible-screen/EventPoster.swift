@@ -106,14 +106,15 @@ struct EventPoster {
     }
 
     /// The mouse goes through the system: apps ignore clicks and wheel events sent to the process.
+    func mouse(_ type: CGEventType, at point: CGPoint) -> CGEvent? {
+        let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+        event?.flags = []
+        event?.setIntegerValueField(.mouseEventClickState, value: 1)
+        return event
+    }
+
     func click(at point: CGPoint) -> ReadyInput? {
-        func button(_ type: CGEventType) -> CGEvent? {
-            let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
-            event?.flags = []
-            event?.setIntegerValueField(.mouseEventClickState, value: 1)
-            return event
-        }
-        guard let down = button(.leftMouseDown), let up = button(.leftMouseUp) else { return nil }
+        guard let down = mouse(.leftMouseDown, at: point), let up = mouse(.leftMouseUp, at: point) else { return nil }
         return ReadyInput {
             down.post(tap: .cghidEventTap)
             up.post(tap: .cghidEventTap)

@@ -120,6 +120,8 @@ struct Actor {
         guard try isForward || wait(step, until: { isInFront(look) }) else {
             throw impossible("\(look.app.name) couldn't be brought to the front.")
         }
+        // A window in full screen slides in first.
+        _ = try wait(step, until: { (try? frontWindow(look)).flatMap { $0 } != nil })
         Thread.sleep(forTimeInterval: Actor.layoutSettleSeconds)
         try check(step)
     }
@@ -139,6 +141,10 @@ struct Actor {
     // MARK: Actions
 
     private func act(_ step: Step) throws {
+        // The app that was looked at can be behind others, or in full screen in a space of its own.
+        // The user taking over is noticed elsewhere, so it isn't fought over.
+        if let look = step.look, step.observation == step.latestObservation,
+           refusals.actingReason(bundleId: look.app.bundleId, pid: look.app.pid) == nil { try bringForward(look, step) }
         try check(step)
         guard let look = step.look else { return }
         switch step.action {
@@ -147,6 +153,7 @@ struct Actor {
         case let .key(chord): try send(chord, look, step)
         case let .scroll(id, direction): try scroll(id, direction, look, step)
         case let .click(x, y): try click(x: x, y: y, look, step)
+        case let .drag(x, y, toX, toY): try drag(from: Spot(x: x, y: y), to: Spot(x: toX, y: toY), look, step)
         case .open: break
         }
     }
@@ -187,14 +194,34 @@ struct Actor {
 
     /// On a spot of the window that no control is known for.
     private func click(x: Double, y: Double, _ look: Look, _ step: Step) throws {
-        let spot = Rect(x: x - 1, y: y - 1, width: 2, height: 2)
-        guard visiblePart(of: spot, within: [look.info.frame]) == spot else {
-            throw impossible("That spot isn't in the window.")
-        }
+        let spot = try place(Spot(x: x, y: y), in: look)
         try bringForward(look, step)
         let click = try ready(poster.click(at: CGPoint(x: x, y: y)))
         mark(Rect(x: x - 12, y: y - 12, width: 24, height: 24))
         try guarded(step, slowChecks: { try check(step) }, quickChecks: { try checkPointer(at: spot, look) }, post: click.post)
+    }
+
+    private func place(_ spot: Spot, in look: Look) throws -> Rect {
+        let place = Rect(x: spot.x - 1, y: spot.y - 1, width: 2, height: 2)
+        guard visiblePart(of: place, within: [look.info.frame]) == place else { throw impossible("That spot isn't in the window.") }
+        return place
+    }
+
+    private func drag(from start: Spot, to end: Spot, _ look: Look, _ step: Step) throws {
+        let places = try [place(start, in: look), place(end, in: look)]
+        try bringForward(look, step)
+        func point(_ spot: Spot) -> CGPoint { CGPoint(x: spot.x, y: spot.y) }
+        // Without these two the button could stay down.
+        guard let down = poster.mouse(.leftMouseDown, at: point(start)), poster.mouse(.leftMouseUp, at: point(end)) != nil else {
+            throw impossible("macOS didn't let Crucible send that.")
+        }
+        mark(Rect(x: start.x - 12, y: start.y - 12, width: 24, height: 24))
+        try carryOutDrag(along: dragPath(from: start, to: end), from: start, press: {
+            try guarded(step, slowChecks: { try check(step) }, quickChecks: { for place in places { try checkPointer(at: place, look) } },
+                        post: { down.post(tap: .cghidEventTap) })
+        }, move: { poster.mouse(.leftMouseDragged, at: point($0))?.post(tap: .cghidEventTap) },
+           release: { poster.mouse(.leftMouseUp, at: point($0))?.post(tap: .cghidEventTap) },
+           interruption: { interrupted(step) })
     }
 
     private func scroll(_ id: String, _ direction: ScrollDirection, _ look: Look, _ step: Step) throws {
@@ -229,9 +256,17 @@ struct Actor {
     /// Clicks and the wheel go to whatever shows at the point: throws when that isn't the app.
     private func checkPointer(at visible: Rect, _ look: Look) throws {
         if let reason = pointerRefusal(at: visible, windows: WindowList.onScreen(), displays: WindowList.displays(),
-                                       observed: look.app, refusals: refusals, bundleId: Observer.bundleId, excluding: getpid()) {
+                                       observed: look.app, refusals: refusals, bundleId: Observer.bundleId, excluding: getpid(), processShown: Actor.processShown) {
             throw impossible(reason)
         }
+    }
+
+    /// Whose element macOS finds at a point, whatever lies on top.
+    private static func processShown(_ x: Double, _ y: Double) -> Int32? {
+        var found: AXUIElement?, pid: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(x), Float(y), &found) == .success, let found,
+              AXUIElementGetPid(found, &pid) == .success else { return nil }
+        return pid
     }
 
     /// Whether the app itself says the element is what is at `point`, and not a dialog over it.

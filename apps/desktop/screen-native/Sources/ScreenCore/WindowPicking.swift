@@ -51,13 +51,19 @@ private let notificationCenterId = "com.apple.notificationcenterui"
 /// notification, or another app's small window that stays on top. Windows that let clicks through
 /// can't be told from the list, so one filling a display is taken for one of those.
 public func pointerRefusal(at rect: Rect, windows: [ScreenWindow]?, displays: [Rect], observed: AppRef, refusals: RefusalList,
-                           bundleId: (Int32) -> String?, excluding helperPid: Int32) -> String? {
+                           bundleId: (Int32) -> String?, excluding helperPid: Int32,
+                           processShown: (Double, Double) -> Int32? = { _, _ in nil }) -> String? {
     if let reason = pointRefusal(at: rect, windows: windows, observed: observed, refusals: refusals,
                                  bundleId: bundleId, excluding: helperPid) { return reason }
     let isCovered = windowsShown(atCentreOf: rect, frontToBack: windows ?? [], excluding: helperPid).contains { window in
         // The Window Server's own are the menu bar and the mouse cursor itself.
         if window.layer <= 0 || window.pid == observed.pid || window.ownerName == "Window Server" { return false }
-        if bundleId(window.pid) == notificationCenterId { return true }
+        // Its window is as large as the display while one notification shows, so what matters is
+        // whether that is at this very spot. Unknown counts as covered.
+        if bundleId(window.pid) == notificationCenterId {
+            let shown = processShown(rect.x + rect.width / 2, rect.y + rect.height / 2)
+            return shown == nil || shown == window.pid
+        }
         return !displays.contains { visiblePart(of: $0, within: [window.frame]) == $0 }
     }
     return isCovered ? "Something floats over that spot in \(observed.name), so nothing was done there." : nil

@@ -148,6 +148,13 @@ describe("screen operations", () => {
     expect(await handle("screen.picture", {})).toMatchObject({ ok: false });
   });
 
+  it("drags from one point to another", async () => {
+    const request = vi.fn(async () => ({ ok: true }));
+    const handle = screenOps(() => ({ request }) as unknown as ScreenHelper), drag = { action: "drag", observation: 3, x: 1, y: 2, toX: 3, toY: 4 };
+    expect(await handle("screen.act", drag)).toEqual({ ok: true, result: { ok: true } });
+    expect(await handle("screen.act", { ...drag, toX: undefined })).toMatchObject({ ok: false });
+  });
+
   it("clicks at a point", async () => {
     const request = vi.fn(async () => ({ ok: true }));
     const handle = screenOps(() => ({ request }) as unknown as ScreenHelper), click = { action: "click", observation: 3, x: 10.5, y: 20 };

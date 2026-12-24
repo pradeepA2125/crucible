@@ -81,11 +81,11 @@ final class GuardedPostTests: XCTestCase {
     private let display = Rect(x: 0, y: 0, width: 1000, height: 800)
     private let spot = Rect(x: 700, y: 60, width: 20, height: 20)
 
-    private func pointer(_ above: ScreenWindow..., ids: [Int32: String] = [:]) -> String? {
+    private func pointer(_ above: ScreenWindow..., ids: [Int32: String] = [:], shown: Int32? = nil) -> String? {
         let app = ScreenWindow(pid: 7, frame: Rect(x: 100, y: 40, width: 800, height: 700), layer: 0, alpha: 1)
         return pointerRefusal(at: spot, windows: above + [app], displays: [display],
                               observed: AppRef(name: "Mail", bundleId: "com.apple.mail", pid: 7), refusals: refusals,
-                              bundleId: { ids[$0] }, excluding: 200)
+                              bundleId: { ids[$0] }, excluding: 200, processShown: { _, _ in shown })
     }
     private func floating(_ pid: Int32, owner: String? = nil, frame: Rect? = nil) -> ScreenWindow {
         ScreenWindow(pid: pid, ownerName: owner, frame: frame ?? Rect(x: 650, y: 50, width: 300, height: 80), layer: 25, alpha: 1)
@@ -95,6 +95,9 @@ final class GuardedPostTests: XCTestCase {
         XCTAssertNil(pointer())
         XCTAssertNotNil(pointer(floating(8, owner: "Notification Center")))
         XCTAssertNotNil(pointer(floating(8, frame: display), ids: [8: "com.apple.notificationcenterui"]))
+        // One notification makes a window as large as the display: only its own spot is covered.
+        XCTAssertNotNil(pointer(floating(8, frame: display), ids: [8: "com.apple.notificationcenterui"], shown: 8))
+        XCTAssertNil(pointer(floating(8, frame: display), ids: [8: "com.apple.notificationcenterui"], shown: 1))
         XCTAssertNil(pointer(floating(8, frame: Rect(x: 0, y: 700, width: 50, height: 50))))
     }
 

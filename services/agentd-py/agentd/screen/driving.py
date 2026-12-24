@@ -24,6 +24,7 @@ from agentd.screen.effects import (
     classify,
     control_names,
     has_open_draft,
+    is_row,
     may_end_a_draft,
     parse_chord,
 )
@@ -103,6 +104,11 @@ _WAS_DONE = "The step was carried out."
 _IS_SHOWN = f"{_WAS_DONE} The chat now shows the text as a new message, so it was sent."
 _NO_CHANGE = ("The step was carried out, but nothing in the window changed. Don't repeat it "
               "unless there is a reason to expect something else.")
+# What is drawn can change without the listing.
+_ONLY_THE_PICTURE_TELLS = (
+    "The step was carried out. The listing shows no change, which says nothing of what is drawn: "
+    "look at the picture before you go on.")
+_ON_A_SPOT = ("click_at", "drag")
 _NO_ANSWER = ("No answer came, so it isn't known whether the step happened. Don't repeat it. "
               "Check the listing first.")
 _PAUSED = ("Not carried out: the user took over for a while, or a password was being entered. "
@@ -333,6 +339,7 @@ def _doing(attempt: _Attempt) -> str:
         "type": f"Typing into {control}",
         "key": f"Pressing {attempt.target}",
         "click_at": f"Clicking in {attempt.app}",
+        "drag": f"Dragging in {attempt.app}",
         "scroll": "Scrolling",
     }.get(attempt.kind, f"Opening {attempt.app}")
 
@@ -388,7 +395,7 @@ class Driver:
         """Do one acting step and record its result in the history."""
         attempt = self._attempt_for(run, step)
         try:
-            result = (await self._click_at(run, attempt) if attempt.kind == "click_at"
+            result = (await self._on_a_spot(run, attempt) if attempt.kind in _ON_A_SPOT
                       else await self._attempt(run, attempt))
         finally:
             self._note(run, attempt)
@@ -424,8 +431,8 @@ class Driver:
         if look is None or look.observation is None:
             raise UnusableReply(_LOOK_FIRST, step)
         app = one_line(look.app.name)
-        if kind == "click_at":
-            return self._click_for(run, step, look, app)
+        if kind in _ON_A_SPOT:
+            return self._for_a_spot(run, step, look, app)
         if kind == "key":
             return _Attempt(step, look, _effect_of(run, step, look), app, str(step["keys"]))
         element = element_by_id(look, str(step["element_id"]).strip())
@@ -440,29 +447,38 @@ class Driver:
         return _Attempt(
             step, look, effect, app, _target_name(look, element, typed), element.role)
 
-    def _click_for(
+    def _for_a_spot(
         self, run: ScreenRun, step: dict[str, object], look: Observation, app: str,
     ) -> _Attempt:
         """A spot of the picture. Where the listing has a control, the step is a press on it, with
         all that goes for one."""
-        point = (run.picture.on_screen(float(str(step["x"])), float(str(step["y"])))
-                 if run.picture is not None and run.picture.observation == look.observation
-                 else None)
-        if point is None:
-            raise UnusableReply(_NOT_IN_THE_PICTURE, step)
+        def on_screen(x: str, y: str) -> tuple[float, float]:
+            picture = run.picture
+            point = (picture.on_screen(float(str(step[x])), float(str(step[y])))
+                     if picture is not None and picture.observation == look.observation else None)
+            if point is None:
+                raise UnusableReply(_NOT_IN_THE_PICTURE, step)
+            return point
+
+        point, is_drag = on_screen("x", "y"), step["type"] == "drag"
         control = control_at(look, point)
-        if control is not None:
+        if control is not None and not is_drag:
             return self._attempt_for(run, {
                 "type": "press", "element_id": control.id,
                 "effect": step["effect"]})
         declared = str(step["effect"])
+        # An entry of a list can be dropped into a bin or a shared folder. A drag sends no draft.
         is_serious = (declared in NEEDS_COUNTDOWN or asks_for_money(look)
-                      or has_open_draft(look, run.typed, _draft_app(run)))
+                      or (control is not None and is_row(control) if is_drag
+                          else has_open_draft(look, run.typed, _draft_app(run))))
         effect: Effect = "destructive" if declared == "destructive" else (
             "outward" if is_serious else "write")
-        return _Attempt({**step, "x": point[0], "y": point[1]}, look, effect, app, "", DRAWN)
+        step = {**step, "x": point[0], "y": point[1]}
+        if is_drag:
+            step["to_x"], step["to_y"] = on_screen("to_x", "to_y")
+        return _Attempt(step, look, effect, app, "", DRAWN)
 
-    async def _click_at(self, run: ScreenRun, attempt: _Attempt) -> _Result:
+    async def _on_a_spot(self, run: ScreenRun, attempt: _Attempt) -> _Result:
         """Nothing says what is drawn there, so what the model says it does decides."""
         look = attempt.look
         assert look is not None  # checked before the attempt
@@ -470,7 +486,7 @@ class Driver:
             if asks_for_money(look):
                 attempt.result = "left_to_user"
                 return _Result(_LEFT_TO_USER, look)
-            fresh = await self._count_down(run, attempt, f"Clicking in {attempt.app}", look)
+            fresh = await self._count_down(run, attempt, _doing(attempt), look)
             if window_of(fresh) != window_of(look):
                 return _Result(_CHANGED_MEANWHILE, fresh)
             attempt.look = fresh
@@ -567,11 +583,13 @@ class Driver:
             return _Result(_WAS_DONE)
         run.look = after
         if before is None or is_changed(
-                before, after, with_places=attempt.kind == "scroll"):
+                before, after, with_places=attempt.kind in ("scroll", *_ON_A_SPOT)):
             run.unchanged, run.why_stuck = 0, ""
             note_deliveries(run)
             return _Result(_IS_SHOWN if run.steps in run.shown_as_sent else _WAS_DONE, after)
         attempt.result = "no_change"
+        if attempt.kind in _ON_A_SPOT:
+            return _Result(_ONLY_THE_PICTURE_TELLS, after)
         run.why_stuck = why_stuck(_record(run, attempt), "")
         self._count_unchanged(run)
         return _Result(_NO_CHANGE, after)
@@ -710,6 +728,8 @@ def _act_args(attempt: _Attempt) -> dict[str, object]:
         return {**args, "key": step["keys"]}
     if attempt.kind == "click_at":
         return {**args, "action": "click", "x": step["x"], "y": step["y"]}
+    if attempt.kind == "drag":
+        return {**args, "x": step["x"], "y": step["y"], "toX": step["to_x"], "toY": step["to_y"]}
     args["element"] = step["element_id"]
     if attempt.kind == "type":
         args |= {"text": step["text"], "replace": bool(step.get("replace"))}

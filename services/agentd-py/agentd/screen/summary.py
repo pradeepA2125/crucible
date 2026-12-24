@@ -162,6 +162,8 @@ def why_stuck(action: ActionRecord, sentence: str) -> str:
 
 
 def _what(action: ActionRecord) -> str:
+    if action.action == "drag":
+        return f"dragged something in {action.app}"
     name = (action.target if action.action == "key"
             else repeatable_name(action.target, action.role))
     named = f"“{name}”" if name else name_or_kind("", action.role)

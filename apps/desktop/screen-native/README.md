@@ -20,6 +20,7 @@ Build: `bash build.sh <output-dir>` (or `npm run build:screen` in `apps/desktop`
 | `{"type":"clear","id":"…"}` | `{"type":"cleared","id":"…"}` |
 | `{"type":"drive","id":"…","state":"on"}` (or `resting`, `off`) | `{"type":"driving","id":"…"}` |
 | `{"type":"act","id":"…","observation":1,"action":"press","element":"e3"}` | `{"type":"acted","id":"…","ok":true}` or `{"type":"acted","id":"…","ok":false,"reason":"window_changed","sentence":"…"}` |
+| `{"type":"act","id":"…","observation":1,"action":"drag","x":10,"y":20,"toX":90,"toY":20}` | the same. It takes about 0.7 seconds; interrupted, it lets go where it began |
 | `{"type":"resume","id":"…"}` | `{"type":"resumed","id":"…"}` |
 | `{"type":"halt","id":"…"}` | `{"type":"halted","id":"…"}` |
 | `{"type":"talk_key","id":"…","on":true}` (or `false`) | `{"type":"talk_key","id":"…","on":true}` |

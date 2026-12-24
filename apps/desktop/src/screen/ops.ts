@@ -27,6 +27,8 @@ const actArgs = z.discriminatedUnion("action", [
   z.object({ action: z.literal("key"), observation, key: name }).strict(),
   z.object({ action: z.literal("scroll"), observation, element: name, direction: z.enum(["up", "down", "left", "right"]) }).strict(),
   z.object({ action: z.literal("click"), observation, x: z.number().finite(), y: z.number().finite() }).strict(),
+  z.object({ action: z.literal("drag"), observation, x: z.number().finite(), y: z.number().finite(),
+    toX: z.number().finite(), toY: z.number().finite() }).strict(),
   // The helper wants a number, also before any look; opening an app doesn't use it.
   z.object({ action: z.literal("open"), observation: observation.default(0), app: name }).strict(),
 ]);

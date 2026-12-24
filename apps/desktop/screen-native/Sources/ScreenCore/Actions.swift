@@ -10,6 +10,8 @@ public enum ScreenAction: Equatable {
     case open(app: String)
     /// On something that is only drawn, in the coordinates of `frame`.
     case click(x: Double, y: Double)
+    /// From one spot of the window to another, with the button held.
+    case drag(x: Double, y: Double, toX: Double, toY: Double)
 }
 
 /// A key the agent may send. Anything that reaches the clipboard, the system or another app isn't one.

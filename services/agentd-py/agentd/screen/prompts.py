@@ -47,7 +47,7 @@ KEYS = (*_PLAIN_KEYS, *(f"cmd+{key}" for key in _COMMAND_KEYS),
 # ---------------------------------------------------------------- steps
 
 
-ACTING_STEPS = frozenset({"press", "type", "key", "scroll", "open_app", "click_at"})
+ACTING_STEPS = frozenset({"press", "type", "key", "scroll", "open_app", "click_at", "drag"})
 _ALL_MODES: tuple[ScreenMode, ...] = ("read", "guide", "drive")
 _LOOKING: tuple[ScreenMode, ...] = ("read", "guide")
 _DRIVE: tuple[ScreenMode, ...] = ("drive",)
@@ -87,6 +87,10 @@ _STEPS: dict[str, _StepSpec] = {
     "click_at": _StepSpec(
         "Click a spot in the picture, for something that the listing doesn't have.",
         required=("x", "y", "effect"), modes=_DRIVE, needs_picture=True),
+    "drag": _StepSpec(
+        "Press on a spot in the picture, move to another and let go: to move something, to resize "
+        "it by its corner, to draw a line, or to select.",
+        required=("x", "y", "to_x", "to_y", "effect"), modes=_DRIVE, needs_picture=True),
     "type": _StepSpec(
         "Type at the end of a text field, or with replace instead of the text in it.",
         required=("element_id", "text", "effect"), optional=("replace",), modes=_DRIVE),
@@ -115,6 +119,8 @@ _FIELD_SCHEMAS: dict[str, dict[str, object]] = {
                "or answers. destructive: deletes, overwrites, buys or pays."},
     "x": {"type": "number", "minimum": 0, "description": "Pixels from the left of the picture."},
     "y": {"type": "number", "minimum": 0, "description": "Pixels from the top of the picture."},
+    "to_x": {"type": "number", "minimum": 0, "description": "Where to let go, from the left."},
+    "to_y": {"type": "number", "minimum": 0, "description": "Where to let go, from the top."},
     "text": {"type": "string", "description": "Exactly what to type."},
     "replace": {"type": "boolean", "description":
                 "true to put the text in place of everything in the field."},
@@ -339,7 +345,10 @@ _PICTURE_IN_DRIVE = (
     "Act through the listing where it has what you need: an element_id is exact. Only for "
     "something that is in the picture and not in the listing, reply with "
     '{"type": "click_at", "thought": '
-    '"...", "x": 640, "y": 360, "effect": "..."}: the middle of it, in pixels from the top left.')
+    '"...", "x": 640, "y": 360, "effect": "..."}: the middle of it, in pixels from the top left. '
+    'To move or resize something, use {"type": "drag", "thought": "...", "x": 640, "y": 360, '
+    '"to_x": 700, "to_y": 400, "effect": "write"}. Something drawn often has to be selected with a '
+    "click before its corners can be dragged; aim at the corner itself.")
 
 
 _MARKED_RULE = """- goal is the assistant's reading. Use it only to understand what the utterance
