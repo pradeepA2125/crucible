@@ -28,4 +28,16 @@ final class PictureTests: XCTestCase {
         let line = Response.picture(id: "p", png: Data([1, 2]), size: PictureSize(width: 4, height: 3)).line()
         for part in [#""png":"AQI=""#, #""width":4"#, #""height":3"#, #""type":"picture""#] { XCTAssertTrue(line.contains(part), line) }
     }
+
+    func testTheWindowThatWasLookedAtIsFoundAlsoInFullScreen() {
+        let looked = Rect(x: 0, y: 39, width: 2056, height: 1290)
+        let toolbar = Rect(x: 0, y: 39, width: 2056, height: 90), popover = Rect(x: 528, y: 91, width: 999, height: 351)
+        XCTAssertEqual(windowIndex(for: looked, among: [toolbar, popover, looked]), 2)
+        // The frame that apps report in full screen can include the menu bar's place.
+        let whole = Rect(x: 0, y: 0, width: 2056, height: 1329)
+        XCTAssertEqual(windowIndex(for: whole, among: [toolbar, looked, popover]), 1)
+        XCTAssertNil(windowIndex(for: whole, among: [toolbar, popover]))
+        XCTAssertNil(windowIndex(for: popover, among: [whole])) // another window, behind it
+        XCTAssertNil(windowIndex(for: whole, among: []))
+    }
 }

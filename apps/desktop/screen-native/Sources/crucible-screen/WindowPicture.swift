@@ -21,11 +21,17 @@ enum WindowPicture {
         Task.detached {
             defer { finished.signal() }
             do {
-                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-                guard let window = content.windows.first(where: { isSame($0, look) }) else { return }
+                // Also those in another space: a window in full screen has one of its own.
+                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+                let windows = content.windows.filter { $0.owningApplication?.processID == look.app.pid && $0.windowLayer == 0 }
+                let frames = windows.map { Rect(x: $0.frame.minX, y: $0.frame.minY, width: $0.frame.width, height: $0.frame.height) }
+                guard let index = windowIndex(for: look.info.frame, among: frames),
+                      let place = pictureRect(of: frames[index], in: look.info.frame, size: size, margin: 0) else { return }
+                let window = windows[index]
+                taken.place = place
                 let configuration = SCStreamConfiguration()
-                configuration.width = size.width
-                configuration.height = size.height
+                configuration.width = max(1, Int(place.width.rounded()))
+                configuration.height = max(1, Int(place.height.rounded()))
                 configuration.showsCursor = false
                 configuration.ignoreShadowsSingleWindow = true
                 taken.image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window),
@@ -33,7 +39,7 @@ enum WindowPicture {
             } catch { taken.image = nil }
         }
         guard finished.wait(timeout: .now() + seconds) == .success, let image = taken.image,
-              let png = blackened(image, look: look, size: size) else {
+              let png = blackened(image, at: taken.place, look: look, size: size) else {
             return .failure(ScreenError("A picture of that window couldn't be taken."))
         }
         return .success((png, size))
@@ -71,22 +77,16 @@ enum WindowPicture {
         return .success(taken.displays)
     }
 
-    private static func isSame(_ window: SCWindow, _ look: Look) -> Bool {
-        let frame = look.info.frame
-        return window.owningApplication?.processID == look.app.pid
-            && abs(window.frame.minX - frame.x) <= 1 && abs(window.frame.minY - frame.y) <= 1
-            && abs(window.frame.width - frame.width) <= 1 && abs(window.frame.height - frame.height) <= 1
-    }
-
-    private static func blackened(_ image: CGImage, look: Look, size: PictureSize) -> Data? {
+    private static func blackened(_ image: CGImage, at place: Rect, look: Look, size: PictureSize) -> Data? {
         guard let context = CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: size.width, height: size.height))
+        // The context counts from the bottom.
+        func upright(_ rect: Rect) -> CGRect { CGRect(x: rect.x, y: Double(size.height) - rect.y - rect.height, width: rect.width, height: rect.height) }
+        context.draw(image, in: upright(place))
         context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
         for secret in look.secrets {
             guard let rect = pictureRect(of: secret, in: look.info.frame, size: size) else { continue }
-            // The context counts from the bottom.
-            context.fill(CGRect(x: rect.x, y: Double(size.height) - rect.y - rect.height, width: rect.width, height: rect.height))
+            context.fill(upright(rect))
         }
         return context.makeImage().flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
     }
@@ -98,4 +98,4 @@ struct ScreenError: Error {
 }
 
 /// Written once before the semaphore is signalled and read after it.
-private final class Taken: @unchecked Sendable { var image: CGImage?; var displays: [DisplayPicture] = [] }
+private final class Taken: @unchecked Sendable { var image: CGImage?; var place = Rect(x: 0, y: 0, width: 0, height: 0); var displays: [DisplayPicture] = [] }
