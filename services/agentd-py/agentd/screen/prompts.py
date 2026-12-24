@@ -293,9 +293,9 @@ RULES
 """
 
 _GOAL_RULE = """- utterance: the user's own words. goal: the same request, made from the whole
-  conversation. What the utterance leaves open, take from the goal: "again" or "something" can stand for a
-  recipient and a text that only the goal names. Only where they contradict each other does the
-  utterance count."""
+  conversation. What the utterance leaves open, take from the goal: "again" or "something"
+  can stand for a recipient and a text that only the goal names. Only where they contradict each
+  other does the utterance count."""
 # Then the goal can be steered by a text its writer had read (see `_MARKED_RULE`).
 _MARKED_GOAL_RULE = """- utterance: the user's own words. goal: what god mode understood from
   them. Where they differ, the utterance counts."""

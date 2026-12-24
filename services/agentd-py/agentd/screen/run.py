@@ -14,7 +14,7 @@ from agentd.driver.requests import HostRequestError, HostRequests
 from agentd.reasoning.react_common import assistant_turn
 from agentd.screen.cards import ApprovalCard
 from agentd.screen.effects import Effect
-from agentd.screen.prompts import Observation, ScreenMode, one_line
+from agentd.screen.prompts import Element, Observation, ScreenMode, one_line
 from agentd.trust.config import is_injection_defense_enabled
 from agentd.trust.tool_output import frame_tool_output
 
@@ -123,6 +123,9 @@ class ScreenRun:
     refusals: int = 0  # in a row
     # Why the last step got nowhere, as the user may hear it. Empty after one that did something.
     why_stuck: str = ""
+    # Sent messages by step: the field with the text, and the look before.
+    sends: dict[int, tuple[Element, Observation]] = field(default_factory=dict)
+    shown_as_sent: set[int] = field(default_factory=set)  # those the chat then showed
     waited: float = 0  # seconds, in all
     was_claim_corrected: bool = False
     # Approvals that no longer counted, by step type, role and name of the control.

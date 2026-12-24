@@ -80,6 +80,16 @@ _DENIES_SENDING = re.compile(
     r"|\b(?:delivery|sending|posting|message|mail|email|reply)\s+(?:has\s+|have\s+)?failed\b",
     re.IGNORECASE)
 
+# "I can't tell whether it was sent", "I'm not sure if the message went through".
+_DOUBTS_SENDING = re.compile(
+    r"(?:n['’]t|\bnot|\bcannot|\bunable to)\s+(?:\w+\s+){0,3}?(?:whether|if|that)\s+"
+    r"(?:it|(?:the|your)\s+(?:message|text))\s+(?:(?:was|has|been|is|actually|really)\s+)*"
+    r"(?:sent|delivered|went\s+(?:through|out))\b", re.IGNORECASE)
+# "I pressed send, and …", at the start of what the model says.
+_TELLS_THE_PRESS = re.compile(
+    r"I\s+(?:(?:pressed|clicked|hit)\s+(?:the\s+)?[\"“]?(?:send(?:\s+now)?|return)[\"”]?"
+    r"(?:\s+(?:button|key))?|(?P<sent>sent\s+(?:it|(?:the|your)\s+message)))"
+    r"(?:,?\s+and\s+|\s*[.!]\s*$)", re.IGNORECASE)
 _QUOTED = re.compile(r"[“\"]([^“”\"]+)[”\"]")
 
 
@@ -111,6 +121,10 @@ _BARE_FAILURE = re.compile(
 def with_reason(summary: str, reason: str) -> str:
     """A model that says only that it didn't work leaves the user guessing."""
     return reason if reason and _BARE_FAILURE.fullmatch(summary.strip()) else summary
+
+
+def says_not_sent(text: str) -> bool:
+    return _DENIES_SENDING.search(text) is not None
 
 
 def _claims(text: str) -> list[str]:
@@ -174,7 +188,7 @@ def _without_retried_typing(
     return [step for step in steps if not is_settled(step)]
 
 
-def _approved_sentence(steps: Sequence[ActionRecord]) -> str:
+def _approved_sentence(steps: Sequence[ActionRecord], shown_as_sent: Collection[int]) -> str:
     """In the order in which they happened, so what nobody was asked about is told apart by
     name."""
     said: list[str] = []
@@ -185,7 +199,9 @@ def _approved_sentence(steps: Sequence[ActionRecord]) -> str:
             how = "I also"
         else:
             how = "Without asking you, I" if is_unasked else "With your approval I"
-        said.append(f"{how} {_what(step)}{_DOUBTS[step.result]}.")
+        what = (f"sent a message in {step.app}" if step.step in shown_as_sent
+                else f"{_what(step)}{_DOUBTS[step.result]}")
+        said.append(f"{how} {what}.")
         was_unasked = is_unasked
     more = steps[_MAX_NAMED_STEPS:]
     if more:
@@ -227,10 +243,12 @@ def _sends(step: ActionRecord, *, has_draft: bool) -> Sent:
 
 def _was_sent(
     steps: Sequence[ActionRecord], drafted_at: int | None, addresses_opened: Collection[int],
+    shown_as_sent: Collection[int],
 ) -> Sent:
     """Whether something was sent since the latest text was typed. A press before that at most
     opened the draft, and Return in an address bar only opens a page."""
-    answers = {_sends(step, has_draft=drafted_at is not None) for step in steps
+    answers = {"yes" if step.step in shown_as_sent
+               else _sends(step, has_draft=drafted_at is not None) for step in steps
                if step.action != "type" and step.step not in addresses_opened
                and (drafted_at is None or step.step > drafted_at)}
     return "yes" if "yes" in answers else "unknown" if "unknown" in answers else "no"
@@ -246,13 +264,13 @@ def _is_backed(claim: str, steps: Sequence[ActionRecord], sent: Sent, *, or_unkn
 
 def is_unbacked_claim(
     summary: str, actions: Sequence[ActionRecord], *, drafted_at: int | None,
-    addresses_opened: Collection[int] = (),
+    addresses_opened: Collection[int] = (), shown_as_sent: Collection[int] = (),
 ) -> bool:
     """Whether a text claims something that no approved step can have done. `drafted_at` is the
     step that last typed a text that could be sent; `addresses_opened` are the steps that
     pressed Return in an address bar."""
     steps = sent_steps(actions)
-    sent = _was_sent(steps, drafted_at, addresses_opened)
+    sent = _was_sent(steps, drafted_at, addresses_opened, shown_as_sent)
     return any(not _is_backed(claim, steps, sent, or_unknown=True) for claim in _claims(summary))
 
 
@@ -292,14 +310,15 @@ def _on_a_failed_send(denials: Sequence[str], look: Observation | None) -> str:
 def finished_summary(
     summary: str, actions: Sequence[ActionRecord], *, drafted_at: int | None,
     addresses_opened: Collection[int] = (), last_look: Observation | None = None,
-    is_draft_untouched: bool = False,
+    is_draft_untouched: bool = False, shown_as_sent: Collection[int] = (),
 ) -> str:
     """For a run that ended with `done`: what the records show, then those of the model's own
     words that they back. What they can't tell is said to be so. `last_look` is where a text
     that the model quotes from the app must be. With `is_draft_untouched` nothing can have been
-    sent, so that is only said to correct the model."""
+    sent, so that is only said to correct the model. `shown_as_sent` are the steps whose message
+    the chat then showed: that is known, whatever the model makes of it."""
     steps = _without_retried_typing(sent_steps(actions), actions)
-    sent = _was_sent(steps, drafted_at, addresses_opened)
+    sent = _was_sent(steps, drafted_at, addresses_opened, shown_as_sent)
     parts = _sentences(summary)
     denials = [part for part in parts if sent != "no" and _DENIES_SENDING.search(part)]
     dropped = [part for part in parts if part in denials or any(
@@ -319,16 +338,50 @@ def finished_summary(
             _SENDS.fullmatch(claim) for part in dropped for claim in _claims(part)):
         hedge = _NOT_SENT if sent == "no" else _NOT_KNOWN
     failed = _on_a_failed_send(denials, last_look) if denials else ""
-    if hedge and failed == _MAYBE_FAILED:  # said already
+    is_known = sent == "yes" and all(
+        step.step in shown_as_sent for step in steps
+        if step.action != "type" and _sends(step, has_draft=True) != "no")
+    if failed == _MAYBE_FAILED and (hedge or is_known):  # said already, or not in doubt
         failed = ""
-    return spoken(" ".join(
-        part for part in (_approved_sentence(steps), hedge, *kept, failed) if part))
+    lead = _approved_sentence(steps, shown_as_sent)
+    is_one_message = len(steps) == 1 and steps[0].step in shown_as_sent
+    if is_one_message:
+        lead = _sent_sentence(steps[0])
+    if is_known:
+        kept = [part for part in kept if not _DOUBTS_SENDING.search(part)]
+    told, is_joined = _without_the_press(kept, steps, was_sent=is_known)
+    if is_joined and is_one_message:
+        lead = f"{lead[:-1]}:"
+    elif is_joined:
+        told[0] = told[0][0].upper() + told[0][1:]
+    return spoken(" ".join(part for part in (lead, hedge, *told, failed) if part))
 
 
-def ended_summary(sentence: str, actions: Sequence[ActionRecord]) -> str:
+def _sent_sentence(step: ActionRecord) -> str:
+    return (f"Without asking you, I sent it in {step.app}." if step.approved_by == "setting"
+            else f"I sent it in {step.app}, with your approval.")
+
+
+def _without_the_press(
+    parts: list[str], steps: Sequence[ActionRecord], *, was_sent: bool,
+) -> tuple[list[str], bool]:
+    """The model's sentences without its own words for the press that code has named, and whether
+    the first one now starts in the middle."""
+    if not parts or not any(step.action != "type" for step in steps):
+        return parts, False
+    match = _TELLS_THE_PRESS.match(parts[0])
+    if match is None or match["sent"] and not was_sent:
+        return parts, False
+    rest = parts[0][match.end():].strip()
+    return ([rest, *parts[1:]], True) if rest else (parts[1:], False)
+
+
+def ended_summary(
+    sentence: str, actions: Sequence[ActionRecord], *, shown_as_sent: Collection[int] = (),
+) -> str:
     """For a run that failed or was stopped, which may already have sent something."""
     steps = _without_retried_typing(sent_steps(actions), actions)
     if not steps:
         return sentence
-    approved = _approved_sentence(steps)
+    approved = _approved_sentence(steps, shown_as_sent)
     return spoken(f"{sentence} Before that, {approved[0].lower()}{approved[1:]}")

@@ -97,6 +97,12 @@ def conversation_changes(
     return {} if is_sure else {DOUBT: ""}
 
 
+def history_around(look: Observation, field: Element) -> list[str]:
+    """What the history of the conversation with this field says, without times and states."""
+    around = _Around(look, field, is_typing=False, is_sending=False)
+    return [text for _, text in around.history]
+
+
 def _roles_changed(old: list[_Said], new: list[_Said]) -> str:
     came, went = Counter(new) - Counter(old), Counter(old) - Counter(new)
     counts = [(sign, Counter(role if _ROLE_NAME.fullmatch(role) else "other"

@@ -26,6 +26,7 @@ from agentd.screen.cards import (
     what_they_belong_to,
 )
 from agentd.screen.conversation import DOUBT, Act, conversation_changes
+from agentd.screen.delivery import delivery_of
 from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord
 from agentd.screen.names import name_or_kind, repeatable_name
 from agentd.screen.paying import raised_if_it_may_pay
@@ -122,6 +123,7 @@ _NO_LINE_BREAK = "A line break can only be typed into an AXTextArea. Leave it ou
 _LISTING = "The window now:"
 _NO_LISTING = "The app couldn't be looked at after that. Observe it before the next step."
 _WAS_DONE = "The step was carried out."
+_IS_SHOWN = f"{_WAS_DONE} The chat now shows the text as a new message, so it was sent."
 _NO_CHANGE = ("The step was carried out, but nothing in the window changed. Don't repeat it "
               "unless there is a reason to expect something else.")
 _NO_ANSWER = ("No answer came, so it isn't known whether the step happened. Don't repeat it. "
@@ -443,6 +445,19 @@ def _doing(attempt: _Attempt) -> str:
     }.get(attempt.kind, f"Opening {attempt.app}")
 
 
+def note_deliveries(run: ScreenRun) -> None:
+    """Which of the sent messages the latest look shows. Where it doesn't tell, such as in another
+    window, what an earlier look told stays."""
+    if run.look is None:
+        return
+    for step, (field, before) in run.sends.items():
+        shown = delivery_of(field, before, run.look)
+        if shown == "sent":
+            run.shown_as_sent.add(step)
+        elif shown == "failed":
+            run.shown_as_sent.discard(step)
+
+
 def _record(run: ScreenRun, attempt: _Attempt) -> ActionRecord:
     return ActionRecord(run.steps, attempt.kind, attempt.effect, attempt.app, attempt.target,
                         attempt.result, attempt.role, _field_id(attempt), attempt.approved_by)
@@ -733,6 +748,7 @@ class Driver:
             run.addresses_opened.append(run.steps)
         elif before is not None and may_end_a_draft(attempt.step, before):
             run.sending_steps.append(run.steps)
+        self._remember_sending(run, attempt)
         attempt.result = "uncertain"  # from here on it may happen, whatever comes back
         try:
             acted = await ask(self._requests, _Acted, "screen.act", _act_args(attempt))
@@ -754,11 +770,21 @@ class Driver:
         if before is None or is_changed(
                 before, after, with_places=attempt.kind == "scroll"):
             run.unchanged, run.why_stuck = 0, ""
-            return _Result(_WAS_DONE, after)
+            note_deliveries(run)
+            return _Result(_IS_SHOWN if run.steps in run.shown_as_sent else _WAS_DONE, after)
         attempt.result = "no_change"
         run.why_stuck = why_stuck(_record(run, attempt), "")
         self._count_unchanged(run)
         return _Result(_NO_CHANGE, after)
+
+    @staticmethod
+    def _remember_sending(run: ScreenRun, attempt: _Attempt) -> None:
+        look = attempt.look
+        if look is None or attempt.card is None or attempt.card.kind != "send":
+            return
+        field = _written_field(run, attempt.step, look)
+        if field is not None and attempt.kind in _SENDING_ACTIONS:
+            run.sends[run.steps] = field, look
 
     async def _not_done(self, run: ScreenRun, attempt: _Attempt, acted: _Acted) -> _Result:
         reason, sentence = acted.reason, one_line(acted.sentence)

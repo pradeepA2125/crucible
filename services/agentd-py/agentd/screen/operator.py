@@ -23,7 +23,7 @@ from agentd.providers.plan_access import describe_access_stop, find_access_stop
 from agentd.providers.side_calls import record_usage
 from agentd.reasoning.react_common import accepts_kwarg
 from agentd.screen.asked_for import was_asked_for
-from agentd.screen.driving import ApprovalGate, Driver
+from agentd.screen.driving import ApprovalGate, Driver, note_deliveries
 from agentd.screen.names import name_or_kind
 from agentd.screen.prompts import (
     ACTING_STEPS,
@@ -174,13 +174,16 @@ class ScreenOperator:
         except asyncio.CancelledError:
             state, sentence = "stopped", STOPPED_WHILE_ACTING
         else:
+            note_deliveries(run)
             return ScreenOutcome("done", finished_summary(
                 with_reason(summary, run.why_stuck), run.actions, drafted_at=run.drafted_at,
                 addresses_opened=run.addresses_opened, last_look=run.look,
-                is_draft_untouched=run.is_draft_untouched), run.steps)
+                is_draft_untouched=run.is_draft_untouched,
+                shown_as_sent=run.shown_as_sent), run.steps)
         finally:
             await self._driver.switch_off()
-        return ScreenOutcome(state, ended_summary(sentence, run.actions), run.steps)
+        return ScreenOutcome(state, ended_summary(
+            sentence, run.actions, shown_as_sent=run.shown_as_sent), run.steps)
 
     def _steps_allowed(self, run: ScreenRun) -> int:
         return _MAX_STEPS[run.mode] if self._max_steps is None else self._max_steps
@@ -211,7 +214,8 @@ class ScreenOperator:
                 or run.steps >= self._steps_allowed(run)
                 or not is_unbacked_claim(
                     str(reply["summary"]), run.actions, drafted_at=run.drafted_at,
-                    addresses_opened=run.addresses_opened)):
+                    addresses_opened=run.addresses_opened,
+                    shown_as_sent=run.shown_as_sent)):
             return True
         run.was_claim_corrected = True
         run.record(reply, "done", CLAIM_CORRECTION)
