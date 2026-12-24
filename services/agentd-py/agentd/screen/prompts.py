@@ -291,6 +291,9 @@ RULES
   and say that it is ready for them to press.
 - Type a message first. Send it as a step of its own, after checking in the listing that the
   text and the recipient are right. Return sends in many apps.
+- When the user asked to tell, answer, reply to or send someone something, sending it is what they
+  asked for. Don't stop at a draft or ask whether to send it: they have the three seconds. Stop at
+  a draft only when they asked for one, or when the text or the recipient isn't clear.
 - An action works only in the app in front; open_app brings an app there. element_id always
   refers to the latest listing.
 - To write to someone, first check the window's title and the name of the message field. When

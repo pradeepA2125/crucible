@@ -29,7 +29,7 @@ _DRAFT_ITSELF = "That text was not sent, as far as I can tell."
 _DRAFT_BEFORE = "The text I typed was not sent, as far as I can tell."
 _DRAFT_UNKNOWN = "I can't tell whether the text I typed was sent."
 _NOT_KNOWN = "I can't tell whether anything was sent."
-_CHECK_IT = "I can't see it in the chat yet, so please check that it went out."
+_CHECK_IT = "I can't see yet whether it went out, so please check."
 _NOT_SENT = "As far as I can tell, nothing was sent."
 CLAIM_CORRECTION = (
     "Not finished yet: your summary can be heard as if something was sent, posted, shared, "
@@ -290,7 +290,9 @@ def finished_summary(
     hedge = ""
     if drafted_at is not None:
         hedge = _on_the_draft(steps, drafted_at, sent)
-        if is_draft_untouched and hedge == _DRAFT_ITSELF and not dropped:
+        # Said of a list that got an item, it only puzzles: nobody spoke of sending.
+        if (hedge == _DRAFT_ITSELF and not dropped
+                and (is_draft_untouched or not says_not_sent(summary) and kept)):
             hedge = ""
     elif sent != "yes" and any(
             _SENDS.fullmatch(claim) for part in dropped for claim in _claims(part)):

@@ -24,7 +24,7 @@ from agentd.screen.summary import claims_effect, finished_summary, is_unbacked_c
 
 Step = dict[str, object]
 Look = dict[str, object]
-CHECK = "I can't see it in the chat yet, so please check that it went out."
+CHECK = "I can't see yet whether it went out, so please check."
 DRAFT = "Lunch at noon tomorrow"
 
 

@@ -284,8 +284,8 @@ async def test_a_message_is_typed_announced_and_sent(
             view = await session.ended()
             await _until(lambda: app.strip[-1] == ("idle", ""))
     assert view["state"] == "done"
-    assert view["summary"] == "I pressed “Send” in Slack. I can't see it in the chat yet, so " \
-        "please check that it went out. Anna knows."
+    assert view["summary"] == "I pressed “Send” in Slack. I can't see yet whether " \
+        "it went out, so please check. Anna knows."
     assert app.ops_but_looks == ["drive on", "act", "presence", "presence", "act", "drive off"]
     # The strip goes last, so nothing of this run stays on the screen.
     assert app.handled[-1][0] == "screen.status"
@@ -378,8 +378,8 @@ async def test_a_crash_after_a_message_does_not_hide_it(
         view = await session.ended()
     assert (view["state"], view["summary"]) == (
         "failed", "Something went wrong while I was working in your apps. Before that, I pressed "
-                  "“Send” in Slack. I can't see it in the chat yet, so please check that it went "
-                  "out.")
+                  "“Send” in Slack. I can't see yet whether it went out, so "
+                  "please check.")
 
 
 @pytest.mark.asyncio
