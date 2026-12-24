@@ -27,7 +27,8 @@ ITEM_ROLES = _LIST_ROW_ROLES | {"AXGroup", "AXCell"}
 LIST_ROLES = frozenset({"AXTable", "AXOutline", "AXList", "AXGrid", "AXBrowser"})
 _ATTACHMENT = "\ufffc"  # stands in a value for something that isn't text
 _TAKEN = "\0"
-_LEADING_UNREAD = re.compile(r"^\(\d+\) ")
+# "(2) Chatter" and "Inbox (103,499) - ann@example.com"
+_LEADING_UNREAD = re.compile(r"^\(\d[\d.,]*\) |(?<=^Inbox) \(\d[\d.,]*\)(?= - )")
 _NEW_ITEMS = re.compile(r" - \d+ new items?(?= - |$)")
 _EDGE = 1.0  # points neighbours may overlap, or an element stick out of the one it is in
 

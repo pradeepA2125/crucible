@@ -34,6 +34,12 @@ def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", ())
 
 
+@pytest.fixture(autouse=True)
+def _who_gets_it_is_not_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only then everything around the field counts. When it is known: test_screen_same_message."""
+    monkeypatch.setattr("agentd.screen.driving.who_gets_it", lambda _look, _field: frozenset())
+
+
 DRAFT, NEW = "Lunch at one?", "Lunch at noon?"
 MESSAGES = tuple(f"Message number {at} about the garden" for at in range(12))
 OTHERS = tuple(f"Another chat, line {at}, about boats" for at in range(12))

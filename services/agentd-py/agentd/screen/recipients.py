@@ -48,6 +48,7 @@ _MYSELF = frozenset("me myself mir mich moi mí mim io".split())
 _SEPARATORS = re.compile(
     r"[,;&+/|•·\n、，；]|\s(?:[-–—]|and|und|et|y|e|or|with|mit|avec|con|com|in)\s", re.IGNORECASE)
 _WORKSPACE = re.compile(r"\(([^()]*)\)(?:\s[-–—]\s.*)?$")
+_KIND_OF_CHAT = re.compile(r"\s\((?:dm|group dm|channel|private channel)\)", re.IGNORECASE)
 _REPLY_WORDS = frozenset((
     "reply comment thread antwort antworten kommentar kommentieren répondre commenter responder "
     "comentar rispondi rispondere commenta").split())
@@ -100,6 +101,27 @@ def says_who_gets_it(look: Observation, field: Element) -> bool:
         return bool(_recipients(look, is_message=True))
     return bool(set(_words(field.label or "")) & _MESSAGE_WORDS
                 and _names(field.label or "") - _names(look.app.name))
+
+
+def who_gets_it(look: Observation, field: Element) -> frozenset[str]:
+    """The words that name who gets what is written in this field: from the fields for recipients,
+    the field's own label ("Message Priya") or a title that says what kind of chat it is ("Priya
+    (DM)"). Empty when none of them tells: a page's title alone can stay while its chat changes."""
+    named = [each for each in look.elements if is_editable(each) and _holds_recipients(each)]
+    if named:
+        contents = [read_field(look, each) for each in named]
+        is_known = all(content.is_complete for content in contents)
+        return frozenset(_words(_plain(" ".join(content.text for content in contents)))
+                         if is_known else ())
+    words = set(_words(field.label or ""))
+    if words & _REPLY_WORDS:
+        return frozenset()  # which of several threads, this doesn't say
+    app = _names(look.app.name)
+    if words & _MESSAGE_WORDS and (in_label := _names(field.label or "") - app):
+        return frozenset(in_label)
+    title = one_line(without_unread_count(look.window.title or ""))
+    kind = _KIND_OF_CHAT.search(title)
+    return frozenset(_names(title[:kind.start()]) - app) if kind else frozenset()
 
 
 def _recipients(look: Observation, *, is_message: bool) -> list[str]:

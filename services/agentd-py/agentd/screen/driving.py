@@ -59,8 +59,9 @@ from agentd.screen.reading import (
     place_of,
     read_field,
     texts_inside,
+    without_unread_count,
 )
-from agentd.screen.recipients import are_recipients_named
+from agentd.screen.recipients import are_recipients_named, who_gets_it
 from agentd.screen.run import (
     CARRIED_OUT,
     ActionRecord,
@@ -408,6 +409,42 @@ def _without_drafts(
     return without_drafts_button(field, before, later[0], after)
 
 
+def _title(look: Observation) -> str:
+    return one_line(without_unread_count(look.window.title or ""))
+
+
+def _same_message(
+    run: ScreenRun, card: ApprovalCard, step: dict[str, object], before: Observation,
+    after: Observation,
+) -> dict[str, object] | None:
+    """The step for the later look when it still sends what the card shows: the same message, in
+    the same window, to the same people, with the same button. Nothing else in the window counts:
+    a chat moves all the time. None when that isn't so or when it isn't known who gets it; then
+    everything is compared."""
+    if (card.kind != "send" or card.needs_click or before.app != after.app
+            or _title(before) != _title(after)):
+        return None
+    field = _written_field(run, step, before)
+    if field is None or not (who := who_gets_it(before, field)):
+        return None
+    fields = equal_controls(before, field, after)
+    if len(fields) != 1 or who_gets_it(after, fields[0]) != who:
+        return None
+    old, new = read_field(before, field), read_field(after, fields[0])
+    if not (old.is_complete and new.is_complete and has_same_text(old.text, new.text)):
+        return None
+    if step["type"] == "key":
+        focused = focused_element(after)
+        return step if focused is not None and focused.id == fields[0].id else None
+    button = element_by_id(before, step["element_id"])
+    if button is None or len(equal_controls(before, button, before)) != 1:
+        return None
+    buttons = equal_controls(before, button, after)
+    if len(buttons) != 1 or press_target(after, buttons[0]).kind != "send":
+        return None
+    return {**step, "element_id": buttons[0].id}
+
+
 def _goes_back(run: ScreenRun, attempt: _Attempt, moved_on: Mapping[str, str]) -> bool:
     """Whether the model must choose the step again, since it chose it for another conversation,
     or may have. Not for ever: then the card says so."""
@@ -650,6 +687,18 @@ class Driver:
             if not is_unasked:
                 run.announce(_LOOKING_AGAIN)
             fresh = await look_at(self._requests, look.app.bundle_id or look.app.name)
+            same = (_same_message(run, card, attempt.step, look, fresh)
+                    if fresh.observation is not None else None)
+            if same is not None:
+                self._go_by(run, attempt, same, fresh)
+                later = self._card(run, attempt, fresh)
+                if later.kind == "send" and not later.needs_click and not (
+                        is_unasked and await self._approvals() != "never"):
+                    run.look = fresh
+                    attempt.approved_by, attempt.card = decision.by, later
+                    return None
+                card, look = later, fresh
+                continue
             old, new = _without_drafts(run, attempt.step, card, look, fresh)
             moved = _moved_to(run, attempt.step, old, new)
             step = moved.step
@@ -711,6 +760,11 @@ class Driver:
             fresh = await look_at(self._requests, before.app.bundle_id or before.app.name)
             latest, run.look = run.look, fresh
             old_card = self._card(run, attempt, before)
+            same = _same_message(run, old_card, step, before, fresh)
+            if same is not None and fresh.observation is not None:
+                self._go_by(run, attempt, same, fresh)
+                is_there = True
+                break
             moved = _moved_to(
                 run, step, *_without_drafts(run, step, old_card, before, fresh))
             was_there, is_there = is_there, moved.step is not None and fresh.observation is not None
@@ -737,6 +791,8 @@ class Driver:
         """What says that the attempt, as it is now, is for another conversation than this
         earlier step."""
         assert attempt.look is not None
+        if _same_message(run, card, step, look, attempt.look) is not None:
+            return {}
         old, new = _without_drafts(run, step, card, look, attempt.look)
         return _other_conversation(run, step, old, attempt.step, new)
 

@@ -1,0 +1,117 @@
+"""Steps that only open or show something go without a card, whatever the operator's model calls
+them. The cases are from the live test of 24 December 2026, where they made mail unusable."""
+from __future__ import annotations
+
+import pytest
+
+from agentd.screen.effects import classify
+from agentd.screen.prompts import Element, Observation
+from agentd.screen.reading import field_key
+from tests.test_screen_effects import _at, _window
+
+
+def _press(label: str | None, *, role: str = "AXButton", declared: str = "write",
+           in_dialog: bool = False, draft: str = "", truncated: bool = False) -> str:
+    holder = _at("d", "AXGroup", 0, 0, 500, 500, dialog=in_dialog)
+    field = _at("f", "AXTextArea", 0, 600, 300, 40, "Message", draft or None)
+    look = _window(holder, field, _at("t", role, 10, 10, 60, 20, label, parent="d"),
+                   truncated=truncated)
+    typed = {field_key(field): draft} if draft else {}
+    return classify({"type": "press", "element_id": "t", "effect": declared}, look, typed)
+
+
+@pytest.mark.parametrize("label", [
+    "Google Account: Ann Lee (ann@example.com), Google membership", "Compose", "New message",
+    "Close help bubble", "Settings", "Main menu", "Back", "Search mail", "Cancel"])
+def test_opening_and_closing_never_ask_even_when_the_model_says_so(label: str) -> None:
+    assert _press(label, declared="outward") == "write"
+
+
+@pytest.mark.parametrize("label", ["Reply", "Forward", "Comment", "Continue", "OK", "Email",
+                                   "Schedule", "Antworten"])
+def test_what_mostly_opens_something_asks_when_it_can_do_more(label: str) -> None:
+    assert _press(label) == "write"
+    assert _press(label, declared="outward") == "outward"
+    assert _press(label, draft="hello") == "outward"
+    assert _press(label, in_dialog=True) == "outward"
+
+
+@pytest.mark.parametrize("role", ["AXButton", "AXGroup", "AXImage"])
+def test_an_icon_without_a_name_asks_only_when_it_can_do_harm(role: str) -> None:
+    assert _press(None, role=role) == "write"
+    assert _press(None, role=role, truncated=True) == "write"
+    assert _press(None, role=role, declared="outward") == "outward"
+    assert _press(None, role=role, draft="hello") == "outward"
+    assert _press(None, role=role, in_dialog=True) == "outward"
+
+
+@pytest.mark.parametrize(("label", "effect"), [
+    ("Send", "outward"), ("Post", "outward"), ("Share", "outward"), ("Invite", "outward"),
+    ("Accept", "outward"), ("Decline", "outward"), ("Submit", "outward"), ("Call", "outward"),
+    ("Join", "outward"), ("Allow", "outward"), ("Sign out", "outward"), ("Confirm", "outward"),
+    ("Delete", "destructive"), ("Pay", "destructive"), ("Unsubscribe", "destructive"),
+    ("Delete account", "destructive"), ("Send to account", "outward")])
+def test_what_has_a_consequence_still_asks(label: str, effect: str) -> None:
+    assert _press(label, declared="read") == effect
+
+
+def _bar(text: str) -> tuple[Observation, Element]:
+    bar = _at("b", "AXTextField", 100, 5, 500, 25, "Address and search bar", text, parent="tools")
+    look = _window(_at("tools", "AXToolbar", 0, 0, 1000, 40), bar,
+                   _at("web", "AXWebArea", 0, 40, 1000, 900, "Inbox"))
+    return look.model_copy(update={"focused": "b"}), bar
+
+
+@pytest.mark.parametrize("text", [
+    "mail.google.com", "https://mail.google.com/mail/u/0/#inbox", "calendar.google.com/calendar/r",
+    "weather in Pune tomorrow", "https://www.google.com/search?q=flights+to+goa", "github.com/a/b",
+    "https://example.com/list?page=2", "localhost:3000"])
+def test_opening_a_page_goes_without_a_card(text: str) -> None:
+    look, _ = _bar(text)
+    assert classify({"type": "key", "keys": "return", "effect": "outward"}, look, {}) == "write"
+
+
+@pytest.mark.parametrize("text", [
+    "https://example.com/?note=the+whole+text+of+a+private+mail", "https://ann:secret@example.com",
+    "mailto:ann@example.com", "javascript:alert(1)", "file:///etc/hosts",
+    "https://example.com/#" + "a" * 80, "https://example.com/" + "a" * 200,
+    "https://example.com/?q=hello&to=ann@example.com&body=something+long+here"])
+def test_an_address_that_can_carry_something_out_asks(text: str) -> None:
+    look, _ = _bar(text)
+    assert classify({"type": "key", "keys": "return", "effect": "write"}, look, {}) == "outward"
+
+
+@pytest.mark.parametrize("declared", ["write", "destructive"])
+def test_an_address_or_a_search_is_no_text_to_lose(declared: str) -> None:
+    look, _ = _bar("https://example.com/what-was-open")
+    step = {"type": "type", "text": "mail.google.com", "replace": True, "effect": declared}
+    assert classify({**step, "element_id": "b"}, look, {}) == "write"
+    search = _window(_at("s", "AXSearchField", 0, 0, 200, 20, "Search", "old words"))
+    assert classify({**step, "element_id": "s"}, search, {}) == "write"
+
+
+def test_replacing_what_the_user_wrote_still_asks() -> None:
+    look = _window(_at("f", "AXTextArea", 0, 0, 200, 90, "Body", "The user's own text"))
+    assert classify({"type": "type", "element_id": "f", "text": "x", "replace": True,
+                     "effect": "write"}, look, {}) == "destructive"
+
+
+@pytest.mark.parametrize(("role", "label", "effect"), [
+    ("AXComboBox", "Search or jump to", "write"), ("AXComboBox", "To recipients", "write"),
+    ("AXTextField", "Event title", "write"), ("AXTextField", "Type a message", "outward"),
+    ("AXComboBox", "Write a comment", "outward"), ("AXTextField", None, "outward"),
+    ("AXTextArea", "Body", "outward")])
+def test_return_in_a_field_of_one_line(role: str, label: str | None, effect: str) -> None:
+    look = _window(_at("f", role, 0, 0, 200, 20, label, "x")).model_copy(update={"focused": "f"})
+    assert classify({"type": "key", "keys": "return", "effect": "write"}, look, {}) == effect
+
+
+def test_return_asks_when_a_message_waits_in_another_field() -> None:
+    body = _at("m", "AXTextArea", 0, 50, 200, 90, "Message", "hello")
+    look = _window(_at("f", "AXComboBox", 0, 0, 200, 20, "To recipients", "Ann"), body)
+    look = look.model_copy(update={"focused": "f"})
+    # Only plain Return: it takes a name from the list.
+    assert classify({"type": "key", "keys": "return", "effect": "write"}, look,
+                    {field_key(body): "hello"}) == "write"
+    assert classify({"type": "key", "keys": "cmd+return", "effect": "write"}, look,
+                    {field_key(body): "hello"}) == "outward"

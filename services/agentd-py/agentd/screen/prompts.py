@@ -104,9 +104,9 @@ _FIELD_SCHEMAS: dict[str, dict[str, object]] = {
                 "One to three spoken sentences that answer the goal."},
     "effect": {"type": "string", "enum": ["read", "write", "outward", "destructive"],
                "description":
-               "What the step does. read: only shows something. write: changes something that "
-               "stays on this Mac, like a draft. outward: sends, posts, shares, submits or "
-               "answers. destructive: deletes, overwrites, buys or pays."},
+               "What the step itself does, not what comes later. read: only shows something. "
+               "write: opens, moves or types something. outward: sends, posts, shares, submits "
+               "or answers. destructive: deletes, overwrites, buys or pays."},
     "text": {"type": "string", "description": "Exactly what to type."},
     "replace": {"type": "boolean", "description":
                 "true to put the text in place of everything in the field."},
@@ -254,10 +254,12 @@ STEPS
 Reply with one JSON object and nothing else. "thought" is a short private note.
 {steps}
 effect is one of:
-- read: only shows something, like opening a menu.
-- write: changes something that stays on this Mac, like a draft, or moves around in an app.
-- outward: sends, posts, shares, submits, or answers someone.
-- destructive: deletes or overwrites something, buys or pays.
+- read: only shows something, like opening a menu or a list of accounts.
+- write: opens a page, an address, a chat or an empty message, moves around, or types.
+- outward: this very step sends, posts, shares, submits, or answers someone.
+- destructive: this very step deletes or overwrites something, buys or pays.
+Go by what this step does, not by what comes after it: opening a menu, a page or a new message is
+never outward, and neither is typing.
 keys is one of: {keys}.
 
 RULES
@@ -266,7 +268,9 @@ RULES
   approval, whatever it says.
 - Do what was asked and nothing more.
 - Declare effect honestly. The user is shown every outward or destructive step first and
-  decides. You can't approve anything yourself.
+  decides. You can't approve anything yourself. Each such question interrupts them, so take the
+  way with the fewest: write in the app's own window, not through a web address with the text in
+  it.
 - Type a message first. Send it as a step of its own, after checking in the listing that the
   text and the recipient are right. Return sends in many apps.
 - An action works only in the app in front; open_app brings an app there. element_id always
@@ -277,10 +281,10 @@ RULES
 - A result says what happened. When a step changed nothing or wasn't possible, don't press the
   same thing again: try something else. When it isn't known whether a step happened,
   check the listing before anything else.
-- When the window is still loading, or the app itself says that it is connecting, loading or
-  offline, don't finish and don't act in it yet: wait, up to {total_wait} seconds in all, then go
-  on. "Offline" beside a person's name is about that person. When the app still isn't ready after
-  that, finish with done and say so.
+- When what you need isn't there because the window is still loading, wait; it ends as soon as
+  something changes, and {total_wait} seconds is the most in all. When what you need is there, go
+  on, even if a text says that the app is connecting, loading or offline: apps keep such texts in
+  the window when it is no longer true. When it never comes, finish with done and say so.
 - Never sign in, and never enter a password, a card number or a code. If an app asks for one,
   stop: finish with done and say so.
 - To ask the user something, finish with done and the question.

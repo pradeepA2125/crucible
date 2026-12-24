@@ -58,14 +58,14 @@ def _prompt(*, marked: bool = False) -> str:
 async def test_the_strip_names_the_app_it_waits_for(waits: list[float]) -> None:
     steps: list[str] = []
     await _run(_Model(_wait(2), _wait(2), _done()), _Mac(_chat()), steps=steps)
-    assert steps == ["Waiting for the app", "Waiting for Slack"] and waits == [2, 2]
+    assert steps == ["Waiting for the app", "Waiting for Slack"] and waits == [1, 1, 1]  # the first look ends the first one
 
 
 @pytest.mark.asyncio
 async def test_a_run_waits_thirty_seconds_in_all(waits: list[float]) -> None:
     model = _Model(OBSERVE, _wait(4), *[_wait()] * 7, _done("Slack wasn't ready."))
     outcome = await _run(model, _Mac(_chat()))
-    assert waits == [4, 5, 5, 5, 5, 5, 1]
+    assert waits == [1] * 30
     assert outcome.summary == "Slack wasn't ready."
     for call in (7, 8, 9):  # what it was told after the last second, and after asking for more
         assert ("no waiting time left" in _result(model, call)) is (call > 7)
@@ -96,10 +96,18 @@ async def test_a_pause_while_waiting_holds_the_next_step() -> None:
     assert user.pauses == 1
 
 
+@pytest.mark.asyncio
+async def test_waiting_ends_when_the_window_changes(waits: list[float]) -> None:
+    mac = _Mac(_chat(), _chat(), _chat("Hello"))
+    await _run(_Model(OBSERVE, _wait(5), _done()), mac)
+    assert waits == [1, 1]
+
+
 def test_the_prompt_says_when_to_wait() -> None:
     prompt = _prompt()
-    assert "the app itself says that it is connecting, loading or offline" in prompt
-    assert "30 seconds in all" in prompt
+    assert "When what you need isn't there because the window is still loading, wait" in prompt
+    assert "even if a text says that the app is connecting, loading or offline" in prompt
+    assert "30 seconds is the most in all" in prompt
 
 
 # ------------------------------------------------------------------ what the goal is for

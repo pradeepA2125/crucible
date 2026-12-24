@@ -33,6 +33,7 @@ from agentd.screen.prompts import (
     UNKNOWN_ELEMENT,
     UNREADABLE_REPLY,
     AppList,
+    Observation,
     ScreenMode,
     build_step_payload,
     render_apps,
@@ -51,6 +52,7 @@ from agentd.screen.run import (
     StepsSoFar,
     UnusableReply,
     ask,
+    is_changed,
     look_at,
     untrusted,
 )
@@ -67,6 +69,7 @@ from agentd.trust.config import is_injection_defense_enabled
 logger = logging.getLogger(__name__)
 
 CLEAR_TIMEOUT_SEC = 2.0
+WAIT_LOOK_SEC = 1.0  # while waiting, a look this often
 _MAX_UNUSABLE_REPLIES = 3
 _MAX_STEPS: dict[ScreenMode, int] = {"read": 20, "guide": 20, "drive": 40}
 
@@ -305,13 +308,24 @@ class ScreenOperator:
     async def _wait(self, run: ScreenRun, reply: dict[str, object]) -> str:
         app = run.look.app if run.look is not None else None
         run.announce(f"Waiting for {app.name if app else 'the app'}")
-        seconds = min(float(str(reply["seconds"])), MAX_TOTAL_WAIT_SEC - run.waited)
-        run.waited += seconds
-        await asyncio.sleep(seconds)
-        return await self._listing(run, (app.bundle_id or app.name) if app else "")
+        name = (app.bundle_id or app.name) if app else ""
+        before, look = run.look, None
+        left = min(float(str(reply["seconds"])), MAX_TOTAL_WAIT_SEC - run.waited)
+        while left > 0:
+            pause = min(WAIT_LOOK_SEC, left)
+            await asyncio.sleep(pause)
+            run.waited += pause
+            left -= pause
+            look = await look_at(self._requests, name)
+            if before is None or is_changed(before, look):
+                break
+        return self._listed(run, look or await look_at(self._requests, name), name)
 
     async def _listing(self, run: ScreenRun, app: str) -> str:
-        look = await look_at(self._requests, app)
+        return self._listed(run, await look_at(self._requests, app), app)
+
+    @staticmethod
+    def _listed(run: ScreenRun, look: Observation, app: str) -> str:
         run.saw(look)
         return untrusted("observe", {"app": app} if app else {},
                          render_observation(look, for_acting=run.mode == "drive"))

@@ -8,6 +8,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Literal
+from urllib.parse import parse_qsl, urlsplit
 
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
@@ -49,20 +50,23 @@ _OUTWARD = LabelRule("outward", "other")
 _BUY = LabelRule("destructive", "buy")
 _DELETE = LabelRule("destructive", "delete")
 _DESTRUCTIVE = LabelRule("destructive", "other")
+# Mostly it only opens a page, a form or a draft: see `_as_it_is_here`.
+_OPENING = LabelRule("write", "other")
 # Which rule wins when a label matches several, strongest first.
-_PRECEDENCE = (_BUY, _DELETE, _DESTRUCTIVE, _SEND, _SHARE, _OUTWARD)
+_PRECEDENCE = (_BUY, _DELETE, _DESTRUCTIVE, _SEND, _SHARE, _OUTWARD, _OPENING)
 
 # The one place that says what a word on a control means: its effect and its card.
 _RULES_BY_WORDS: dict[LabelRule, tuple[str, ...]] = {
     _SEND: ("send", "post", "resend", "tweet"),
     _SHARE: ("share", "invite", "publish", "repost", "retweet", "airdrop", "make public"),
-    # "Reply" and "Forward" often only open a draft, and "Submit" may be any form, so the card
-    # names the button instead of calling it a message.
-    _OUTWARD: ("reply", "submit", "forward", "confirm", "accept", "decline", "maybe", "rsvp",
-               "call", "join", "subscribe", "book", "comment", "ok", "okay", "yes", "continue",
+    _OPENING: ("reply", "forward", "comment", "ok", "okay", "yes", "continue", "email",
+               "schedule"),
+    # "Submit" may be any form, so the card names the button instead of calling it a message.
+    _OUTWARD: ("submit", "confirm", "accept", "decline", "maybe", "rsvp",
+               "call", "join", "subscribe", "book",
                "agree", "allow", "approve", "sign", "authorize", "authorise", "reserve",
-               "dial", "facetime", "email", "merge", "deploy", "release", "follow", "unfollow",
-               "connect", "answer", "hang up", "create event", "schedule", "add to cart",
+               "dial", "facetime", "merge", "deploy", "release", "follow", "unfollow",
+               "connect", "answer", "hang up", "create event", "add to cart",
                "log out", "sign out", "place your order", "trial", "try for free", "try it free",
                "renew", "send money", "become a member"),
     _BUY: ("buy", "pay", "payment", "purchase", "transfer", "order", "checkout", "donate",
@@ -85,9 +89,9 @@ _FOREIGN_RULES: dict[LabelRule, tuple[str, ...]] = {
              "partager", "publier",
              "compartir", "publicar", "compartilhar", "partilhar",
              "condividi", "condividere", "pubblica", "pubblicare"),
-    _OUTWARD: ("antworten", "allen antworten", "répondre", "responder", "rispondi",
-               "rispondere",
-               "zahlungspflichtig", "kostenpflichtig", "buchen", "reservieren", "abonnieren",
+    _OPENING: ("antworten", "allen antworten", "répondre", "responder", "rispondi",
+               "rispondere"),
+    _OUTWARD: ("zahlungspflichtig", "kostenpflichtig", "buchen", "reservieren", "abonnieren",
                "réserver", "s'abonner", "reservar", "suscribirse", "assinar", "prenota",
                "abbonati"),
     _BUY: ("kaufen", "bezahlen", "jetzt zahlen", "bestellen",
@@ -184,6 +188,20 @@ _FORMATTING_WORDS = frozenset((
 _SHORTCUT = re.compile(
     r"\((?=[^()]*(?:[⌘⇧⌥⌃↩⏎]|\b(?:ctrl|cmd|alt|shift|option|enter)\b))"
     r"(?:[⌘⇧⌥⌃↩⏎+\s]|\b(?:ctrl|cmd|alt|shift|option|enter|return|\w)\b)*\)\s*$", re.IGNORECASE)
+
+# With one of these in its name, and no word that asks, a button only opens or closes something.
+_OPENING_WORDS = frozenset((
+    "compose close cancel back menu account profile settings preferences search more options "
+    "inbox home help expand collapse tab filter sort view show new").split())
+# A field of one line called by one of these can send what is typed with Return.
+_SENDING_FIELD_WORDS = frozenset((
+    "message comment reply post chat say tweet nachricht kommentar antwort message commentaire "
+    "mensaje comentario mensagem comentário messaggio commento").split())
+_SEARCH_PARAMETERS = frozenset(("q", "query", "search", "search_query", "k", "p"))
+_MAX_ADDRESS_CHARS = 180
+_MAX_PARAMETER_CHARS = 20  # of all the values together
+_MAX_FRAGMENT_CHARS = 40
+_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*:(?!\d)", re.IGNORECASE)  # "localhost:3000" has a port
 
 _FILE_NAME = re.compile(r".{0,60}\S\.[a-z][a-z0-9]{1,4}", re.IGNORECASE)
 
@@ -467,11 +485,29 @@ def _own_target(observation: Observation, element: Element) -> PressTarget:
         return PressTarget(element, "write", names[0] if names else None)
     ruled = _own_targets(observation, element)
     if ruled:
-        return max(ruled, key=lambda target: target.strength)
+        return _as_it_is_here(observation, max(ruled, key=lambda target: target.strength))
     caption = names[0] if names else " ".join(_captions(observation, element)) or None
-    is_harmless = bool(names) or (
-        element.role in _HARMLESS_WITHOUT_NAME and not _is_wordless_text(element))
+    is_harmless = (not _is_unnamed(observation, element)
+                   or not _is_in_dialog(observation, element))
     return PressTarget(element, "write" if is_harmless else "outward", caption)
+
+
+def _is_unnamed(observation: Observation, element: Element) -> bool:
+    """Nothing says what a press on it does."""
+    return not control_names(element) and not (
+        element.role in _HARMLESS_WITHOUT_NAME and not _is_wordless_text(element))
+
+
+def _is_in_dialog(observation: Observation, element: Element) -> bool:
+    """There a button answers a question, such as whether to delete something."""
+    return any(holder.dialog or holder.role in ("AXSheet", "AXDialog")
+               for holder in elements_around(observation, element))
+
+
+def _as_it_is_here(observation: Observation, target: PressTarget) -> PressTarget:
+    if target.rule == _OPENING and _is_in_dialog(observation, target.element):
+        return replace(target, effect="outward", rule=_OUTWARD)
+    return target
 
 
 def _opens_as_a_whole(observation: Observation, element: Element) -> bool:
@@ -548,7 +584,11 @@ def _covers(element: Element, point: Point | None) -> bool:
 def _with_draft_open(observation: Observation, target: PressTarget) -> PressTarget:
     """A button that no rule knows can be "Send" in any language."""
     element = target.element
-    if target.effect != "write" or element.role not in _MAY_SEND_ROLES:
+    if target.effect != "write":
+        return target
+    if _is_unnamed(observation, element):
+        return replace(target, effect="outward")
+    if element.role not in _MAY_SEND_ROLES and target.rule != _OPENING:
         return target
     names = control_names(element) or _captions(observation, element)
     return target if all(map(_only_edits, names)) else replace(target, effect="outward")
@@ -576,12 +616,13 @@ def press_target(
         if has_draft and not _is_all_over(control, element):
             target = _with_draft_open(observation, target)
         targets.append(target)
-    for part in _parts_hit(observation, element):
-        targets.extend(_judged_names(part))
-    for holder in _holders(observation, element):
-        targets.extend(_own_targets(observation, holder))
+    others = [target for part in _parts_hit(observation, element)
+              for target in _judged_names(part)]
+    others += [target for holder in _holders(observation, element)
+               for target in _own_targets(observation, holder)]
+    targets += [_as_it_is_here(observation, target) for target in others]
     # Without a place, or in a listing that ended inside it, a control in it can't be ruled out.
-    if place_of(element) is None or may_miss_children(observation, element):
+    if has_draft and (place_of(element) is None or may_miss_children(observation, element)):
         targets.append(PressTarget(element, "outward", own.name))
     return max(targets, key=lambda target: target.strength)
 
@@ -662,6 +703,38 @@ def drafts_lost_by_reload(
             and _overwrite_effect(element, observation, typed) == "destructive"]
 
 
+def can_carry_something_out(address: str) -> bool:
+    """Whether opening it could hand over more than which page is wanted. What isn't an address
+    is a search. A path or a host name can hide something too: that isn't noticed."""
+    address = address.strip()
+    if " " in address and not _SCHEME.match(address):
+        return False
+    scheme = _SCHEME.match(address)
+    if scheme and scheme[0].casefold() not in ("http:", "https:"):
+        return True
+    try:
+        parts = urlsplit(address if scheme else f"https://{address}")
+        parameters = parse_qsl(parts.query, keep_blank_values=True)
+    except ValueError:
+        return True
+    is_search = len(parameters) == 1 and parameters[0][0].casefold() in _SEARCH_PARAMETERS
+    carried = 0 if is_search else sum(len(value) for _, value in parameters)
+    return ("@" in parts.netloc or len(address) > _MAX_ADDRESS_CHARS
+            or len(parts.fragment) > _MAX_FRAGMENT_CHARS or carried > _MAX_PARAMETER_CHARS)
+
+
+def _is_single_line(field: Element) -> bool:
+    """Whether plain Return in it takes an entry or ends the line, and sends no message."""
+    words = set(_words(field.label or ""))
+    return (field.role in ("AXTextField", "AXComboBox") and bool(words)
+            and not words & _SENDING_FIELD_WORDS)
+
+
+def _is_for_finding(observation: Observation, field: Element) -> bool:
+    """What is in it is no text of the user's: a search or an address."""
+    return field.role == SEARCH_FIELD_ROLE or is_address_bar(observation, field)
+
+
 def _key_effect(
     chord: Chord | None, observation: Observation, typed: Mapping[str, str], *,
     has_draft: bool,
@@ -670,6 +743,13 @@ def _key_effect(
     if chord is None or not chord.modifiers <= _COMMAND_SHIFT:
         return "outward"
     if chord.key == "return":
+        if focused is not None and is_address_bar(observation, focused):
+            text = read_field(observation, focused)
+            is_known = text.is_complete and bool(text.text.strip())
+            return ("write" if is_known and not can_carry_something_out(text.text)
+                    else "outward")
+        if focused is not None and not chord.modifiers and _is_single_line(focused):
+            return "write"
         if focused is None or is_editable(focused) or focused.role in _RETURN_IS_LOCAL:
             is_local = focused is not None and focused.role in _RETURN_IS_LOCAL
             return "write" if is_local else "outward"
@@ -689,8 +769,7 @@ def _key_effect(
             return "destructive"
         return press_target(observation, focused, has_draft=has_draft).effect
     if is_reload(chord):
-        is_losing = focused is None or drafts_lost_by_reload(observation, typed)
-        return "destructive" if is_losing else "write"
+        return "destructive" if drafts_lost_by_reload(observation, typed) else "write"
     is_harmless = (chord.key in _NAVIGATION_KEYS if not chord.modifiers
                    else "cmd" in chord.modifiers and chord.key in _COMMAND_KEYS)
     # ⇧⌘D sends in Mail; every other chord left here is one the helper doesn't know.
@@ -722,7 +801,33 @@ def _type_effect(
     step: Mapping[str, object], field: Element, observation: Observation,
     typed: Mapping[str, str],
 ) -> Effect:
-    return _overwrite_effect(field, observation, typed) if step.get("replace") else "write"
+    if not step.get("replace") or _is_for_finding(observation, field):
+        return "write"
+    return _overwrite_effect(field, observation, typed)
+
+
+def _is_known_to_be_harmless(
+    step: Mapping[str, object], observation: Observation, typed: Mapping[str, str],
+    draft_app: str | None,
+) -> bool:
+    """Where the code is sure, so that the model's own word doesn't raise it: a model calls
+    opening the account menu "outward"."""
+    kind = step.get("type")
+    if kind == "key":
+        focused, chord = focused_element(observation), parse_chord(step.get("keys"))
+        return chord is not None and (
+            not chord.modifiers and chord.key in _NAVIGATION_KEYS
+            or focused is not None and _is_for_finding(observation, focused))
+    element = element_by_id(observation, step.get("element_id"))
+    if element is None:
+        return False
+    if kind == "type" or is_editable(element):  # typing alone sends nothing
+        return True
+    names = control_names(element)
+    return (kind == "press" and not has_open_draft(observation, typed, draft_app)
+            and not _is_in_dialog(observation, element)
+            and any(not _OPENING_WORDS.isdisjoint(_words(name)) for name in names)
+            and press_target(observation, element).rule is None)
 
 
 def _judge(
@@ -754,6 +859,8 @@ def classify(
     for `has_open_draft`."""
     judged = _judge(step, observation, typed, draft_app)
     declared = step.get("effect")
-    if not isinstance(declared, str) or declared not in _RANKS:
+    if not isinstance(declared, str) or declared not in _RANKS or (
+            judged in ("read", "write")
+            and _is_known_to_be_harmless(step, observation, typed, draft_app)):
         return judged
     return _stronger(judged, _RANKS[declared][1])

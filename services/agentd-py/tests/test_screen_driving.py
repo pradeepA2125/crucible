@@ -1062,10 +1062,10 @@ async def test_opening_an_address_sends_no_draft() -> None:
     mac = _Mac(_browser("", FIELD, PAGE_SEND), drafted, typed, typed, _browser("x"))
     model = _Model(OBSERVE, _type(), _type("example.org", "a"), _key("return"),
                    _done("I sent it."), _done("I sent it."))
-    outcome = await _run(model, mac, _User(APPROVE))
-    assert outcome.summary == (
-        "With your approval I pressed “return” in Safari. The text I typed was not sent, as far "
-        "as I can tell.")
+    user = _User()
+    outcome = await _run(model, mac, user)
+    assert user.cards == []  # opening a page has no consequence
+    assert outcome.summary == "As far as I can tell, nothing was sent or deleted."
 
 
 @pytest.mark.asyncio
@@ -1509,10 +1509,11 @@ async def test_ordinary_work_after_typing_needs_no_card() -> None:
 
 @pytest.mark.asyncio
 async def test_return_in_an_address_bar_asks_about_the_address() -> None:
-    look = _browser("example.org/pay", {**FIELD, "value": "The user's draft"}, PAGE_SEND)
+    address = "example.org/?note=a+text+that+is+carried+along"
+    look = _browser(address, {**FIELD, "value": "The user's draft"}, PAGE_SEND)
     mac, user = _Mac(look), _User(REJECT)
     outcome = await _run(_Model(OBSERVE, _key("return")), mac, user)
     (card,) = user.cards
     assert (card.kind, card.title, card.approve, card.reject, card.content) == (
-        "other", "Open this address?", "Open it", "Don't open", ("example.org/pay",))
+        "other", "Open this address?", "Open it", "Don't open", (address,))
     assert mac.acts == [] and outcome.summary == "I left it as it was."

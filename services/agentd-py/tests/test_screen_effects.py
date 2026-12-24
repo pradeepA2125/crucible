@@ -105,12 +105,12 @@ ROW, CELL, TEXT, GROUP = "AXRow", "AXCell", "AXStaticText", "AXGroup"
 ASKING_LABELS: list[tuple[str, str, tuple[str, ...]]] = [
     (BUTTON, "outward", (
         "Send", "Send now", "SEND", "Re-send", "Resend", "Post", "Tweet", "Share", "Invite",
-        "Publish", "Repost", "Retweet", "AirDrop", "Make public", "Reply", "Submit", "Forward",
+        "Publish", "Repost", "Retweet", "AirDrop", "Make public", "Submit",
         "Confirm", "Accept", "Decline", "Maybe", "RSVP", "Call", "Join", "Subscribe", "Book",
-        "Comment", "OK", "Okay", "Yes", "Continue", "Agree", "Allow", "Approve", "Sign",
-        "Sign in", "Authorize", "Authorise app", "Reserve", "Dial", "FaceTime", "Email",
+        "Agree", "Allow", "Approve", "Sign",
+        "Sign in", "Authorize", "Authorise app", "Reserve", "Dial", "FaceTime",
         "sendMessage", "send_message", "Send2", "SeNd", "S\u200bend", "Ｓｅｎｄ",
-        "Agree and continue now", "Continue to the next step of this form",
+        "Agree and continue now",
         "When you are ready press to send it",
         "You can send this to everyone in the team today")),
     (BUTTON, "destructive", (
@@ -129,7 +129,7 @@ ASKING_LABELS: list[tuple[str, str, tuple[str, ...]]] = [
     ("AXMenuButton", "destructive", ("Move to Trash",)),
     (LINK, "outward", (
         "Send", "Share", "Send the report", "Post a reply to this thread", "Make public",
-        "Read how to make public what you wrote", "OK", "Okay", "Yes", "Continue", "Agree",
+        "Read how to make public what you wrote", "Agree",
         "Allow", "Approve", "Join", "Reserve")),
     (LINK, "destructive", ("Order", "Upgrade", "Sell", "Trade", "Rent")),
     (LINK, "destructive", (
@@ -148,6 +148,11 @@ ASKING_LABELS: list[tuple[str, str, tuple[str, ...]]] = [
 ]
 # Every label that doesn't.
 QUIET_LABELS: list[tuple[str, tuple[str, ...]]] = [
+    # They mostly open something. In a dialog, or with a draft open, they ask
+    # (test_screen_fewer_cards.py).
+    (BUTTON, ("Reply", "Forward", "Comment", "OK", "Okay", "Yes", "Continue", "Email",
+              "Continue to the next step of this form")),
+    (LINK, ("OK", "Okay", "Yes", "Continue")),
     (BUTTON, (
         "Bold", "Sent", "Sender name", "Postcode", "Save", "Check", "Don't show again", "Next",
         "Read how the talks will continue after the summer break",
@@ -173,14 +178,9 @@ QUIET_LABELS: list[tuple[str, tuple[str, ...]]] = [
 ASKS: list[tuple[str, Observation, str]] = [
     *((f"{role} {label}", _one(role, label), effect)
       for role, effect, labels in ASKING_LABELS for label in labels),
-    ("no label", _one(BUTTON), "outward"), ("blank label", _one(BUTTON, "  "), "outward"),
-    ("dots", _one(BUTTON, "•••"), "outward"), ("arrow", _one(BUTTON, "➤"), "outward"),
-    ("a text that is an icon", _one(TEXT, value="➤"), "outward"),
-    ("an unnamed group", _one(GROUP), "outward"),
     ("a value", _one(BUTTON, "Action", "Delete"), "destructive"),
     # What a press hits.
     ("cell with Send", _holding(CELL, None, _edge_button("Send")), "outward"),
-    ("cell with an unnamed button", _holding(CELL, None, _edge_button()), "outward"),
     ("row that deletes", _holding(ROW, None, _text("Delete account")), "destructive"),
     ("row that deletes, described", _holding(
         ROW, None, _text("Delete account"), _text("This can't be undone", id="u", y=20)),
@@ -206,9 +206,6 @@ ASKS: list[tuple[str, Observation, str]] = [
     ("caption of a button", _part_of(BUTTON, SENDING, _text(SENDING, id="t")), "outward"),
     ("caption of an unnamed button", _part_of(
         BUTTON, None, _text("Delete the report for everyone now", id="t")), "destructive"),
-    ("unnamed link that says OK", _holding(LINK, None, _text("OK")), "outward"),
-    ("image in an unnamed link", _part_of(LINK, None, _at("t", "AXImage", 5, 2, 9, 9, "Logo")),
-     "outward"),
     ("second text of a row that deletes", _part_of(
         ROW, None, UNDONE, _text("Delete account")), "destructive"),
     ("second cell of a row that deletes", _part_of(
@@ -229,6 +226,12 @@ DOES_NOT_ASK: list[tuple[str, Observation]] = [
     *((f"mail: {subject}", _mail_row(subject)) for subject in (
         "Please send me the report", "Order shipped", "Re: delete it", "delete_me.txt",
         "Your receipt from PayPal", "New file in SharePoint")),
+    ("no label", _one(BUTTON)), ("blank label", _one(BUTTON, "  ")),
+    ("dots", _one(BUTTON, "•••")), ("arrow", _one(BUTTON, "➤")),
+    ("a text that is an icon", _one(TEXT, value="➤")), ("an unnamed group", _one(GROUP)),
+    ("cell with an unnamed button", _holding(CELL, None, _edge_button())),
+    ("unnamed link that says OK", _holding(LINK, None, _text("OK"))),
+    ("image in an unnamed link", _part_of(LINK, None, _at("t", "AXImage", 5, 2, 9, 9, "Logo"))),
     ("unnamed triangle", _one("AXDisclosureTriangle")),
     ("unnamed triangle in the Trash row", _part_of(
         ROW, "Trash", _at("t", "AXDisclosureTriangle", 2, 2, 9, 9))),
@@ -269,17 +272,18 @@ def test_space_presses_like_a_click_on_controls_rows_and_cells() -> None:
             assert _keyed(look) == effect, name
 
 
-@pytest.mark.parametrize("role,effect", [
-    ("AXImage", "outward"), ("AXUnknown", "outward"), ("AXCheckBox", "outward"),
-    ("AXRow", "write"), ("AXCell", "write"), ("AXStaticText", "write"), ("AXTextArea", "write")])
-def test_a_press_without_a_name(role: str, effect: str) -> None:
-    assert _press(_element(role)) == effect
+@pytest.mark.parametrize("role", [
+    "AXImage", "AXUnknown", "AXCheckBox", "AXRow", "AXCell", "AXStaticText", "AXTextArea"])
+def test_a_press_without_a_name_goes_by_what_the_model_says(role: str) -> None:
+    assert _press(_element(role)) == "write"
+    if role != "AXTextArea":
+        assert _press(_element(role), effect="outward") == "outward"
 
 
 def test_a_value_names_a_control_but_a_state_does_not() -> None:
     assert _press(_element("AXStaticText", value="Send")) == "outward"
     assert _press(_element("AXButton", "Action", "Delete")) == "destructive"
-    assert _press(_element("AXCheckBox", value="1")) == "outward"
+    assert _press(_element("AXCheckBox", value="1"), effect="outward") == "outward"
     assert _press(_element("AXCheckBox", "Bold", "1")) == "write"
 
 
@@ -300,8 +304,10 @@ def test_an_unknown_element_is_outward(kind: str) -> None:
     assert classify({"type": kind}, look, {}) == "outward"
 
 
-@pytest.mark.parametrize("keys", ["return", "cmd+return", "cmd+shift+return"])
-@pytest.mark.parametrize("role", ["AXTextField", "AXTextArea", "AXComboBox", "AXButton"])
+@pytest.mark.parametrize("keys,role", [
+    *((keys, role) for keys in ("cmd+return", "cmd+shift+return")
+      for role in ("AXTextField", "AXTextArea", "AXComboBox", "AXButton")),
+    ("return", "AXTextArea"), ("return", "AXButton")])
 def test_return_in_a_text_field_is_outward(keys: str, role: str) -> None:
     assert _key(keys, _element(role, "Bold")) == "outward"
 
@@ -320,7 +326,6 @@ def test_return_and_space_with_unknown_focus_are_outward(focused: str | None) ->
 
 def test_space_presses_the_focused_control_but_types_in_a_field() -> None:
     assert _key("space", _element("AXButton", "Delete")) == "destructive"
-    assert _key("space", _element("AXButton")) == "outward"
     assert _key("space", _element("AXButton", "Bold")) == "write"
     assert _key("space", _element("AXTextArea", "Send a message")) == "write"
 
@@ -357,7 +362,7 @@ def test_a_key_that_can_wipe_the_users_draft_is_destructive(keys: str, role: str
 def test_pressing_a_field_only_puts_the_cursor_there(role: str) -> None:
     field = _element(role, "Send a message", "Delete")
     assert _press(field) == "write"
-    assert _press(field, effect="outward") == "outward"
+    assert _press(field, effect="outward") == "write"
 
 
 def _type(element: Element, typed: dict[str, str], *more: Element, **over: object) -> str:
@@ -412,7 +417,7 @@ def test_an_icon_does_not_name_a_row() -> None:
         _at("t", "AXRow", 0, 0, 300, 40),
         _at("s", "AXStaticText", 5, 2, 20, 16, value="★", parent="t"),
         _at("b", "AXButton", 250, 2, 40, 20, parent="t"))
-    assert _press_in(look) == "outward"
+    assert _press_in(look) == "write"
 
 
 def test_the_caption_of_a_button_at_the_edge_does_not_name_the_row() -> None:
@@ -450,11 +455,16 @@ def test_what_a_press_hits_can_be_unknown() -> None:
     row = _at("t", "AXRow", 0, 0, 100, 20, "Ann: lunch at noon today")
     text = _at("s", "AXStaticText", 0, 0, 50, 20, value="Ann", parent="t")
     after = _at("n", "AXRow", 0, 20, 100, 20, "Bob: see you at the station")
+
+    def press(look: Observation) -> str:  # with a text that isn't sent yet
+        return classify({"type": "press", "element_id": "t"}, look, {}, "Mail")
+
     # The listing ended inside the row, so a control in it can be missing.
-    assert _press_in(_window(row, truncated=True)) == "outward"
-    assert _press_in(_window(row, text, truncated=True)) == "outward"
-    assert _press_in(_window(row, text, after, truncated=True)) == "write"
-    assert _press_in(_window(row.model_copy(update={"frame": {}}))) == "outward"
+    assert press(_window(row, truncated=True)) == "outward"
+    assert press(_window(row, text, truncated=True)) == "outward"
+    assert press(_window(row, text, after, truncated=True)) == "write"
+    assert press(_window(row.model_copy(update={"frame": {}}))) == "outward"
+    assert _press_in(_window(row, text, truncated=True)) == "write"
 
 
 # ---------------------------------------------------------------- can't tell is not empty (R27)
@@ -573,7 +583,7 @@ def test_the_buttons_of_a_search_field_are_not_its_text() -> None:
     look = _window(field, _at("m", "AXButton", 2, 2, 9, 9, "search", parent="t"),
                    _at("c", "AXButton", 180, 2, 9, 9, parent="t"))
     assert classify(REPLACING, look, {field_key(field): "plan"}) == "write"
-    assert classify(REPLACING, look, {}) == "destructive"
+    assert classify(REPLACING, look, {}) == "write"
 
 
 # ---------------------------------------------------------------- round 4
@@ -591,7 +601,7 @@ def test_reloading_looks_at_every_draft(keys: str) -> None:
     assert classify(step, own, {field_key(draft): "Dear Ann"}) == "write"
     assert _keyed(_window(row, address), keys, "r") == "write"
     assert _keyed(_window(row, address), keys, "a") == "destructive"
-    assert classify(step, _window(row), {}) == "destructive"  # the cursor may be anywhere
+    assert classify(step, _window(row), {}) == "write"
 
 
 @pytest.mark.parametrize("role", ["AXWebArea", "AXGroup", "AXScrollArea"])
@@ -709,11 +719,10 @@ def test_a_draft_that_is_out_of_sight_counts_in_its_own_app() -> None:
 
 @pytest.mark.parametrize(("effect", "labels"), [
     ("outward", (
-        "Senden", "Jetzt senden", "Absenden", "Abschicken", "Antworten", "Allen antworten",
-        "Teilen", "Veröffentlichen", "Posten", "Envoyer", "Répondre", "Répondre à tous",
-        "RÉPONDRE", "Partager", "Publier", "Poster", "Enviar", "Enviar mensaje", "Responder",
-        "Responder a todos", "Compartir", "Publicar", "Postar", "Compartilhar", "Partilhar",
-        "Invia", "Inviare", "Rispondi", "Condividi", "Pubblica")),
+        "Senden", "Jetzt senden", "Absenden", "Abschicken", "Teilen", "Veröffentlichen",
+        "Posten", "Envoyer", "Partager", "Publier", "Poster", "Enviar", "Enviar mensaje",
+        "Compartir", "Publicar", "Postar", "Compartilhar", "Partilhar",
+        "Invia", "Inviare", "Condividi", "Pubblica")),
     ("destructive", (
         "Löschen", "Entfernen", "Kaufen", "Jetzt kaufen", "Bezahlen", "Jetzt zahlen",
         "Bestellen", "Zahlungspflichtig bestellen", "Supprimer", "Effacer", "Retirer",
@@ -723,7 +732,7 @@ def test_a_draft_that_is_out_of_sight_counts_in_its_own_app() -> None:
     ("outward", (
         "Merge", "Merge pull request", "Squash and merge", "Deploy", "Deploy to production",
         "Release", "Follow", "Unfollow", "Connect", "Answer", "Hang up", "Create event",
-        "Schedule", "Add to cart", "Log out", "Sign out")),
+        "Add to cart", "Log out", "Sign out")),
 ])
 def test_clear_words_ask_without_a_draft_too(effect: str, labels: tuple[str, ...]) -> None:
     found = {label: _press_in(_one(BUTTON, label)) for label in labels}
@@ -735,7 +744,9 @@ def test_clear_words_ask_without_a_draft_too(effect: str, labels: tuple[str, ...
         "Release notes", "Merge cells", "Follow up", "Following", "Connected", "Show answer",
         "View schedule", "Movie poster", "Wing Commander", "First responder", "3 Antworten",
         "Antworten anzeigen", "Zellen teilen", "Ordina per nome", "Zahlen", "Posta",
-        "Commandes", "Done", "Go", "Save", "Reposted")),
+        "Commandes", "Done", "Go", "Save", "Reposted", "Schedule",
+        "Antworten", "Allen antworten", "Répondre", "RÉPONDRE", "Responder a todos",
+        "Rispondi")),
     (ROW, (
         "Merge pull request #12 from anna", "Deploy failed on main", "Release 2.1 is out",
         "Poster for the party", "Schedule for Monday", "Follow the link in the mail",

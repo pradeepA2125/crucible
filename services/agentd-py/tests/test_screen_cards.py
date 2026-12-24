@@ -246,7 +246,7 @@ def test_fingerprint_notices_a_change_that_is_only_counted() -> None:
 @pytest.mark.parametrize("title,same", [
     ("(3) general - Acme", True), ("general - 2 new items - Acme", True),
     ("general - 1 new item - Acme", True), ("random - Acme", False),
-    ("general (3) - Acme", False)])
+    ("general (3) - Acme", False)])  # that can be a channel's name
 def test_fingerprint_ignores_only_an_unread_counter_in_the_title(title: str, same: bool) -> None:
     before = _press(_look(BODY, SEND, title="general - Acme"))
     after = _press(_look(BODY, SEND, title=title))
