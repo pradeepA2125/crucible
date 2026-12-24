@@ -13,8 +13,9 @@ export function stagePhase(state: VoiceSessionState, replying: boolean, voice: S
   return voice === "on" ? "Listening" : voice === "hold" ? "Hold ⌥ to talk" : voice === "muted" ? "Muted" : voice === "starting" ? "Starting" : "Not listening";
 }
 
-/** A typed request waits for its answer and the newest line is still the user's: the Stage
- *  says "On it." meanwhile, as the voice layer does for a spoken one (not spoken here). */
+/** A typed request waits for its answer, or for the result of the screen task it started, and the
+ *  newest line is still the user's: the Stage says "On it." meanwhile, as the voice layer does for
+ *  a spoken one (not spoken here). */
 export function typedAcknowledgement(waiting: boolean, latest: { speaker: "you" | "crucible" } | undefined): boolean {
   return waiting && latest?.speaker === "you";
 }

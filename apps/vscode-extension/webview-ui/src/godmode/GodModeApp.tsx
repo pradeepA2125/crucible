@@ -49,8 +49,12 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
   // (and with no voice at all) it is the saved exchange with the driver.
   const spokenNow = !!voice && (voice.said.length > 0 || !!session.partial.trim());
   const current = lines.at(-1), before = lines.at(-2);
-  const acknowledging = !spokenNow && !voice?.active && typedAcknowledgement(client.typing, current);
-  const shown = spokenNow ? stageLines(voice!.said, session.partial)
+  const acknowledging = !spokenNow && !voice?.active && typedAcknowledgement(client.typing || state.screenTask, current);
+  const lastSaid = voice?.said.at(-1);
+  // With voice, only once nothing more is said about it: until then the user sees their own words.
+  const acknowledgingInSession = !session.partial.trim() && phase !== "Thinking" && typedAcknowledgement(state.screenTask, lastSaid);
+  const shown = acknowledgingInSession ? { speaker: "crucible" as const, line: "On it.", previous: lastSaid! }
+    : spokenNow ? stageLines(voice!.said, session.partial)
     : voice?.active ? { speaker: null, line: "", previous: null }
     : acknowledging ? { speaker: "crucible" as const, line: "On it.", previous: current! }
     : { speaker: current?.speaker ?? null, line: current?.text ?? "", previous: before ?? null };

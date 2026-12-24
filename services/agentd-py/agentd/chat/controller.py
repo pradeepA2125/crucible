@@ -1905,8 +1905,9 @@ class ChatController:
             # Persist the turn's tool pills + thinking onto the message so they survive
             # a reload (live SSE pills/thinking die) — mirrors ChatAgent's metadata.
             self._write_turn_message(thread_id, turn_id, outcome.text, outcome)
-            self._broadcaster.broadcast(
-                channel_id, {"type": "chat_response", "payload": {"chunk": outcome.text}})
+            if outcome.text:  # empty: god mode's driver has nothing to add
+                self._broadcaster.broadcast(
+                    channel_id, {"type": "chat_response", "payload": {"chunk": outcome.text}})
             mark("controller.response_published")
             self._broadcaster.broadcast(channel_id, {"type": "chat_done", "payload": {}})
         elif outcome.kind == "clarify":

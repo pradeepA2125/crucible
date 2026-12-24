@@ -615,6 +615,26 @@ describe("announcements (god mode plan 6)", () => {
     await vi.waitFor(() => expect(host.replying()).toBe(false));
   });
 
+  it.each(["spoken", "typed"])("a %s request answered with nothing says no more, and the screen task's result is still said", async how => {
+    mocks.speak.mockResolvedValue(undefined);
+    const { host, sessionId, sendIdle, decide, commit, narrate, events } = await fixture(idle);
+    await host.request({ type: "snapshot", sessionId, utteranceId: "u1" });
+    if (how === "spoken") {
+      decide.mockResolvedValueOnce({ decisionId: "d1", turn: "complete", action: "start_task", say: "On it.", request: "Open Slack", turnId: null });
+      commit.mockResolvedValueOnce({ action: "start_task", message: "open Slack", voiceRequest: "Open Slack" });
+      await host.request({ type: "decide", sessionId, utteranceId: "u1", text: "open Slack", silenceMs: 700, finalCall: false });
+      await host.request({ type: "commit", sessionId, utteranceId: "u1", decisionId: "d1" });
+    } else await host.request({ type: "submit", sessionId, utteranceId: "u1", text: "open Slack", intent: "auto" });
+    await flush();
+    expect(host.replying()).toBe(true);
+    sendIdle.mock.calls[0]![2].finish();
+    await vi.waitFor(() => expect(host.replying()).toBe(false));
+    expect(narrate).not.toHaveBeenCalled();
+    expect(mocks.speak.mock.calls.map(([text]) => text)).toEqual(how === "spoken" ? ["On it."] : []);
+    expect(host.announce("Slack is open.")).toBe(true);
+    await vi.waitFor(() => expect(announced(events).some(event => event.type === "speaking")).toBe(true));
+  });
+
   it("a text-only session shows the announcement and speaks nothing", async () => {
     const { host, events } = await fixture(idle, { tts: "none" });
     expect(host.announce("crucible finished.")).toBe(true);

@@ -202,6 +202,27 @@ describe("GodModeSession", () => {
     expect(h.overlay.at(-1)).toEqual({ type: "godMode/typed", requestId: "r1", ok: true });
   });
 
+  it("typed words that only started a screen task: the overlay knows of it before the request ends", async () => {
+    const h = fixture();
+    await h.session.enter();
+    expect(h.states().at(-1)).toMatchObject({ screenTask: false });
+    const typing = h.session.command("godMode/type", { requestId: "r1", text: "open Slack" });
+    await vi.waitFor(() => expect(h.idle.hooks).toBeDefined());
+    for (const state of ["running", "waiting", "paused"]) {
+      h.screen({ id: "scr-1", state, step: "", summary: "", card: null });
+      await h.session.refresh();
+      expect(h.states().at(-1)).toMatchObject({ screenTask: true });
+    }
+    h.screen(null); await h.session.refresh();
+    h.screen({ id: "scr-2", state: "running", step: "", summary: "", card: null });
+    h.idle.hooks!.finish(); await typing;
+    expect(h.overlay.slice(-2)).toEqual([expect.objectContaining({ type: "godMode/state", screenTask: true }),
+      { type: "godMode/typed", requestId: "r1", ok: true }]);
+    h.screen({ id: "scr-2", state: "done", step: "", summary: "Slack is open.", card: null });
+    await h.session.refresh();
+    expect(h.states().at(-1)).toMatchObject({ screenTask: false });
+  });
+
   it("typed words correct a driver that is already working", async () => {
     const h = fixture();
     await h.session.enter();

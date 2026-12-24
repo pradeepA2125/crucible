@@ -687,11 +687,14 @@ export class VoiceHost {
   /** The written answer stays on screen; the voice agent says what matters. */
   private finishIdle(session: Session, reply: Reply): void {
     this.append(session, reply, "", true);
-    const answer = reply.text.trim();
-    if (!answer || !this.currentReply(session, reply)) return;
-    // The task's reply takes the speaker back from any status reply, and is no longer
-    // protected: interrupting the narration now cancels it.
+    if (!this.currentReply(session, reply)) return;
+    // No longer protected: interrupting the narration now cancels it. Also without an answer, which
+    // is how god mode's driver ends a turn that only started a screen task: as long as this one
+    // counted as replying, that task's result would never be said.
     if (session.task === reply) session.task = undefined;
+    const answer = reply.text.trim();
+    if (!answer) return;
+    // The task's reply takes the speaker back from any status reply.
     if (session.reply !== reply) {
       this.interrupt(session);
       session.reply = reply;

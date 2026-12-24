@@ -71,6 +71,7 @@ export class GodModeSession {
   private unavailable = "";
   private busy = false;
   private step = "";
+  private isOnScreen = false;
   private notice = "";
   private stopFeed: (() => void) | undefined;
   private refreshing: Promise<void> | undefined;
@@ -129,7 +130,7 @@ export class GodModeSession {
     const epoch = ++this.epoch;
     this.ports.endViewVoice("God mode started.");
     this.ports.keep(true);
-    this.stuck = ""; this.notice = ""; this.projects = null; this.driverThreadId = null; this.busy = false; this.step = ""; this.ran = false;
+    this.stuck = ""; this.notice = ""; this.projects = null; this.driverThreadId = null; this.busy = false; this.step = ""; this.isOnScreen = false; this.ran = false;
     this.forgetAnnouncements(); this.forgetScreen();
     try { await this.ports.view.show("stage"); }
     catch (error) {
@@ -274,7 +275,7 @@ export class GodModeSession {
     // Before the state, so that a hold ends as a hold and not as something said to an open microphone.
     this.ports.followTalkKey(microphone === "hold");
     this.ports.view.post({ type: "godMode/state", microphone, mode, driverThreadId: this.driverThreadId, unavailable: this.unavailable,
-      projects: this.projects, discussed: this.ports.feed.discussed(), notice: this.notice, busy: this.busy, step: this.step,
+      projects: this.projects, discussed: this.ports.feed.discussed(), notice: this.notice, busy: this.busy, step: this.step, screenTask: this.isOnScreen,
       announcements: this.announcing });
   }
 
@@ -288,7 +289,7 @@ export class GodModeSession {
     let projects = this.projects, fresh: ProjectFeed[] | undefined;
     try { projects = fresh = await this.ports.feed.poll(); }
     catch (error) { this.ports.log(`[god mode] the project feed failed: ${sentence(error, "unknown")}\n`); }
-    let driverThreadId: string | null = null, unavailable = "", busy = false, step = "";
+    let driverThreadId: string | null = null, unavailable = "", busy = false, step = "", isOnScreen = false;
     /** Undefined while `/live` was not read. */
     let task: ScreenTask | null | undefined;
     if (!driver) unavailable = "God mode is not available in this app.";
@@ -307,12 +308,13 @@ export class GodModeSession {
           // A screen task outlives the turn that started it, so its step shows either way.
           // The driver's own step is news only while the turn runs.
           step = screenStep(task);
+          isOnScreen = !!task && isUnderWay(task);
           if (!step && busy) step = stepText(driverStep(body?.driver_step), projects ?? []);
         } catch { /* a missed read only delays the pill by one tick */ }
       }
     }
     if (epoch !== this.epoch || this.mode() === "off") return;
-    this.projects = projects; this.driverThreadId = driverThreadId; this.unavailable = unavailable; this.busy = busy; this.step = step;
+    this.projects = projects; this.driverThreadId = driverThreadId; this.unavailable = unavailable; this.busy = busy; this.step = step; this.isOnScreen = isOnScreen;
     // Only a read that succeeded is news; the detector keeps its baseline even while off.
     if (fresh) this.queue(this.detector.observe(fresh, this.ports.now()));
     if (task !== undefined) this.observeScreen(task);
@@ -410,7 +412,14 @@ export class GodModeSession {
         chunk: chunk => { answer += chunk; lines[1] = { id: `typed-${requestId}-crucible`, role: "agent", text: answer }; show(); },
         finish: () => {}, recover: () => { failed = true; },
       });
-      if (failed) reply(false, "God mode could not take that. Try again."); else reply(true);
+      if (failed) { reply(false, "God mode could not take that. Try again."); return; }
+      if (!answer) {
+        // A turn that only started a screen task says nothing: the overlay goes on showing "On it."
+        // for as long as that task runs, so it has to know of it now. A read under way may be older.
+        await this.refreshing;
+        await this.refresh();
+      }
+      reply(true);
     } catch (error) {
       reply(false, sentence(error, "God mode could not take that. Try again."));
     }

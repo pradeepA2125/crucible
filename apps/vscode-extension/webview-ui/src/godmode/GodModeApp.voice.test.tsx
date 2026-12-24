@@ -19,7 +19,7 @@ vi.mock("../desktop/voice/voiceAudio", () => ({
 const feed = (id: string, name: string): ProjectFeed => ({ id, name, paused: false, readOnly: "", threads: [] });
 const A = "a".repeat(64), B = "b".repeat(64);
 const state = (patch: Partial<GodModeState> = {}) => ({ type: "godMode/state", mode: "stage", driverThreadId: "chat-00000000aaaa",
-  unavailable: "", projects: [feed(A, "pradeep-site"), feed(B, "crucible")], discussed: null, notice: "", busy: false, step: "", announcements: true, microphone: "open", ...patch });
+  unavailable: "", projects: [feed(A, "pradeep-site"), feed(B, "crucible")], discussed: null, notice: "", busy: false, step: "", screenTask: false, announcements: true, microphone: "open", ...patch });
 const receive = (data: unknown) => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
 const READY = { available: true, installed: ["whisper-small"], tts: ["system"], pocketAvailable: false, pocketDownloadBytes: 0, pocketEngine: null };
 
@@ -95,6 +95,23 @@ describe("GodModeApp with voice", () => {
     expect(microphone.open).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Turn microphone on" }));
     await waitFor(() => expect(microphone.open).toHaveBeenCalledOnce());
+  });
+
+  it("typed words that only started a screen task keep On it. until the result", async () => {
+    const h = bridgeOf();
+    await listening(h);
+    fireEvent.click(screen.getByRole("button", { name: "Type a message" }));
+    const field = screen.getByLabelText("Type instead");
+    fireEvent.change(field, { target: { value: "open Slack" } });
+    await act(async () => { fireEvent.keyDown(field, { key: "Enter" }); });
+    receive(state({ busy: true, screenTask: true }));
+    expect(screen.getByTestId("stage-line")).toHaveTextContent("open Slack"); // it may still answer
+    receive(state({ screenTask: true }));
+    expect(screen.getByTestId("stage-who")).toHaveTextContent("Crucible");
+    expect(screen.getByTestId("stage-line")).toHaveTextContent("On it.");
+    expect(screen.getByTestId("stage-previous")).toHaveTextContent("You: open Slack");
+    await h.emit({ type: "speaking", sessionId: "s1", utteranceId: "u2", text: "Slack is open." });
+    expect(screen.getByTestId("stage-line")).toHaveTextContent("Slack is open.");
   });
 
   it("typed words go to the listening session, not around it", async () => {

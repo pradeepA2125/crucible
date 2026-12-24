@@ -36,6 +36,8 @@ export interface GodModeState {
   /** What it is doing, in words ("Listing chats in atlas…"), or how a screen task stands
    *  ("Waiting for you", "Paused"); "" when nothing is going on. */
   step: string;
+  /** A screen task has not ended yet, so its result is still to come. */
+  screenTask: boolean;
   /** God mode speaks up when chats finish or wait; false after "be quiet" (plan 6). */
   announcements: boolean;
   /** Always listening, or only while the talk key or the button is held. */

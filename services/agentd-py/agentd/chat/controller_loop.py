@@ -23,6 +23,7 @@ from agentd.chat.tool_events import trace_to_tool_events
 from agentd.chat.turn_control import ChatTurnControl
 from agentd.domain.models import AgentToolTrace, PatchFailureCode, ToolCall, ToolResult
 from agentd.driver.questions import as_one_sentence
+from agentd.driver.tool_source import SCREEN_STARTED
 from agentd.memory.harness import NO_OP_HARNESS, MemoryHarness
 from agentd.memory.models import ObservedPrompt
 from agentd.orchestrator.broadcaster import cap_event_output
@@ -1195,6 +1196,13 @@ class ControllerLoop:
                      "content": retrieval_refresh_content(delta)}
                 )
 
+    def _has_only_started_a_screen_task(self) -> bool:
+        """God mode's driver did nothing else in this turn, so nothing is left to say. A start that
+        was refused, or that found another task running, has a text of its own to pass on."""
+        return (self._sm.phase == "DRIVER" and len(self._calls) == 1
+                and self._calls[0].tool_name == "operate_screen"
+                and [r.output for r in self._results if not r.is_error] == [SCREEN_STARTED])
+
     def force_final(self) -> None:
         """Make the next iteration the final one (spec v2 §8.3 deadline, §3.11 budget): the
         schema narrows to report, and the report is accepted as it stands."""
@@ -2309,6 +2317,11 @@ class ControllerLoop:
                 await self._execute_batch(resp, batch_calls, history=history, seen=seen,
                     iteration=iteration, plan_context=plan_context, on_pills_update=on_pills_update,
                     retrieval_delta_cb=retrieval_delta_cb, history_update_cb=history_update_cb)
+                if self._has_only_started_a_screen_task() and not (
+                        steering is not None and steering.has_pending()):
+                    # The user has been told "On it." and hears the result when the task ends:
+                    # another sentence now would only say it twice.
+                    return ControllerOutcome(kind="answer", text="", history=history)
                 continue
             if atype == "clarify":
                 history.append(self._assistant_turn(resp))

@@ -115,9 +115,8 @@ _SCREEN_DEFINITIONS = [
     _definition("operate_screen", "Start a task in the apps on the user's screen. Mode "
                 "\"read\": look, and answer a question about them. \"guide\": highlight where "
                 "something is. \"drive\": do something in an app (open it, click, type), only "
-                "when the user's latest message asks for that; sending, deleting or buying "
-                "shows them an approval card first. It returns at once; the user hears the "
-                "result when it ends.",
+                "when the user's latest message asks for that. It returns at once; the user "
+                "hears the result when it ends.",
                 {"goal": {"type": "string", "description":
                           "The user's request restated, complete enough to act on alone. Their "
                           "own words are sent with it automatically, and count where the two "
