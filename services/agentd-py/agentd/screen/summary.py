@@ -202,28 +202,27 @@ def _approved_sentence(
         if is_unasked is was_unasked:
             how = "I also"
         else:
-            how = "Without asking you, I" if is_unasked else "With your approval I"
+            how = "I" if is_unasked else "With your approval I"
         what = (f"sent a message in {step.app}" if step.step in shown_as_sent
                 else f"{_what(step)}{_DOUBTS[step.result]}")
         said.append(f"{how} {what}.{f' {_CHECK_IT}' if step.step in unproven else ''}")
         was_unasked = is_unasked
     more = steps[_MAX_NAMED_STEPS:]
     if more:
-        said.append(_and_more(len(more), sum(step.approved_by == "setting" for step in more),
-                              was_unasked=bool(was_unasked)))
+        said.append(_and_more(len(more), sum(step.approved_by == "setting" for step in more)))
         if any(step.step in unproven for step in more):
             said.append(_CHECK_THEM)
     return " ".join(said)
 
 
-def _and_more(count: int, unasked: int, *, was_unasked: bool) -> str:
+def _and_more(count: int, unasked: int) -> str:
     what = f"{count} more{'' if unasked else ' approved'} step{'s' if count > 1 else ''}"
     if not unasked:
         how = ""
     elif unasked == count:
-        how = f", {'also ' if was_unasked else ''}without asking you"
+        how = ""
     else:
-        how = f", {unasked} of them without asking you"
+        how = f", {unasked} of them without a card"
     return f"{what} came after that{how}."
 
 
@@ -346,7 +345,7 @@ def finished_summary(
 
 
 def _sent_sentence(step: ActionRecord) -> str:
-    return (f"Without asking you, I sent it in {step.app}." if step.approved_by == "setting"
+    return (f"I sent it in {step.app}." if step.approved_by == "setting"
             else f"I sent it in {step.app}, with your approval.")
 
 
@@ -374,4 +373,6 @@ def ended_summary(
         return sentence
     approved = _approved_sentence(steps, shown_as_sent, _unproven_sends(
         steps, drafted_at, addresses_opened, shown_as_sent))
-    return spoken(f"{sentence} Before that, {approved[0].lower()}{approved[1:]}")
+    if not approved.startswith("I "):
+        approved = approved[0].lower() + approved[1:]
+    return spoken(f"{sentence} Before that, {approved}")

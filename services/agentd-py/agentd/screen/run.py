@@ -133,7 +133,7 @@ class ScreenRun:
     shown_as_sent: set[int] = field(default_factory=set)  # those the chat then showed
     waited: float = 0  # seconds, in all
     was_claim_corrected: bool = False
-    has_no_pictures: bool = False  # not switched on, not allowed, or the model can't see
+    has_no_pictures: bool = False  # not allowed, or the model can't see
     picture_failures: int = 0  # in a row
     picture: Picture | None = None  # what the model saw when it chose the latest step
     # Windows, by app and title, in which the user lets it click on what is only drawn.

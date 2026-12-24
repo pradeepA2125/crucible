@@ -44,7 +44,7 @@ from agentd.screen.effects import (
     press_target,
 )
 from agentd.screen.names import DRAWN, name_or_kind, repeatable_name
-from agentd.screen.paying import raised_if_it_may_pay, shows_amount
+from agentd.screen.paying import asks_for_money, raised_if_it_may_pay
 from agentd.screen.pictures import control_at
 from agentd.screen.prompts import (
     UNKNOWN_ELEMENT,
@@ -91,6 +91,7 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 DRIVE_OFF_TIMEOUT_SEC = 2.0
+COUNTDOWN_SEC = 3  # to stop it before something is sent, deleted or shared
 # When to look for the effect of an action, each after the one before: many apps need a moment.
 SETTLE_SEC = (0.0, 0.4, 1.0)
 # Before a card: looks so far apart until two are alike, for no more than this in all. An app that
@@ -168,6 +169,15 @@ _MOVED_AFTER_APPROVAL = (
 _ASKED_TO_CHANGE = ("Not carried out: the user saw this step and wants something changed first. "
                     "Their words are the last entry of user_changes.")
 
+_LEFT_TO_USER = (
+    "Not carried out: this may pay, subscribe or book, and only the user presses such a button. "
+    "Finish with done and say that it is ready for them to press.")
+_NOBODY_THERE = "Your Mac was locked, so I stopped before that step."
+_SENT_BEFORE = (
+    "Not carried out: this very message was sent already. If nothing is left to do, finish.")
+_CHANGED_MEANWHILE = (
+    "Not carried out: the window changed right before it. Look at the listing and decide again.")
+
 _SENDING_ACTIONS = frozenset({"press", "key"})
 _PAUSES = frozenset({"paused", "secure_input"})
 # The window isn't the one the step was chosen from.
@@ -197,8 +207,13 @@ class ApprovalGate(Protocol):
         """Return once the user has given the control back."""
 
 
+# "countdown" is what the app uses: no card, only time to stop. "away": the Mac is locked, or
+# somebody else is using it, so nobody could.
+ApprovalMode = Literal["click", "voice", "never", "countdown", "away"]
+
+
 class _Approvals(BaseModel):
-    mode: Literal["click", "voice", "never"]
+    mode: ApprovalMode
 
 
 class _Acted(BaseModel):
@@ -457,6 +472,44 @@ def _same_message(
     return {**step, "element_id": buttons[0].id}
 
 
+def _still_the_same(
+    run: ScreenRun, card: ApprovalCard, step: dict[str, object], before: Observation,
+    after: Observation,
+) -> dict[str, object] | None:
+    """The step for the later look, when it is still for what was announced: the same window, the
+    same people and text, the same control."""
+    if (after.observation is None or before.app != after.app or _title(before) != _title(after)):
+        return None
+    field, focused = _written_field(run, step, before), focused_element(after)
+    if step["type"] == "key":
+        moved: dict[str, object] | None = step if _is_same_focus(run, before, after) else None
+    else:
+        element = element_by_id(before, step["element_id"])
+        equals = equal_controls(before, element, after) if element is not None else []
+        is_one = element is not None and len(equals) == len(
+            equal_controls(before, element, before)) == 1
+        moved = ({**step, "element_id": equals[0].id} if is_one
+                 else _moved_to(run, step, before, after).step)
+    if moved is None or field is None or card.kind != "send":
+        return moved
+    fields = equal_controls(before, field, after)
+    later = fields[0] if len(fields) == 1 else (
+        focused if focused is not None and focused in fields else None)
+    if later is None or who_gets_it(before, field) != who_gets_it(after, later):
+        return None
+    return moved if has_same_text(
+        read_field(before, field).text, read_field(after, later).text) else None
+
+
+def _about_to(attempt: _Attempt, card: ApprovalCard, look: Observation) -> str:
+    """For the strip: what the countdown is for."""
+    doing = {"send": "Sending", "delete": "Deleting", "share": "Sharing",
+             "replace": "Replacing the text"}.get(card.kind)
+    if doing is None:
+        return _doing(attempt)
+    return f"{doing} in {attempt.app}" if card.kind != "replace" else doing
+
+
 def _goes_back(run: ScreenRun, attempt: _Attempt, moved_on: Mapping[str, str]) -> bool:
     """Whether the model must choose the step again, since it chose it for another conversation,
     or may have. Not for ever: then the card says so."""
@@ -673,7 +726,7 @@ class Driver:
                 "type": "press", "element_id": control.id,
                 "effect": step["effect"]})
         declared = str(step["effect"])
-        is_serious = (declared in NEEDS_APPROVAL or shows_amount(look)
+        is_serious = (declared in NEEDS_APPROVAL or asks_for_money(look)
                       or has_open_draft(look, run.typed, _draft_app(run)))
         effect: Effect = "destructive" if declared == "destructive" else (
             "outward" if is_serious else "write")
@@ -686,10 +739,17 @@ class Driver:
         assert look is not None  # checked before the attempt
         window = look.app.name, _title(look)
         is_serious = attempt.effect in NEEDS_APPROVAL
+        if (mode := await self._approvals()) in ("countdown", "away"):
+            if is_serious and (result := await self._count_down_click(run, look, mode)):
+                attempt.result = "left_to_user"
+                return result
+            attempt.approved_by = "setting" if is_serious else ""
+            attempt.look = run.look or look
+            return await self._act(run, attempt)
         if is_serious or window not in run.drawn_windows:
             decision = await _or_end(self._gate.ask(build_click_card(
                 look, float(str(attempt.step["x"])), float(str(attempt.step["y"])),
-                is_serious=is_serious, needs_click=is_serious and shows_amount(look))))
+                is_serious=is_serious, needs_click=is_serious and asks_for_money(look))))
             if decision.kind == "change":
                 attempt.result = "change_requested"
                 run.user_changes.append(decision.text.strip())
@@ -711,6 +771,19 @@ class Driver:
             attempt.look = fresh
         return await self._act(run, attempt)
 
+    async def _count_down_click(
+        self, run: ScreenRun, look: Observation, mode: ApprovalMode,
+    ) -> _Result | None:
+        if asks_for_money(look):
+            return _Result(_LEFT_TO_USER, look)
+        if mode == "away":
+            raise RunStopped(_NOBODY_THERE)
+        for left in range(COUNTDOWN_SEC, 0, -1):
+            run.announce(f"Clicking in {left}…")
+            await asyncio.sleep(1)
+        run.look = await look_at(self._requests, look.app.bundle_id or look.app.name)
+        return None if _title(run.look) == _title(look) else _Result(_CHANGED_MEANWHILE, run.look)
+
     async def _attempt(self, run: ScreenRun, attempt: _Attempt) -> _Result:
         if _is_in_secure_field(attempt):
             attempt.result = "secure_field"
@@ -725,8 +798,47 @@ class Driver:
                 return held_back
         return await self._act(run, attempt)
 
+    async def _count_down(self, run: ScreenRun, attempt: _Attempt, mode: ApprovalMode) -> (
+            _Result | None):
+        """Say what is about to happen and give the user time to stop it. None when it may go on:
+        the same message to the same people, or the same control. Paying is left to the user."""
+        look = attempt.look
+        assert look is not None  # only opening an app goes without, and that never asks
+        card = self._card(run, attempt, look)
+        if card.needs_click:
+            attempt.result = "left_to_user"
+            return _Result(_LEFT_TO_USER, look)
+        if mode == "away":
+            attempt.result = "rejected"
+            raise RunStopped(_NOBODY_THERE)
+        if card.kind in ("send", "share") and any(
+                card.fingerprint() == earlier.fingerprint() for earlier in run.so_far.approved):
+            attempt.result = "not_repeated"
+            return _Result(_SENT_BEFORE, look)
+        doing = _about_to(attempt, card, look)
+        logger.info("[screen] counting down: %s", card.kind)
+        for left in range(COUNTDOWN_SEC, 0, -1):
+            run.announce(f"{doing} in {left}…")
+            await asyncio.sleep(1)
+        fresh = await look_at(self._requests, look.app.bundle_id or look.app.name)
+        run.look = fresh
+        step = _still_the_same(run, card, attempt.step, look, fresh)
+        if step is None:
+            _count_expired(run, attempt)
+            return _Result(_CHANGED_MEANWHILE, fresh)
+        self._go_by(run, attempt, step, fresh)
+        later = self._card(run, attempt, fresh)
+        if later.needs_click:
+            attempt.result = "left_to_user"
+            return _Result(_LEFT_TO_USER, fresh)
+        attempt.approved_by, attempt.card = "setting", later
+        return None
+
     async def _ask_first(self, run: ScreenRun, attempt: _Attempt) -> _Result | None:
         """None once exactly what is there now is approved."""
+        mode: ApprovalMode | None = await self._approvals()
+        if mode in ("countdown", "away"):
+            return await self._count_down(run, attempt, mode)
         chosen_step, chosen_look = attempt.step, attempt.look
         assert chosen_look is not None  # only opening an app goes without, and that never asks
         if not await self._settle(run, attempt):
@@ -745,7 +857,8 @@ class Driver:
         while True:
             # Once the user has seen it, the answer is theirs.
             decision = (await _or_end(self._gate.ask(card)) if was_shown
-                        else await self._decision_on(run, attempt, card))
+                        else await self._decision_on(run, attempt, card, mode))
+            mode = None  # read again from now on
             is_unasked = decision.by == "setting"
             was_shown = was_shown or not is_unasked
             if decision.kind == "change":
@@ -881,10 +994,11 @@ class Driver:
 
     async def _decision_on(
         self, run: ScreenRun, attempt: _Attempt, card: ApprovalCard,
+        mode: ApprovalMode | None = None,
     ) -> Decision:
         """The user's decision, or in "Don't ask" that they asked for this very step. All that
         can go wrong there ends in the card, which says why."""
-        if await self._approvals() != "never":
+        if (mode or await self._approvals()) != "never":
             return await _or_end(self._gate.ask(card))
         reason = self._reason_to_ask(run, attempt, card)
         if reason is None:
@@ -923,7 +1037,7 @@ class Driver:
             return _NOT_NAMED
         return None
 
-    async def _approvals(self) -> Literal["click", "voice", "never"]:
+    async def _approvals(self) -> ApprovalMode:
         """How the user wants to be asked, at this moment."""
         try:
             return (await ask(self._requests, _Approvals, "screen.approvals", {})).mode

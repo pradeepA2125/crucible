@@ -225,7 +225,7 @@ def test_the_press_is_said_once(said: str, heard: str) -> None:
 def test_code_names_every_step_with_who_agreed() -> None:
     unasked = _sent(approved_by="setting")
     assert finished_summary("", [unasked], drafted_at=2, shown_as_sent={3}) == (
-        "Without asking you, I sent it in Slack.")
+        "I sent it in Slack.")
     two = [_sent(), _sent(6, "Delete")]
     assert finished_summary("Both are done.", two, drafted_at=2, shown_as_sent={3}) == (
         "With your approval I sent a message in Slack. I also pressed “Delete” in Slack. "

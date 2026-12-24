@@ -219,10 +219,10 @@ def _pays(look: Observation, control: Element) -> bool:
     if any(contains_phrase(text, _SENDING) for text in texts):
         return _sends_an_amount(look)
     return ((not texts or any(contains_phrase(text, _CONFIRMING) for text in texts))
-            and _asks_for_money(look))
+            and asks_for_money(look))
 
 
-def _asks_for_money(look: Observation) -> bool:
+def asks_for_money(look: Observation) -> bool:
     """A price to be paid, as a checkout shows it. Money that is only mentioned in a list of
     mails or chats is none: with that every icon of an inbox would need a click."""
     said: list[str] = []

@@ -92,7 +92,7 @@ export const godModeWindowCommands: Record<string, z.ZodRawShape> = {
   "desktop/godModeEnter": {}, "desktop/godModeSettingsRead": {}, "desktop/godModeOpenSetup": {},
   "desktop/godModeOpenScreenAccess": {}, "desktop/godModeOpenPicturesAccess": {},
   "desktop/godModeCopySetup": { projectId },
-  "desktop/godModeSettingsChange": { approvals: z.enum(["click", "voice", "never"]).optional(), microphone: z.enum(["open", "hold"]).optional(), pictures: z.enum(["off", "on"]).optional() },
+  "desktop/godModeSettingsChange": { microphone: z.enum(["open", "hold"]).optional() },
   "desktop/godModeFrame": { main: rect, composerTop: z.number().int().min(0).max(100_000).nullable(), floating: z.boolean().optional() },
 };
 
@@ -118,14 +118,13 @@ export function godModeBounds(mode: "stage" | "bar", frame: GodModeFrame, window
 /** The macOS Accessibility permission screen control needs; `unavailable` when it can't be read,
  *  as in a build without the screen helper. */
 export type ScreenAccess = "granted" | "missing" | "unavailable";
-/** How a step that sends, deletes or shares gets the user's approval: a click on its card, also a
- *  spoken yes, or none when the user asked for that very step. What Crucible takes for paying needs a click. */
-export type Approvals = "click" | "voice" | "never";
+/** How the backend asks before a step that sends, deletes or shares. The app always answers
+ *  "countdown": no card, but three seconds to stop it, or "away" while nobody could. The others show a card. */
+export type Approvals = "click" | "voice" | "never" | "countdown" | "away";
 /** `microphone`: always listening, or only while
- *  the talk key is held. `pictures`: whether god mode's model sees pictures of the windows it works
- *  in. The errors: why the last change of each will not last; else empty.
+ *  the talk key is held. The errors: why the last change of each will not last; else empty.
  *  Also sent by itself as `desktop/godModeChoices`, the answer to a change. */
-export interface GodModeChoices { approvals: Approvals; microphone: "open" | "hold"; pictures: "off" | "on"; approvalsError: string; microphoneError: string; picturesError: string }
+export interface GodModeChoices { microphone: "open" | "hold"; microphoneError: string }
 /** Settings › God mode. `copyFrom` is the open project whose provider god mode may use. */
 export interface GodModeSettings extends GodModeChoices {
   enabled: boolean; runtime: boolean; provider: { backend: string; model: string } | null;

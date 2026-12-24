@@ -359,7 +359,7 @@ function loadHost(id:string,root:string,profile:string,log:(text:string)=>void):
         ...(!app.isPackaged && process.env.CRUCIBLE_DEV_RUNTIME && isAbsolute(process.env.CRUCIBLE_DEV_RUNTIME)?{runtimeDir:process.env.CRUCIBLE_DEV_RUNTIME}:{}),
         ...(app.isPackaged?{runtimeDir:join(app.getPath("userData"),"runtime"),provisionRuntime:async(deps,progress)=>{await pool.pauseIdleForInstall(id=>registry.get(id).name);return provisioner.install(deps,progress);}}:{}),
         screenHelper:onEvent=>openScreenHelper(id===driverId?(event,input)=>{talkKey.helperEvent(event);onEvent(event,input);}:onEvent),
-        ...(id===driverId&&screenWindows?{screenSurface:screenWindows,...userPresence.ports(()=>godModePreferences.read().approvals),isHoldToTalk:()=>godModePreferences.read().microphone==="hold",mayTakePictures:()=>godModePreferences.read().pictures==="on"}:{}),
+        ...(id===driverId&&screenWindows?{screenSurface:screenWindows,...userPresence.ports(),isHoldToTalk:()=>godModePreferences.read().microphone==="hold"}:{}),
         canStartRuntime:()=>{if(provisioner.busy || closing)throw new Error("Wait for runtime installation or shutdown to finish before starting a backend.");},
         resources:__dirname,encryption:safeStorage,
         post:message=>{if(projectReplyAllowed(pool.isSelected(id) && host===selectedHost,closing,message.type))post(message);},viewIdentity:()=>slot.viewId,
@@ -551,13 +551,12 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
         await askForPictures();await shell.openExternal(PICTURES_SETTINGS);return{};
       }
       if(payload.type==="desktop/godModeSettingsChange"){
-        try{await godModePreferences.change({approvals:payload.approvals as GodModeChoices["approvals"]|undefined,microphone:payload.microphone as GodModeChoices["microphone"]|undefined,pictures:payload.pictures as GodModeChoices["pictures"]|undefined});}
+        try{await godModePreferences.change({microphone:payload.microphone as GodModeChoices["microphone"]|undefined});}
         catch(failure){console.error("[god mode] a setting could not be saved:",failure);}
         // Also after a failure: "click" and "hold" count without being saved, and must end a countdown
         // and close the microphone.
         if(payload.microphone!==undefined)godMode?.microphoneChanged();
         driver?.screenControl.voiceChoicesChanged();
-        if(payload.pictures==="on")void askForPictures();
         // Answered here, because the reads below can take seconds and the switch waits for this.
         if(requestCurrent())post({type:"desktop/godModeChoices",...godModePreferences.read()});
         return{};

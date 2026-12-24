@@ -49,8 +49,6 @@ export interface ScreenControlPorts {
   /** The user's setting, "click" while they are away from the Mac. Asked at every use, so a change
    *  counts at once. */
   approvals(): Approvals;
-  /** The user's setting: whether god mode may see pictures of the windows. */
-  mayTakePictures?(): boolean;
   /** When the user last came back to the Mac. A card open then counts as shown anew, so words begun
    *  before that are not an answer to it. */
   userBackSince?(): number;
@@ -85,8 +83,6 @@ const phraseOf = (words: string) => [...words.replace(/\s+/g, " ").trim()].slice
 const STOPPED: Answer = { ok: false, error: "The task was stopped." };
 const NO_CARD: Answer = { ok: false, error: "The approval card could not be shown." };
 const NO_STRIP: Answer = { ok: false, error: "The strip could not be shown." };
-/** The backend knows this sentence (pictures.py) and doesn't ask again in the same task. */
-export const NO_PICTURES = "Pictures are switched off.";
 const COUNTDOWN_TICK_MS = 1_000;
 /** A countdown no window has painted by then ends: nobody could cancel it. */
 const COUNTDOWN_PAINT_MS = 1_000;
@@ -133,6 +129,7 @@ export class ScreenControl {
   /** God mode's voice session hears the user: it runs, and its microphone is on. */
   private isListening = false;
   private hasRing = false;
+  private hasAskedForPictures = false;
   /** The helper rests for a card. */
   private isResting = false;
   private isUserPaused = false;
@@ -511,10 +508,15 @@ export class ScreenControl {
     return answer;
   }
 
-  /** Asked for with every step, so that switching it off counts at once. */
+  /** Pictures need a macOS permission. It is asked for once, when the first picture is wanted. */
   private async takePicture(args: Record<string, unknown>): Promise<Answer> {
     if (this.stopped) return STOPPED;
-    return this.ports.mayTakePictures?.() ? this.carryOut("screen.picture", args) : { ok: false, error: NO_PICTURES };
+    const answer = await this.carryOut("screen.picture", args);
+    if (!answer.ok && !this.hasAskedForPictures && answer.error.includes("Screen Recording")) {
+      this.hasAskedForPictures = true;
+      this.tellHelper("ask_for_pictures");
+    }
+    return answer;
   }
 
   private clearTheWay(element: unknown): void {

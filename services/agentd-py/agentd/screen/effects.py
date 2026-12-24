@@ -528,9 +528,11 @@ def _controls_hit(observation: Observation, element: Element) -> list[Element]:
     held = {other.id for other in elements_around(observation, element)}
     if not _opens_as_a_whole(observation, element):
         held.update(other.id for other in elements_inside(observation, element))
-    return [other for other in observation.elements
+    at = next(at for at, each in enumerate(observation.elements) if each.id == element.id)
+    # What comes earlier in the listing and doesn't hold it lies below: a mail under a menu.
+    return [other for place, other in enumerate(observation.elements)
             if other.role in PRESSABLE_ROLES and other.id != element.id
-            and (other.id in held or _covers(other, point))]
+            and (other.id in held or place > at and _covers(other, point))]
 
 
 def _parts_hit(observation: Observation, element: Element) -> list[Element]:

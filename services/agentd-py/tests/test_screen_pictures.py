@@ -99,15 +99,14 @@ async def test_every_step_sees_the_window_as_it_is_then() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("why", ["off", "no permission", "blind"])
+@pytest.mark.parametrize("why", ["no permission", "blind"])
 async def test_without_pictures_it_works_as_before(why: str, can_see: dict[str, bool]) -> None:
     can_see["yes"] = why != "blind"
-    said = "Pictures are switched off." if why == "off" else "Crucible needs the permission."
     model = _Seeing(OBSERVE, _press("search", "read"), OBSERVE, OBSERVE, _done("Ready."))
-    mac = _Eyes(chat(**DM), picture=HostRequestError(said))
+    mac = _Eyes(chat(**DM), picture=HostRequestError("Crucible needs the permission."))
     assert (await _run(model, mac)).summary == "Ready."
     assert set(map(str, model.images)) == {"None"} and "picture" not in model.payloads[-1]
-    assert len(mac.asked) == {"off": 1, "no permission": 2, "blind": 0}[why]
+    assert len(mac.asked) == {"no permission": 2, "blind": 0}[why]
 
 
 @pytest.mark.asyncio
@@ -180,7 +179,7 @@ async def test_a_spot_outside_the_picture_is_corrected(step: Step) -> None:
 @pytest.mark.asyncio
 async def test_without_a_picture_there_is_no_clicking_at_a_spot() -> None:
     model = _Seeing(OBSERVE, _click(*SHAPE), _done())
-    mac = _Eyes(_board(), picture=HostRequestError("Pictures are switched off."))
+    mac = _Eyes(_board(), picture=HostRequestError("Crucible needs the permission."))
     await _run(model, mac)
     assert mac.acts == [] and "click_at" not in str(model.schemas)
     assert "Reply with one step whose type is one of" in _result(model)

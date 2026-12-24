@@ -548,7 +548,7 @@ describe("since when the card has been shown", () => {
   });
   it.each(["strip", "card"] as const)("the %s can't change the settings", async kind => {
     const h = fixture(); await h.showCard();
-    expect((await h.send(kind, { type: "desktop/godModeSettingsChange", approvals: "never" })).error).toBe("This document only controls the screen task.");
+    expect((await h.send(kind, { type: "desktop/godModeSettingsChange", microphone: "open" })).error).toBe("This document only controls the screen task.");
   });
   it("Change… opened at the last moment ends a countdown", async () => {
     const h = fixture(), view = card(); await h.showCard(view);

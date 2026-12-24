@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from agentd.screen.effects import classify
+from agentd.screen.paying import may_pay
 from agentd.screen.prompts import Element, Observation
 from agentd.screen.reading import field_key
 from tests.test_screen_effects import _at, _window
@@ -165,3 +166,12 @@ def test_only_a_longer_text_is_a_loss(role: str, label: str | None, effect: str)
     assert classify({"type": "type", "element_id": "f", "text": "x", "replace": True,
                      "effect": "destructive" if effect == "destructive" else "write"},
                     look, {}) == effect
+
+
+def test_what_lies_below_a_menu_is_not_pressed_with_it() -> None:
+    mail = _at("m", "AXLink", 0, 0, 800, 40, "Pay now: your bill of $20 is due")
+    entry = _at("t", "AXStaticText", 100, 5, 200, 30, value="Ann Lee ann@example.com")
+    step = {"type": "press", "element_id": "t", "effect": "outward"}
+    below, above = _window(mail, entry), _window(entry, mail)
+    assert classify(step, below, {}) == "write" and not may_pay(step, below, {})
+    assert may_pay(step, above, {})  # there it lies on top

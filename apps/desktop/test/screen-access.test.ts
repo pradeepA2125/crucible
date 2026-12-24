@@ -55,8 +55,8 @@ function settingsBranch(options: { driver?: { screenAccess(): Promise<string>; p
   const calls: unknown[] = [];
   const driver = options.driver && { runtimeReady: () => true, providerSetup: async () => undefined, picturesAccess: async () => "missing",
     askForPictures: async () => { calls.push("asked for pictures"); }, ...options.driver };
-  const choices = { approvals: "click", microphone: "open", approvalsError: "" };
-  const godModePreferences = { read: () => ({ ...choices }), change: async (patch: Partial<typeof choices>) => { if (options.isDiskFull) { choices.approvalsError = "The change could not be saved."; throw new Error("The disk is full."); } Object.assign(choices, JSON.parse(JSON.stringify(patch))); } };
+  const choices = { microphone: "open", microphoneError: "" };
+  const godModePreferences = { read: () => ({ ...choices }), change: async (patch: Partial<typeof choices>) => { if (options.isDiskFull) { choices.microphoneError = "The change could not be saved."; throw new Error("The disk is full."); } Object.assign(choices, JSON.parse(JSON.stringify(patch))); } };
   const heard: string[] = [];
   const deps = {
     godModePreferences,
@@ -91,13 +91,9 @@ describe("Settings › God mode screen access in the main process", () => {
     expect(h.calls).toEqual([["asked", true], ["opened", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]]);
   });
 
-  it("asks for pictures when they are switched on, and from the button that opens the settings", async () => {
-    const h = settingsBranch({ driver: { screenAccess: async () => "granted", screenControl: { voiceChoicesChanged() {} } } });
-    await h.run("desktop/godModeSettingsChange", { pictures: "off" });
-    expect(h.calls).not.toContain("asked for pictures");
-    await h.run("desktop/godModeSettingsChange", { pictures: "on" });
-    expect(h.calls).toContain("asked for pictures");
-    h.calls.length = 0; await h.run("desktop/godModeOpenPicturesAccess");
+  it("asks macOS for pictures, then opens its Screen Recording pane", async () => {
+    const h = settingsBranch({ driver: { screenAccess: async () => "granted" } });
+    await h.run("desktop/godModeOpenPicturesAccess");
     expect(h.calls).toEqual(["asked for pictures", ["opened", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]]);
   });
 
@@ -111,46 +107,37 @@ describe("Settings › God mode screen access in the main process", () => {
   });
 });
 
-describe("Settings › God mode how Crucible asks in the main process", () => {
+describe("Settings › God mode, the microphone in the main process", () => {
   const CHANGE = "desktop/godModeSettingsChange";
-  const driving = () => { const seen: string[] = [];
-    const driver = { screenAccess: async () => "granted", screenControl: { voiceChoicesChanged: () => { seen.push(h.choices.approvals); } } };
-    const h = settingsBranch({ driver }); return { ...h, seen }; };
+  const driver = { screenAccess: async () => "granted", screenControl: { voiceChoicesChanged() {} } };
 
-  it("reports the choices with the rest", async () => {
-    const h = driving(); await h.run("desktop/godModeSettingsRead");
-    expect(h.calls).toEqual([expect.objectContaining({ approvals: "click", microphone: "open" })]); expect(h.seen).toEqual([]);
+  it("reports the choice with the rest", async () => {
+    const h = settingsBranch({ driver }); await h.run("desktop/godModeSettingsRead");
+    expect(h.calls).toEqual([expect.objectContaining({ microphone: "open", picturesAccess: "missing" })]);
   });
 
-  it("stores a change, tells the open card after that, and answers with what it is now", async () => {
-    const h = driving(); await h.run(CHANGE, { approvals: "never" }); await h.run(CHANGE, { approvals: "click" });
-    expect(h.seen).toEqual(["never", "click"]);
-    expect(h.calls).toEqual(["never", "click"].map(approvals => ({ type: "desktop/godModeChoices", approvals, microphone: "open", approvalsError: "" })));
+  it("a change reaches the running session and is answered with what it is now", async () => {
+    const h = settingsBranch({ driver }); await h.run(CHANGE, { microphone: "hold" });
+    expect(h.heard).toEqual(["hold"]); expect(h.calls).toEqual([{ type: "desktop/godModeChoices", microphone: "hold", microphoneError: "" }]);
   });
 
-  it("a change of the microphone reaches the running session", async () => {
-    const h = driving(); await h.run(CHANGE, { microphone: "hold" });
-    expect(h.heard).toEqual(["hold"]); expect(h.calls).toEqual([expect.objectContaining({ type: "desktop/godModeChoices", microphone: "hold" })]);
-  });
-
-  it("says when it could not be saved, and tells the open card in that case too", async () => {
+  it("says when it could not be saved", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const changed = vi.fn(), h = settingsBranch({ isDiskFull: true, driver: { screenAccess: async () => "granted", screenControl: { voiceChoicesChanged: changed } } });
-    await h.run(CHANGE, { approvals: "never" });
-    expect(changed).toHaveBeenCalledOnce(); expect(h.calls).toEqual([{ type: "desktop/godModeChoices", approvals: "click", microphone: "open", approvalsError: "The change could not be saved." }]);
+    const h = settingsBranch({ isDiskFull: true, driver }); await h.run(CHANGE, { microphone: "hold" });
+    expect(h.calls).toEqual([{ type: "desktop/godModeChoices", microphone: "open", microphoneError: "The change could not be saved." }]);
   });
 
-  it("a change is answered without waiting for the Accessibility or the provider read", async () => {
+  it("is answered without waiting for the Accessibility or the provider read", async () => {
     const never = () => new Promise<never>(() => {});
     const h = settingsBranch({ driver: { screenAccess: never, providerSetup: never, screenControl: { voiceChoicesChanged() {} } } });
-    await h.run(CHANGE, { approvals: "never" });
-    expect(h.calls).toEqual([expect.objectContaining({ approvals: "never" })]);
+    await h.run(CHANGE, { microphone: "hold" });
+    expect(h.calls).toEqual([expect.objectContaining({ microphone: "hold" })]);
   });
 
   it("only the settings page may change it", async () => {
     for (const document of ["desktop-app.html", "god-mode.html", "screen.html"]) {
-      const h = settingsBranch({ document }); await expect(h.run(CHANGE, { approvals: "never" })).rejects.toThrow("Change God mode in Settings.");
-      expect(h.choices.approvals).toBe("click");
+      const h = settingsBranch({ document }); await expect(h.run(CHANGE, { microphone: "hold" })).rejects.toThrow("Change God mode in Settings.");
+      expect(h.choices.microphone).toBe("open");
     }
   });
 });

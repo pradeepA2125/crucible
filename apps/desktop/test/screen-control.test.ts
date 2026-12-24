@@ -15,7 +15,7 @@ function harness() {
   /** Everything sent, to the helper and to the backend, in order. */
   const calls: string[] = [];
   const strips: StripView[] = [], cards: Array<CardView | null> = [], countdowns: Array<Countdown | null> = [];
-  const state = { running: true, installed: true, approvals: "click" as "click" | "voice" | "never", isHoldToTalk: false, isPainting: true, pictures: false };
+  const state = { running: true, installed: true, approvals: "click" as "click" | "voice" | "never", isHoldToTalk: false, isPainting: true };
   const replies: Partial<Record<string, Reply | Promise<Reply>>> = {}, answers: Partial<Record<string, Error | Promise<Record<string, unknown>>>> = {};
   const request = vi.fn(async (type: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
     calls.push(type === "drive" ? `drive ${String(args.state)}` : type);
@@ -35,7 +35,7 @@ function harness() {
   const surface = { status: vi.fn((view: StripView) => { strips.push(view); }),
     card: vi.fn((view: CardView | null, countdown: Countdown | null, _voice: boolean, _isHoldToTalk: boolean, _isListening: boolean, _hasMissed: boolean) => { cards.push(view); countdowns.push(countdown);
       if (view && countdown && state.isPainting) control.countdownPainted(view.id); }) };
-  const control: ScreenControl = new ScreenControl({ post, helper: () => state.installed ? helper : null, surface, log, approvals: () => state.approvals, isHoldToTalk: () => state.isHoldToTalk, mayTakePictures: () => state.pictures });
+  const control: ScreenControl = new ScreenControl({ post, helper: () => state.installed ? helper : null, surface, log, approvals: () => state.approvals, isHoldToTalk: () => state.isHoldToTalk });
   const drive = async () => {
     expect(await control.handle("screen.drive", { state: "on" })).toMatchObject({ ok: true });
     await control.handle("screen.status", { state: "driving", title: "Crucible is driving", detail: "Slack" });
@@ -54,15 +54,21 @@ const stopped = { ok: false, error: "The task was stopped." };
 afterEach(() => { vi.useRealTimers(); });
 
 describe("pictures", () => {
-  it("are taken only while the user has them switched on, and never after a stop", async () => {
+  it("are taken at every step, and never after a stop", async () => {
     const h = harness(); await h.drive();
     h.answers.picture = Promise.resolve({ type: "picture", png: "AQI=", width: 4, height: 3 });
-    expect(await h.control.handle("screen.picture", { observation: 1 })).toEqual({ ok: false, error: "Pictures are switched off." });
-    expect(h.calls).toEqual([]);
-    h.state.pictures = true;
     expect(await h.control.handle("screen.picture", { observation: 1 })).toEqual({ ok: true, result: { png: "AQI=", width: 4, height: 3 } });
     h.replies[STOP] = new Error("offline"); await h.control.stop();
     expect(await h.control.handle("screen.picture", { observation: 1 })).toEqual(stopped);
+  });
+});
+
+describe("the permission for pictures", () => {
+  it("is asked for once, when the first picture is wanted", async () => {
+    const h = harness(); await h.drive();
+    h.answers.picture = new ScreenHelperError("Crucible needs the Screen Recording permission. Open System Settings.");
+    for (const _ of [1, 2]) expect(await h.control.handle("screen.picture", { observation: 1 })).toMatchObject({ ok: false });
+    expect(h.calls).toEqual(["picture", "ask_for_pictures", "picture"]);
   });
 });
 

@@ -771,63 +771,19 @@ describe("the choices under Settings › God mode", () => {
     const directory = mkdtempSync(join(tmpdir(), "god-mode-choices-"));
     try { await run(join(directory, "preferences.json")); } finally { rmSync(directory, { recursive: true, force: true }); }
   };
-  const OFF = { approvals: "click", microphone: "open", pictures: "off", approvalsError: "", microphoneError: "", picturesError: "" };
+  const OFF = { microphone: "open", microphoneError: "" };
 
-  it("asks for a click, with an open microphone, until the user changes it, and stays changed", () => withFile(async file => {
+  it("listens all the time until the user changes it, and stays changed", () => withFile(async file => {
     const choices = new GodModePreferences(new JsonState(file)); expect(choices.read()).toEqual(OFF);
-    await choices.change({ approvals: "voice" }); expect(choices.read()).toEqual({ ...OFF, approvals: "voice" });
     await choices.change({ microphone: "hold" });
-    expect(new GodModePreferences(new JsonState(file)).read()).toEqual({ ...OFF, approvals: "voice", microphone: "hold" });
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ "godMode.approvals": "voice", "godMode.microphone": "hold" });
-  }));
-
-  it("shows no pictures until the user switches them on; off counts even when it can't be saved", () => withFile(async file => {
-    const choices = new GodModePreferences(new JsonState(file)); await choices.change({ pictures: "on" });
-    expect(new GodModePreferences(new JsonState(file)).read()).toEqual({ ...OFF, pictures: "on" });
-    writeFileSync(file, JSON.stringify({ "godMode.pictures": true }));
-    expect(new GodModePreferences(new JsonState(file)).read().pictures).toBe("off");
+    expect(new GodModePreferences(new JsonState(file)).read()).toEqual({ ...OFF, microphone: "hold" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ "godMode.microphone": "hold" });
   }));
 
   it.each(["true", 1, null, {}, "held"])("what can't be read (%j) is the default", value => withFile(async file => {
-    writeFileSync(file, JSON.stringify({ "godMode.approvals": value, "godMode.microphone": value }));
+    writeFileSync(file, JSON.stringify({ "godMode.approvals": "never", "godMode.microphone": value }));
     expect(new GodModePreferences(new JsonState(file)).read()).toEqual(OFF);
   }));
-
-  it("\"click\" that can't be saved counts now, says so, and is saved with the next change", async () => {
-    const saved: Record<string, unknown> = { "godMode.approvals": "voice" }; let isFull = true;
-    const state = { get: (key: string) => saved[key], update: async (key: string, value: unknown) => { if (isFull) throw new Error("The disk is full."); saved[key] = value; } } as unknown as JsonState;
-    const choices = new GodModePreferences(state), untilRestart = "Counts until Crucible restarts. The change could not be saved.";
-    await expect(choices.change({ approvals: "click" })).rejects.toThrow("The disk is full.");
-    expect(choices.read()).toEqual({ ...OFF, approvalsError: untilRestart });
-    await expect(choices.change({ approvals: "voice" })).rejects.toThrow("The disk is full."); // never on unsaved
-    expect(choices.read()).toEqual({ ...OFF, approvalsError: untilRestart });
-    isFull = false; await choices.change({ microphone: "hold" });
-    expect(saved).toEqual({ "godMode.approvals": "click", "godMode.microphone": "hold" });
-    expect(choices.read()).toEqual({ ...OFF, microphone: "hold" });
-  });
-
-  it("the old switch for approving by voice was never released and counts for nothing", () => withFile(async file => {
-    writeFileSync(file, JSON.stringify({ "godMode.voiceApproval": true }));
-    expect(new GodModePreferences(new JsonState(file)).read()).toEqual(OFF);
-  }));
-
-  it("from \"never\" to \"voice\" counts at once too, and \"never\" only once saved", async () => {
-    const saved: Record<string, unknown> = { "godMode.approvals": "never" };
-    const state = { get: (key: string) => saved[key], update: async () => { throw new Error("The disk is full."); } } as unknown as JsonState;
-    const choices = new GodModePreferences(state); expect(choices.read().approvals).toBe("never");
-    await expect(choices.change({ approvals: "voice" })).rejects.toThrow(); expect(choices.read().approvals).toBe("voice");
-    await expect(choices.change({ approvals: "never" })).rejects.toThrow(); expect(choices.read().approvals).toBe("voice");
-  });
-
-  it("more that can't be saved doesn't count, says so until a save works, and does not begin later by itself", async () => {
-    const saved: Record<string, unknown> = {}; let isFull = true;
-    const state = { get: (key: string) => saved[key], update: async (key: string, value: unknown) => { if (isFull) throw new Error("The disk is full."); saved[key] = value; } } as unknown as JsonState;
-    const choices = new GodModePreferences(state);
-    await expect(choices.change({ approvals: "voice" })).rejects.toThrow("The disk is full.");
-    expect(choices.read()).toEqual({ ...OFF, approvalsError: "The change could not be saved." });
-    isFull = false; await choices.change({ microphone: "hold" });
-    expect(saved).toEqual({ "godMode.microphone": "hold" }); expect(choices.read()).toEqual({ ...OFF, microphone: "hold" });
-  });
 
   it("a microphone choice that can't be saved says so in its own place; hold counts at once, open only once saved", async () => {
     const saved: Record<string, unknown> = {}; let isFull = true;
@@ -835,18 +791,16 @@ describe("the choices under Settings › God mode", () => {
     const choices = new GodModePreferences(state), untilRestart = "Counts until Crucible restarts. The change could not be saved.";
     await expect(choices.change({ microphone: "hold" })).rejects.toThrow("The disk is full.");
     expect(choices.read()).toEqual({ ...OFF, microphone: "hold", microphoneError: untilRestart });
-    isFull = false; await choices.change({ approvals: "voice" });
-    expect(saved).toEqual({ "godMode.approvals": "voice", "godMode.microphone": "hold" });
-    expect(choices.read()).toEqual({ ...OFF, approvals: "voice", microphone: "hold" });
+    isFull = false; await choices.change({ microphone: "hold" });
+    expect(saved).toEqual({ "godMode.microphone": "hold" }); expect(choices.read()).toEqual({ ...OFF, microphone: "hold" });
     isFull = true; await expect(choices.change({ microphone: "open" })).rejects.toThrow("The disk is full.");
-    expect(choices.read()).toEqual({ ...OFF, approvals: "voice", microphone: "hold", microphoneError: "The change could not be saved." });
+    expect(choices.read()).toEqual({ ...OFF, microphone: "hold", microphoneError: "The change could not be saved." });
   });
 
-  it("the command takes only those two, as they are meant", () => {
+  it("the command takes only the microphone, as it is meant", () => {
     const type = "desktop/godModeSettingsChange";
-    expect(parsePayload({ type, approvals: "voice" })).toEqual({ type, approvals: "voice" });
     expect(parsePayload({ type, microphone: "hold" })).toEqual({ type, microphone: "hold" });
-    for (const wrong of [{ approvals: "always" }, { microphone: "off" }, { approvals: "voice", other: 1 }]) expect(() => parsePayload({ type, ...wrong })).toThrow();
+    for (const wrong of [{ approvals: "never" }, { microphone: "off" }, { microphone: "hold", other: 1 }]) expect(() => parsePayload({ type, ...wrong })).toThrow();
     expect(godModeCommands).not.toHaveProperty([type]);
   });
 });

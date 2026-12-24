@@ -27,8 +27,6 @@ from agentd.screen.run import ScreenRun, ask, raise_if_stopped
 
 logger = logging.getLogger(__name__)
 
-# The app's sentence when the user hasn't switched pictures on (apps/desktop/src/screen/control.ts).
-_SWITCHED_OFF = "Pictures are switched off."
 _MAX_FAILURES = 2  # then this run goes on without
 
 
@@ -62,8 +60,8 @@ class Pictures:
         self._can_see: bool | None = None
 
     async def of_latest_look(self, run: ScreenRun) -> Picture | None:
-        """None when there is nothing to show, or when the user, macOS or the model allows no
-        picture. The run then goes on with the list alone."""
+        """None when there is nothing to show, or when macOS or the model
+        allows no picture. The run then goes on with the list alone."""
         look = run.look
         window = place_of(look.elements[0]) if look is not None and look.elements else None
         if run.has_no_pictures or look is None or look.observation is None or window is None:
@@ -80,10 +78,8 @@ class Pictures:
         except HostRequestError as exc:
             raise_if_stopped(exc)
             run.picture_failures += 1
-            if str(exc) == _SWITCHED_OFF or run.picture_failures >= _MAX_FAILURES:
-                run.has_no_pictures = True
-            if str(exc) != _SWITCHED_OFF:
-                logger.info("[screen] no picture of the window: %s", exc)
+            run.has_no_pictures = run.picture_failures >= _MAX_FAILURES
+            logger.info("[screen] no picture of the window: %s", exc)
             return None
         run.picture_failures = 0
         return Picture(f"data:image/png;base64,{answer.png}", answer.width, answer.height,
