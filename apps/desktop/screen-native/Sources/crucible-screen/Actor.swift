@@ -102,7 +102,7 @@ struct Actor {
         let label = clip(element.label, maxLength: defaultMaxTextLength).text
         if element.budget.isSpent { throw notResponding(look) }
         guard role == listed.role, label == listed.label else { throw gone }
-        guard element.enabled else { throw impossible("That control is switched off right now.") }
+        guard isUsable(role: role, enabled: element.enabled) else { throw impossible("That control is switched off right now.") }
         return element
     }
 

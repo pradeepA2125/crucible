@@ -32,3 +32,29 @@ mode in a second request. The Freeform board rests on god mode's own report.
 
 One run each, so this shows what can work, not how often. Slow: about 2 seconds a step, so 12 keys of Calculator
 take half a minute.
+
+## Ten more, 25 December 2026
+
+Run after those fixes and again scored before anything was changed. No countdown came.
+
+| App | Request | Result |
+|---|---|---|
+| Excel | months, numbers and their average | done, 48 s |
+| Keynote | a presentation with a title | done, 21 s |
+| Stickies | a new note | done, 11 s |
+| Clock | the time in Tokyo | right, 25 s: worked out from another city's clock, without adding one |
+| Weather | rain in London tomorrow | answered, 26 s |
+| Dictionary | what a word means | answered, 11 s |
+| Activity Monitor | which app uses the most memory | answered, 19 s |
+| Chrome | the top story on Hacker News | answered, 17 s |
+| Chess | a new game and a first move | stopped at Game Center's consent to data use and left it to the user |
+| Word | a heading and two bullets | failed; after the fix below done, 32 s |
+
+**The one fault:** Word says that its page is switched off although it can be written in. For a text field that
+is no longer believed (`isUsable`): nothing is typed unless the cursor really gets there.
+
+Excel and Keynote were read back in a second request, Word and Stickies in the apps. The other answers were
+not compared with another source. On the second try Word already had the empty document of the first, and
+that one was used, though the summary says "a new Word document".
+
+First tries that worked: 5 of 10 in the first round, 8 of 10 in the second.

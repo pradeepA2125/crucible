@@ -76,6 +76,12 @@ final class ActingTests: XCTestCase {
         XCTAssertNil(openingRefusal(bundleId: "com.apple.mail", runningPids: [], refusals: refusals))
     }
 
+    func testOnlyAFieldIsTriedThoughItSaysItIsOff() {
+        XCTAssertTrue(isUsable(role: "AXTextArea", enabled: false))
+        XCTAssertFalse(isUsable(role: "AXButton", enabled: false))
+        XCTAssertTrue(isUsable(role: "AXButton", enabled: true))
+    }
+
     func testAnEditorWithOnlyALineBreakIsBlank() {
         for blank in ["", "\n", "\u{200B}", "\u{FEFF}\n"] { XCTAssertTrue(isBlankField(blank)) }
         for text in ["a", " ", "\n\nHi"] { XCTAssertFalse(isBlankField(text)) }

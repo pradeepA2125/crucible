@@ -33,6 +33,10 @@ public func typingSteps(_ text: String) -> [TypingStep] {
     return steps
 }
 
+/// Whether a control may be tried. Word calls its page switched off although it can be written in, so
+/// for a field that isn't taken as an answer: nothing is typed unless the cursor gets there.
+public func isUsable(role: String, enabled: Bool) -> Bool { enabled || editableRoles.contains(role) }
+
 /// `textRefusal` with the reason it is answered with.
 public func typingRefusal(_ text: String, role: String, secure: Bool) -> ActionRefusal? {
     textRefusal(text, role: role, secure: secure).map {
