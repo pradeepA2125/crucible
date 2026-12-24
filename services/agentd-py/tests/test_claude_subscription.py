@@ -707,6 +707,31 @@ async def test_forced_tool_refusal_falls_back_to_auto_and_is_remembered_per_mode
 
 
 @pytest.mark.asyncio
+async def test_requests_refused_together_all_fall_back_to_auto():
+    """Sub-agents start at the same moment: each was sent before any refusal was known."""
+    forced = asyncio.Event()
+    count = 0
+
+    async def handler(request):
+        nonlocal count
+        if json.loads(request.content)["tool_choice"]["type"] == "auto":
+            return stream_response()
+        count += 1
+        if count == 3:
+            forced.set()
+        await asyncio.wait_for(forced.wait(), 2)
+        return httpx.Response(400, json={"error": {"message": REFUSAL}})
+
+    async def bearer():
+        return "test"
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        transport = ClaudeSubscriptionTransport(bearer, registration_id=REG, client=client)
+        assert await asyncio.gather(*(_json_call(transport) for _ in range(3))) == [
+            {"ok": True}] * 3
+
+
+@pytest.mark.asyncio
 async def test_other_400_is_not_taken_for_a_tool_choice_refusal():
     calls = []
 

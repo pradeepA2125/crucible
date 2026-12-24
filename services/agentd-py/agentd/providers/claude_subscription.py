@@ -285,11 +285,13 @@ class ClaudeSubscriptionTransport:
         schema: dict[str, Any],
         callbacks: tuple[Callable[..., Any] | None, Callable[..., Any] | None, Any],
     ) -> dict[str, Any]:
+        # As it was when this request went out: another one may learn of the refusal meanwhile.
+        was_auto = model in self._auto_only
         try:
             return await self._request(
                 self._body(model, instructions, messages, schema), *callbacks)
         except ClaudeToolChoiceRefused:
-            if model in self._auto_only:
+            if was_auto:
                 raise
             logger.info("[claude] %s refuses a forced tool_choice; using auto", model)
             self._auto_only.add(model)
