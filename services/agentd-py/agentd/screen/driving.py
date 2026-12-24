@@ -25,9 +25,14 @@ from agentd.screen.cards import (
     message_to_send,
     what_they_belong_to,
 )
-from agentd.screen.conversation import DOUBT, conversation_changes, without_drafts_button
+from agentd.screen.conversation import (
+    DOUBT,
+    conversation_changes,
+    is_same_composer,
+    without_drafts_button,
+)
 from agentd.screen.delivery import delivery_of
-from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord
+from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord, press_target
 from agentd.screen.names import name_or_kind, repeatable_name
 from agentd.screen.paying import raised_if_it_may_pay
 from agentd.screen.prompts import (
@@ -143,6 +148,9 @@ _GONE_BEFORE_ASKING = (
 _MOVED_BEFORE_ASKING = (
     "Not carried out, and the user wasn't asked: the window changed after you chose this step, and "
     "it may show another conversation now. Look at the listing and decide again what to do.")
+_MOVED_AFTER_APPROVAL = (
+    "Not carried out: after this step was approved the window changed, and it may show another "
+    "conversation now. Look at the listing and decide again what to do.")
 _ASKED_TO_CHANGE = ("Not carried out: the user saw this step and wants something changed first. "
                     "Their words are the last entry of user_changes.")
 
@@ -358,6 +366,22 @@ def _other_conversation(
         field, before, later, after, is_typing=step["type"] == "type")
 
 
+def _is_same_box(
+    run: ScreenRun, old_step: dict[str, object], before: Observation,
+    step: dict[str, object], after: Observation,
+) -> bool:
+    """For a press on Send where it isn't known which field holds the message, so that
+    `_other_conversation` has nothing to go by."""
+    if step["type"] != "press" or (_written_field(run, old_step, before) is not None
+                                   and _written_field(run, step, after) is not None):
+        return True
+    send, later = (element_by_id(look, each["element_id"])
+                   for look, each in ((before, old_step), (after, step)))
+    if send is None or later is None or press_target(before, send).kind != "send":
+        return True
+    return is_same_composer(send, before, later, after)
+
+
 def _without_drafts(
     run: ScreenRun, step: dict[str, object], card: ApprovalCard, before: Observation,
     after: Observation,
@@ -480,8 +504,11 @@ def note_deliveries(run: ScreenRun) -> None:
         shown = delivery_of(field, before, run.look, user_name())
         if shown == "sent" and all(other <= step for other in run.shown_as_sent):
             run.shown_as_sent.add(step)
+            run.failed_sends.discard(step)
         elif shown == "failed":
             run.shown_as_sent.discard(step)
+            if step == max(run.sends):  # else it can be about a later message
+                run.failed_sends.add(step)
 
 
 def _record(run: ScreenRun, attempt: _Attempt) -> ActionRecord:
@@ -628,17 +655,19 @@ class Driver:
                     _count_expired(run, attempt)
                 return _Result(_NOT_FOUND, fresh)
             elsewhere = _other_conversation(run, attempt.step, old, step, new)
+            is_same_box = _is_same_box(run, attempt.step, old, step, new)
             before = self._card(run, attempt, old)
             self._go_by(run, attempt, step, fresh)
             after = self._card(run, attempt, new)
             approved, card, look = card, self._card(run, attempt, fresh), fresh
             may_go = approved.needs_click or not card.needs_click
-            if not elsewhere and may_go and before.covers(after):
+            if not elsewhere and is_same_box and may_go and before.covers(after):
                 if is_unasked and await self._approvals() != "never":
                     continue  # they want to be asked after all
                 attempt.approved_by, attempt.card = decision.by, card
                 return None
-            self._note_expired(attempt, _for_the_log(elsewhere) or before.changes_to(after))
+            self._note_expired(attempt, _for_the_log(elsewhere) or (
+                before.changes_to(after) if is_same_box else ("composer",)))
             if not is_unasked:
                 # A doubt only counts when the window changed again after it.
                 if card.content == approved.content and (
@@ -655,7 +684,7 @@ class Driver:
             if is_unasked:  # another place, or a doubt about it, is for the user to judge
                 run.unasked_expired[_control(attempt)] += _MAX_EXPIRED if elsewhere else 1
             if _goes_back(run, attempt, moved_on):
-                return _Result(_MOVED_BEFORE_ASKING, look)
+                return _Result(_MOVED_AFTER_APPROVAL, look)
             if is_unasked:
                 card = _with_note(card, _doubt_about(elsewhere))
                 attempt.has_changed_unasked = True

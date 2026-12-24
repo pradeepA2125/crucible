@@ -85,7 +85,7 @@ _DENIES_SENDING = re.compile(
 _DOUBTS_SENDING = re.compile(
     r"\b(?:fail(?:ed|s|ure)?|error|retry|try again|resend|undelivered|unsent|pending|queued|"
     r"sending|unsure|unclear|uncertain|cannot|unable|perhaps|maybe|probably|seems|stuck|"
-    r"not (?:sure|certain|sent|delivered)|"
+    r"not (?:sure|certain|sent|delivered)|never|outbox|still|offline|"
     r"(?:may|might|did|does|has|is|was|could|can) not|(?:may|might)(?: \w+)? have)\b|n['’]t\b",
     re.IGNORECASE)
 # "I pressed send, and …", at the start of what the model says.
@@ -314,12 +314,14 @@ def finished_summary(
     summary: str, actions: Sequence[ActionRecord], *, drafted_at: int | None,
     addresses_opened: Collection[int] = (), last_look: Observation | None = None,
     is_draft_untouched: bool = False, shown_as_sent: Collection[int] = (),
+    failed_sends: Collection[int] = (),
 ) -> str:
     """For a run that ended with `done`: what the records show, then those of the model's own
     words that they back. What they can't tell is said to be so. `last_look` is where a text
     that the model quotes from the app must be. With `is_draft_untouched` nothing can have been
     sent, so that is only said to correct the model. `shown_as_sent` are the steps whose message
-    the chat then showed: that is said, unless the model saw something that speaks against it."""
+    the chat then showed: that is said, unless the model saw something that speaks against it.
+    `failed_sends`: it showed that these failed, and that is said whatever the model claims."""
     if _DOUBTS_SENDING.search(summary):
         shown_as_sent = ()
     steps = _without_retried_typing(sent_steps(actions), actions)
@@ -329,6 +331,10 @@ def finished_summary(
     dropped = [part for part in parts if part in denials or any(
         not _is_backed(claim, steps, sent, or_unknown=False)
         or (denials and _SENDS.fullmatch(claim)) for claim in _claims(part))]
+    not_delivered = _on_failures(steps, failed_sends)
+    if not_delivered:
+        dropped += [part for part in parts if _DOUBTS_SENDING.search(part)
+                    or any(_SENDS.fullmatch(claim) for claim in _claims(part))]
     kept = [part for part in parts if part not in dropped]
     if not steps:
         return spoken(" ".join(
@@ -343,6 +349,9 @@ def finished_summary(
             _SENDS.fullmatch(claim) for part in dropped for claim in _claims(part)):
         hedge = _NOT_SENT if sent == "no" else _NOT_KNOWN
     failed = _on_a_failed_send(denials, last_look) if denials else ""
+    if not_delivered:
+        hedge = "" if hedge in (_DRAFT_UNKNOWN, _NOT_KNOWN) else hedge
+        failed = not_delivered if failed in ("", _MAYBE_FAILED) else failed
     is_known = sent == "yes" and all(
         step.step in shown_as_sent for step in steps
         if step.action != "type" and _sends(step, has_draft=True) != "no")
@@ -358,6 +367,14 @@ def finished_summary(
     elif is_joined:
         told[0] = told[0][0].upper() + told[0][1:]
     return spoken(" ".join(part for part in (lead, hedge, *told, failed) if part))
+
+
+def _on_failures(steps: Sequence[ActionRecord], failed_sends: Collection[int]) -> str:
+    failed = [step for step in steps if step.step in failed_sends]
+    if not failed:
+        return ""
+    which = "the message" if len(steps) == 1 else "the last message"
+    return f"As far as I can tell, {failed[-1].app} didn't deliver {which}."
 
 
 def _sent_sentence(step: ActionRecord) -> str:
@@ -381,10 +398,12 @@ def _without_the_press(
 
 def ended_summary(
     sentence: str, actions: Sequence[ActionRecord], *, shown_as_sent: Collection[int] = (),
+    failed_sends: Collection[int] = (),
 ) -> str:
     """For a run that failed or was stopped, which may already have sent something."""
     steps = _without_retried_typing(sent_steps(actions), actions)
     if not steps:
         return sentence
     approved = _approved_sentence(steps, shown_as_sent)
-    return spoken(f"{sentence} Before that, {approved[0].lower()}{approved[1:]}")
+    failed = _on_failures(steps, failed_sends)
+    return spoken(f"{sentence} Before that, {approved[0].lower()}{approved[1:]} {failed}")

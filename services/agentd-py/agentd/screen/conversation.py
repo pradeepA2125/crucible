@@ -128,7 +128,7 @@ def _drafts_button(look: Observation, field: Element) -> Element | None:
     look = with_groups(look)
     own = element_by_id(look, field.id)
     assert own is not None
-    for holder in elements_around(look, own):  # the innermost one with a Send is its box
+    for holder in reversed(elements_around(look, own)):  # the innermost one with a Send is its box
         inside = elements_inside(look, holder)
         sends = [part for part in inside
                  if part.role == "AXButton" and is_send_button(_name_of(part))]
@@ -141,6 +141,37 @@ def _drafts_button(look: Observation, field: Element) -> Element | None:
                      and is_on_line(place_of(found[0]), place_of(sends[0])))
         return found[0] if is_beside else None
     return None
+
+
+def is_same_composer(send: Element, before: Observation, later: Element, after: Observation,
+                     ) -> bool:
+    """For a message whose field isn't known: whether no button, and nothing without a name, came
+    or went around Send, since that can be a file or a person. Texts are compared with the card."""
+    return _composer(before, send) == _composer(after, later)
+
+
+def _composer(look: Observation, send: Element) -> tuple[Counter[_Said], Counter[str]]:
+    look = with_groups(look)
+    own, window = element_by_id(look, send.id), look.elements[0]
+    assert own is not None
+    around = [elements_inside(look, holder) for holder in reversed(elements_around(look, own))]
+    inside = next((parts for parts in around if any(map(_is_filled, parts))),
+                  next((parts for parts in around if len(parts) > 1), []))
+    # A history or a list of chats changes by itself.
+    apart = {each.id for part in inside
+             if part.role in _SCROLLING_ROLES and _is_high(part, window)
+             and own not in (held := elements_inside(look, part))
+             and not any(map(_is_filled, held)) for each in (part, *held)}
+    parts = [part for part in inside if part.id not in apart and part.role != "AXGroup"
+             and not is_editable(part)]
+    buttons = Counter(said for part in parts if part.role in PRESSABLE_ROLES
+                      for said in _said(look, part)
+                      if not is_status(said[1]) and not is_drafts_button(said[1]))
+    return buttons, Counter(part.role for part in parts if not _said(look, part))
+
+
+def _is_filled(part: Element) -> bool:
+    return is_editable(part) and not part.secure and bool((part.value or "").strip())
 
 
 def _without(look: Observation, part: Element | None) -> Observation:

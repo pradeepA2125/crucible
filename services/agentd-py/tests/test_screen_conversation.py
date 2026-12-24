@@ -834,6 +834,7 @@ async def test_another_chat_after_an_approval_that_ended_gets_no_card_either() -
     await _run(model, mac, user)
     assert len(user.cards) == 1 and mac.acts == []
     assert "another conversation" in _result(model)
+    assert "wasn't asked" not in _result(model) and "approved" in _result(model)
 
 
 @pytest.mark.asyncio
@@ -864,3 +865,85 @@ async def test_the_note_stays_when_the_user_wants_to_be_asked_again() -> None:
     assert mac.acts == []
     assert [card.note for card in user.cards] == [
         "This changed to another conversation or window while I was checking."]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", SENDS)
+async def test_the_button_for_drafts_beside_a_second_composer(kind: str) -> None:
+    thread = [
+        _part("box2", "AXGroup", 280, 600, 720, 50, parent="main"),
+        _part("field2", "AXTextArea", 290, 600, 600, 40, parent="box2", label="Reply…"),
+        _part("send2", "AXButton", 900, 610, 80, 30, parent="box2", label="Send")]
+    before, after = (_with(look, *thread, after="history")
+                     for look in SAME_FOR_SENDING["the button for drafts"])
+    mac, user = _Mac(before, after, chat(draft="", **DM)), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, SENDS[kind], _done("Ready."), _done("Ready.")), mac, user)
+    assert len(mac.acts) == 1 and len(user.cards) == 1
+
+
+# ------------------------------------------------------------------ the message's field is unknown
+
+
+def _unfocused(look: Look, *parts: dict[str, object], after: str) -> Look:
+    return {**_with(look, *parts, after=after), "focused": None}
+
+
+def _in_mail(role: str, x: int, y: int, name: str | None) -> dict[str, object]:
+    return _part("new", role, x, y, 80, 20, parent="w", label=name)
+
+
+_NOTE = _part("note", "AXTextField", 300, 50, 300, 20, parent="main", label="Note", value="abc")
+MAIL = _unfocused(_mail("Priya"), _part("subject", "AXTextField", 100, 60, 500, 20, parent="w",
+                                        label="Subject", value="Lunch"), after="to0")
+TWO_FIELDS = _unfocused(chat(**DM), _NOTE, after="head")
+IN_ITS_COMPOSER = {
+    **{f"mail, {name} beside Send": (MAIL, _with(MAIL, _in_mail(role, 700, 2, name), after="to0"))
+       for role, name in (("AXButton", "Emoji"), ("AXButton", "Ben Holt"),
+                          ("AXButton", "notes.pdf"), ("AXImage", None))},
+    "mail, a recipient": (MAIL, _with(MAIL, _in_mail("AXButton", 300, 30, "Ben Holt"),
+                                      after="to0")),
+    "mail, a file under the body": (
+        MAIL, _with(MAIL, _in_mail("AXButton", 10, 770, "notes.pdf"), after="field")),
+    **{f"chat, {name} at {y}": (TWO_FIELDS, _with(TWO_FIELDS, _part(
+        "new", role, 300, y, 60, 20, parent="box", label=name), after="field"))
+       for role, name in (("AXButton", "Emoji"), ("AXButton", "garden.png"), ("AXImage", None))
+       for y in (685, 750, 780)},
+}
+_BUSY = {**_with(TWO_FIELDS, _part("menu", "AXButton", 10, 755, 60, 20, parent="side",
+                                   label="Dee"), after="c2")}
+
+
+def _status(look: Look, value: str) -> Look:
+    return _with(look, _part("state", "AXButton", 500, 755, 80, 20, parent="box", label=value),
+                 after="field")
+
+
+STILL_ITS_COMPOSER = {
+    "mail": (MAIL, MAIL), "chat": (TWO_FIELDS, TWO_FIELDS),
+    "the button for drafts": (TWO_FIELDS, _with(TWO_FIELDS, *_tool(DRAFTS), after="field")),
+    "a status": (_status(TWO_FIELDS, "Saving…"), _status(TWO_FIELDS, "Saved")),
+    **{"mail, a button in the list of mails": tuple(_with(
+        MAIL, _part("mails", "AXList", 0, 130, 90, 600, parent="w"),
+        _part("mail", "AXButton", 0, 130, 90, 30, parent="mails", label=label), after="w")
+        for label in ("Dee", "Dee 2"))},
+    "a button in the list of chats": (_BUSY, _with(_BUSY, menu={"label": "Dee 2"})),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_back", [False, True])
+@pytest.mark.parametrize("name", IN_ITS_COMPOSER)
+async def test_without_a_known_field_what_is_around_send_must_stay(
+        name: str, is_back: bool) -> None:
+    looks = IN_ITS_COMPOSER[name][::-1] if is_back else IN_ITS_COMPOSER[name]
+    mac, user = _Mac(*looks), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, SEND, _done("Ready."), _done("Ready.")), mac, user)
+    assert mac.acts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", STILL_ITS_COMPOSER)
+async def test_without_a_known_field_ordinary_changes_ask_once(name: str) -> None:
+    mac, user = _Mac(*STILL_ITS_COMPOSER[name]), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, SEND, _done("Ready."), _done("Ready.")), mac, user)
+    assert len(mac.acts) == 1 and len(user.cards) == 1

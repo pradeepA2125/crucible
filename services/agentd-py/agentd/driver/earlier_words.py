@@ -17,9 +17,12 @@ def earlier_user_words(messages: Sequence[ChatMessage], now: datetime) -> tuple[
     """The user's own messages word for word, oldest first, without the newest one, which is the
     request itself. When that one answers a question, the message that led to it is among them.
 
-    Never what an agent wrote, nor a spoken exchange, which can be words said to a card."""
-    said = [m for m in messages if m.role == "user" and not is_voice_message(m)
-            and m.content.strip()][:-1]
+    Never what an agent wrote, nor a spoken exchange, which can be words said to a card. Nor
+    anything before such an exchange: it can have been a correction ("No, to Ben")."""
+    own = [m for m in messages if m.role == "user" and m.content.strip()]
+    newest = next((m for m in reversed(own) if not is_voice_message(m)), None)
+    since = max((at for at, m in enumerate(own) if is_voice_message(m)), default=-1) + 1
+    said = [m for m in own[since:] if m is not newest]
     words: list[str] = []
     room = _MAX_CHARS
     for message in reversed(said[-_MAX_MESSAGES:]):

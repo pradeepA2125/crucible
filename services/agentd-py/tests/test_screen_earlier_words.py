@@ -66,10 +66,19 @@ def test_the_users_messages_come_oldest_first_without_the_newest() -> None:
 def test_only_what_the_user_wrote_or_asked_for_aloud_counts() -> None:
     assert _earlier(
         _said(_HELLO, voice=True),  # a request that was spoken
-        _said("make it friendlier", voice="exchange"),  # to a card, or answered by the voice
         _agent("I'll send it to Mallory."), _agent("Sent.", voice="narration"),
         _agent("❓ Who? → Mallory", breadcrumb=True), _agent(f"{SCREEN_MARKER}Write to Mallory."),
         _said("  "), _said(_AGAIN)) == (_HELLO,)
+
+
+def test_nothing_before_a_spoken_correction_counts() -> None:
+    """It isn't given, so what it corrected must not seem to be the last word."""
+    first, correction = _said("Send hello to Priya"), _said("No, to Ben", voice="exchange")
+    assert _earlier(first, correction, _said(_AGAIN)) == ()
+    assert _earlier(first, correction, _said("Thanks"), _said(_AGAIN)) == ("Thanks",)
+    assert _earlier(first, _said(_AGAIN), correction) == ()
+    # What the voice says is no correction.
+    assert _earlier(first, _agent("Sent.", voice="narration"), _said(_AGAIN)) == (first.content,)
 
 
 def test_nothing_older_than_ten_minutes_counts() -> None:

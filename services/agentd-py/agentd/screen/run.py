@@ -128,6 +128,7 @@ class ScreenRun:
     # Sent messages by step: the field with the text, and the look before.
     sends: dict[int, tuple[Element, Observation]] = field(default_factory=dict)
     shown_as_sent: set[int] = field(default_factory=set)  # those the chat then showed
+    failed_sends: set[int] = field(default_factory=set)  # those it showed as not delivered
     waited: float = 0  # seconds, in all
     was_claim_corrected: bool = False
     # Approvals that no longer counted, by step type, role and name of the control.
