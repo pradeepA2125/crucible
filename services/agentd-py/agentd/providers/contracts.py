@@ -93,7 +93,10 @@ def narrow_schema_for_type(
     if not missing:
         return None
     narrowed = copy.deepcopy(schema)
-    narrowed["required"] = ["type", "thought"] + action_fields
+    required = schema.get("required")
+    # A schema that lets the thought be left out (god mode's driver) goes on doing so.
+    is_thought_optional = isinstance(required, list) and "thought" not in required
+    narrowed["required"] = ["type", *([] if is_thought_optional else ["thought"]), *action_fields]
     return narrowed
 
 

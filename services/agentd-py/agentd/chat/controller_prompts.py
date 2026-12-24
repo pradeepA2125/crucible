@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 from collections.abc import Sequence
+from typing import cast
 
 from agentd.history_metadata import project_history
 from agentd.performance import profile_sync
@@ -327,6 +328,12 @@ def _tight_variant_branch(variant: str) -> dict[str, object]:
     }
 
 
+def _make_thought_optional(schema: dict[str, object]) -> None:
+    """God mode's driver only: a right action without the note was refused and asked for again,
+    about 9 s each time."""
+    schema["required"] = [f for f in cast(list[str], schema["required"]) if f != "thought"]
+
+
 def controller_response_schema(
     *, phase: str, allowed_types: Sequence[str] | None = None, tight: bool = False,
     anyof: bool = False, all_fields_required: bool = False, team_member: bool = False,
@@ -352,6 +359,9 @@ def controller_response_schema(
     report_status = _TEAM_REPORT_STATUS if team_member else _REPORT_STATUS
     if tight or anyof:
         branches = [_tight_variant_branch(v) for v in types]
+        if phase == "DRIVER":
+            for branch in branches:
+                _make_thought_optional(branch)
         for variant, branch in zip(types, branches, strict=True):
             props = branch["properties"]
             if memory_v2 and variant in {"answer", "submit_changes"}:
@@ -392,6 +402,8 @@ def controller_response_schema(
                     extra.append(field)
         existing = list(schema.get("required", []))  # type: ignore[arg-type]
         schema["required"] = existing + [f for f in extra if f not in existing]
+    if phase == "DRIVER":
+        _make_thought_optional(schema)
     return schema
 
 
