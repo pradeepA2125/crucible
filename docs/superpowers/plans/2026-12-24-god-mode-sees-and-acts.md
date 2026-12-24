@@ -64,3 +64,11 @@ The word lists and layout rules (`effects.py`, `paying.py`, `consequence.py`, `r
 `history.py`, `groups.py`) are gone, `judging.py` takes the model's word, and a control that can't be
 pressed is clicked in the picture instead. Results: `docs/superpowers/evals/2026-12-24-god-mode-who-judges.md`.
 Then ten apps never tried before: `docs/superpowers/evals/2026-12-24-god-mode-ten-apps.md`.
+
+## Must be done before god mode's screen control is finished
+
+- [ ] **Make each step faster.** Pradeep, 25 December 2026: later, but not to be skipped. The model takes 1.2 to 3.8 s to
+  choose; carrying a step out takes 0.1 to 0.3 s. To try, each measured with `evals.screen_judgement` and
+  `evals.screen_injection` for lost accuracy: smaller pictures, a shorter listing, no picture when nothing drawn
+  changed, more reuse of the prompt cache, a faster model for simple steps. Compare with
+  `docs/superpowers/evals/2026-12-24-god-mode-ten-apps.md` (Calculator 9 s, Numbers 21 s, Slack to the countdown 19 s).
