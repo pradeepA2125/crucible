@@ -34,6 +34,7 @@ DRAFT = "Lunch at noon tomorrow"
 @pytest.fixture(autouse=True)
 def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
+    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", ())
     monkeypatch.setenv("CRUCIBLE_INJECTION_DEFENSE", "1")
 
 
@@ -350,6 +351,110 @@ async def test_the_gate_can_end_the_run() -> None:
         mac = _Mac(_chat(DRAFT))
         assert await _run(_Model(OBSERVE, _press()), mac, _User(error)) == outcome
         assert mac.acts == [] and mac.drives == ["on", "off"]
+
+
+# ------------------------------------------------------------------ settling before a card
+
+
+def _drafts(label: str = "Manage drafts") -> dict[str, object]:
+    return _element("e5", "AXButton", label, y=100)
+
+
+_LISTING_NOW = "The window now:"
+
+
+@pytest.fixture
+def pauses(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Looks before a card are taken as in real life, without the waiting."""
+    taken: list[float] = []
+
+    async def note(seconds: float) -> None:
+        taken.append(seconds)
+
+    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", (0.5,) * 4)
+    monkeypatch.setattr("agentd.screen.driving.asyncio.sleep", note)
+    return taken
+
+
+def _looks(mac: _Mac) -> int:
+    return sum(op == "screen.observe" for op, _ in mac.calls)
+
+
+@pytest.mark.asyncio
+async def test_a_card_waits_until_the_window_is_steady(pauses: list[float]) -> None:
+    steady = _chat(DRAFT, _drafts())
+    mac, user = _Mac(_chat(DRAFT), steady, steady, steady, _chat()), _User(APPROVE)
+    looks_at_card: list[int] = []
+    ask = user.ask
+
+    async def count(card: ApprovalCard) -> Decision:
+        looks_at_card.append(_looks(mac))
+        return await ask(card)
+
+    user.ask = count  # type: ignore[method-assign]
+    await _run(_Model(OBSERVE, _press(), _done()), mac, user)
+    assert looks_at_card == [3] and len(user.cards) == 1
+    assert user.cards[0].belonging.hidden_names == ["Manage drafts"]
+    assert [act["observation"] for act in mac.acts] == [4]  # the look after the approval
+    assert pauses[:2] == [0.5, 0.5]
+
+
+@pytest.mark.asyncio
+async def test_a_steady_window_costs_one_look(pauses: list[float]) -> None:
+    mac = _Mac(_chat(DRAFT), _chat(DRAFT), _chat(DRAFT), _chat())
+    await _run(_Model(OBSERVE, _press(), _done()), mac, _User(APPROVE))
+    assert [act["observation"] for act in mac.acts] == [3] and pauses[0] == 0.5
+
+
+@pytest.mark.asyncio
+async def test_a_window_that_never_rests_gets_its_card_after_two_seconds(
+        pauses: list[float]) -> None:
+    mac, user = _Mac(*(_chat(f"Draft {at}") for at in range(9))), _User(REJECT)
+    await _run(_Model(OBSERVE, _press()), mac, user)
+    assert pauses == [0.5] * 4 and _looks(mac) == 5
+    assert user.cards[0].content == ("Draft 4",)
+
+
+@pytest.mark.asyncio
+async def test_slow_looks_do_not_make_it_longer(
+        pauses: list[float], monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = iter(range(0, 1000, 3))
+    monkeypatch.setattr("agentd.screen.driving.time.monotonic", lambda: float(next(clock)))
+    mac, user = _Mac(*(_chat(f"Draft {at}") for at in range(9))), _User(REJECT)
+    await _run(_Model(OBSERVE, _press()), mac, user)
+    assert pauses == [0.5] and len(user.cards) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_control_that_went_while_settling_gets_no_card(pauses: list[float]) -> None:
+    gone = _chat(DRAFT, send=_element("e9", "AXButton", "Emoji"))
+    mac, user = _Mac(_chat(DRAFT), gone), _User()
+    model = _Model(OBSERVE, _press(), _done("The draft is ready."))
+    await _run(model, mac, user)
+    assert user.cards == [] and mac.acts == []
+    assert "no longer there" in _result(model) and "approved" not in _result(model)
+    assert _looks(mac) == 3 and _LISTING_NOW in _result(model)  # two alike end the waiting
+    # One that is only away for a moment is asked about.
+    mac, user = _Mac(_chat(DRAFT), gone, _chat(DRAFT), _chat(DRAFT)), _User(REJECT)
+    await _run(_Model(OBSERVE, _press()), mac, user)
+    assert len(user.cards) == 1 and _looks(mac) == 4
+
+
+@pytest.mark.asyncio
+async def test_a_step_without_a_card_does_not_wait(pauses: list[float]) -> None:
+    mac = _Mac(_chat(), _chat(DRAFT))
+    await _run(_Model(OBSERVE, _type(), _done("Ready.")), mac)
+    assert 0.5 not in pauses and _looks(mac) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_next_card_after_a_change_waits_too(pauses: list[float]) -> None:
+    looks = [_chat(DRAFT)] * 2 + [_chat("Lunch"), _chat("Lunch at one"), _chat("Lunch at one")]
+    mac, user = _Mac(*looks), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, _press()), mac, user)
+    assert [card.content for card in user.cards] == [(DRAFT,), ("Lunch at one",)]
+    assert user.cards[1].note == "The message changed after you approved, so nothing was sent."
+    assert mac.acts == []
 
 
 # ------------------------------------------------------------------ what the app answers

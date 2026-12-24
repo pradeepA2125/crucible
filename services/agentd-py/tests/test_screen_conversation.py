@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from agentd.screen.conversation import DOUBT, conversation_changes
+from agentd.screen.conversation import DOUBT, Act, conversation_changes
 from agentd.screen.prompts import Element, Observation
 from tests.test_screen_driving import (
     APPROVE,
@@ -29,6 +29,7 @@ from tests.test_screen_driving import (
 @pytest.fixture(autouse=True)
 def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
+    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", ())
 
 
 DRAFT, NEW = "Lunch at one?", "Lunch at noon?"
@@ -316,9 +317,9 @@ def _field(look: Observation) -> Element:
     return next(each for each in look.elements if each.id == "field")
 
 
-def _failed(before: Look, after: Look) -> tuple[str, ...]:
+def _failed(before: Look, after: Look, act: Act = "typing") -> tuple[str, ...]:
     first, second = Observation.model_validate(before), Observation.model_validate(after)
-    return conversation_changes(_field(first), first, _field(second), second, is_typing=True)
+    return tuple(conversation_changes(_field(first), first, _field(second), second, act=act))
 
 
 def _moved(look: Look) -> Look:
@@ -537,5 +538,166 @@ async def test_the_log_names_the_failed_check_and_nothing_read(
                _User(APPROVE, REJECT))
     (line,) = [each.getMessage() for each in caplog.records if "approved" in each.getMessage()]
     assert line == ("[screen] an approved type wasn't carried out: "
-                    "window title, surroundings, history")
+                    "window title, surroundings (+1 AXWebArea, -1 AXWebArea), "
+                    "history (8 before, 8 after, 0 shared)")
     assert not any(word in caplog.text for word in ("garden", "boats", "Lunch"))
+
+
+# ------------------------------------------------------------------ sending: one click is enough
+
+
+def _tool(label: str, *, x: int = 760, y: int = 750, value: str | None = None,
+          caption: str | None = None) -> list[dict[str, object]]:
+    """A button in the box with the field, with its caption as a text of its own."""
+    button = _part("tool", "AXButton", x, y, 60, 30, parent="box", label=label, value=value)
+    return [button, *([_part("caption", "AXStaticText", x, y, 60, 30, parent="tool",
+                             value=caption)] if caption else [])]
+
+
+def _with_tool(label: str, look: Look | None = None, **over: object) -> Look:
+    return _with(look or chat(**DM), *_tool(label, **over),  # type: ignore[arg-type]
+                 after="field")
+
+
+LOADED = (*MESSAGES[2:5], "Loaded a little later, about the pond", *MESSAGES[5:10])
+SENDS = {"send": SEND, "return": RETURN}
+SAME_FOR_SENDING = {
+    "a known tool": (chat(**DM), _with_tool("Manage drafts")),
+    "a known tool with a caption": (chat(**DM), _with_tool("Emoji", caption="Emoji")),
+    "an entry was loaded": (chat(**DM), chat(LOADED, **DM)),
+    "several, also at the end": (
+        chat(MESSAGES[:6], **DM),
+        chat((*MESSAGES[:2], OTHERS[0], *MESSAGES[2:6], OTHERS[1]), **DM)),
+}
+THREAD = {"title": TITLE, "label": NAMED, "header": "garden-club"}  # all like the channel
+WIDE = {"history": {"frame": {"x": 500, "y": 100, "width": 400, "height": 560}}}
+OTHER_FOR_SENDING = {
+    "a person": ("surroundings", chat(**DM), _with_tool("Priya Rao")),
+    "a file": ("surroundings", chat(**DM), _with_tool("garden.png")),
+    "a tool that is on": ("surroundings", chat(**DM), _with_tool("Bold", value="1")),
+    "a tool with something else in it": (
+        "surroundings", chat(**DM), _with_tool("Mention", caption="Ben Holt")),
+    "a name like a tool's, over the history": (
+        "surroundings", chat(**DM),
+        _with(chat(**DM), _button("Workflows", 60), after="head")),
+    "Send itself": ("surroundings", chat(**DM), _with(chat(**DM), send={"label": "Send now"})),
+    "a text called like a tool": (
+        "surroundings", chat(**DM), _with(chat(**DM), _text("Emoji"), after="send")),
+    "a tool in a new row of recipients": (
+        "surroundings", chat(**DM), chat(recipients=("Ben",), **DM)),
+    "a thread with only messages of its channel": (
+        "history", chat(MESSAGES[:9], **THREAD),
+        chat((MESSAGES[1], MESSAGES[4], MESSAGES[7]), **THREAD)),
+    "a thread with most messages of its channel, in a column of its own": (
+        "history", chat(MESSAGES[:5], **THREAD),
+        _with(chat((MESSAGES[0], MESSAGES[2], MESSAGES[4]), **THREAD), **WIDE)),
+    "a thread with replies of its own": (
+        "history", chat(MESSAGES[:6], **THREAD),
+        chat((*MESSAGES[2:5], OTHERS[0], OTHERS[1]), **THREAD)),
+    "another chat with the same greetings": (
+        "history", chat((*MESSAGES[:3], *OTHERS[:3]), **DM),
+        chat((*MESSAGES[:3], *OTHERS[6:9]), **DM)),
+    "entries in another order": (
+        "history", chat(MESSAGES[:6], **DM),
+        chat((MESSAGES[1], MESSAGES[0], *MESSAGES[2:6]), **DM)),
+    "too few that tell something": (
+        "history", chat(("Hi", "OK", *MESSAGES[:2]), **DM),
+        chat(("Hi", "Yes", "OK", *MESSAGES[:2]), **DM)),
+    "a group that is no list": (
+        "history", chat(MESSAGES[:6], history="AXGroup", **DM),
+        chat((*MESSAGES[:3], OTHERS[0], *MESSAGES[3:6]), history="AXGroup", **DM)),
+}
+
+
+def _people(*names: str) -> Look:
+    """A long list without a time in it can be the people who get the message."""
+    look = chat(names, **PLAIN)
+    elements = look["elements"]
+    assert isinstance(elements, list)
+    return {**look, "elements": [each for each in elements if each["label"] != "9:07"]}
+
+
+OTHER_FOR_SENDING["one more person among those chosen"] = (
+    "history", _people("Ana Ruiz", "Cy Park", "Dee Lund", "Eva Moss"),
+    _people("Ana Ruiz", "Ben Holt", "Cy Park", "Dee Lund", "Eva Moss"))
+
+
+@pytest.mark.parametrize("name", SAME_FOR_SENDING)
+def test_only_sending_allows_a_tool_or_loaded_entries(name: str) -> None:
+    before, after = SAME_FOR_SENDING[name]
+    for one, other in ((before, after), (after, before)):
+        assert _failed(one, other, "sending") == ()
+        assert _failed(one, other, "typing") != () and _failed(one, other, "other") != ()
+
+
+@pytest.mark.parametrize("name", OTHER_FOR_SENDING)
+def test_sending_allows_nothing_else(name: str) -> None:
+    check, before, after = OTHER_FOR_SENDING[name]
+    assert check in _failed(before, after, "sending")
+    assert check in _failed(after, before, "sending")
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("name", OTHER)
+def test_another_conversation_is_one_for_sending_too(name: str, shape: str) -> None:
+    check, *looks = OTHER[name]
+    before, after = map(SHAPES[shape], looks)
+    assert check in _failed(before, after, "sending")
+    assert check in _failed(after, before, "sending")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_back", [False, True])
+@pytest.mark.parametrize("kind", SENDS)
+@pytest.mark.parametrize("name", SAME_FOR_SENDING)
+async def test_one_click_sends_after_a_harmless_change(
+        name: str, kind: str, is_back: bool) -> None:
+    looks = SAME_FOR_SENDING[name][::-1] if is_back else SAME_FOR_SENDING[name]
+    mac, user = _Mac(*looks, chat(draft="", **DM)), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, SENDS[kind], _done("Ready."), _done("Ready.")), mac, user)
+    assert len(mac.acts) == 1 and len(user.cards) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["type", "delete"])
+@pytest.mark.parametrize("name", SAME_FOR_SENDING)
+async def test_any_other_step_asks_again_after_it(name: str, kind: str) -> None:
+    mac, user = _Mac(*SAME_FOR_SENDING[name]), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, STEPS[kind]), mac, user)
+    assert mac.acts == [] and len(user.cards) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", SENDS)
+@pytest.mark.parametrize("name", OTHER_FOR_SENDING)
+async def test_a_send_asks_again_after_any_other_change(name: str, kind: str) -> None:
+    _, before, after = OTHER_FOR_SENDING[name]
+    mac, user = _Mac(before, after), _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, SENDS[kind], _done("Not done.")), mac, user)
+    assert mac.acts == []
+
+
+@pytest.mark.asyncio
+async def test_a_changed_message_or_a_click_only_card_is_not_excused() -> None:
+    before, after = SAME_FOR_SENDING["a known tool"]
+    mac, user = _Mac(before, _with_tool("Manage drafts", chat(draft="Other", **DM))), _User(
+        APPROVE, REJECT)
+    await _run(_Model(OBSERVE, SEND), mac, user)
+    assert mac.acts == [] and len(user.cards) == 2
+    pay = _part("pay", "AXButton", 600, 750, 90, 30, parent="box", label="Pay now")
+    mac, user = _Mac(*(_with(look, pay, after="field") for look in (before, after))), _User(
+        APPROVE, REJECT)
+    await _run(_Model(OBSERVE, RETURN), mac, user)
+    assert user.cards[0].needs_click and mac.acts == []
+
+
+@pytest.mark.asyncio
+async def test_the_log_counts_and_quotes_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="agentd.screen.driving")
+    after = _with_tool("Priya Rao", chat((*MESSAGES[2:9], OTHERS[0], OTHERS[1]), **DM))
+    odd = _part("odd", "Secret garden", 290, 770, 50, 20, parent="box", value="Hello there")
+    after = _with(after, odd, after="send")
+    await _run(_Model(OBSERVE, RETURN), _Mac(chat(**DM), after), _User(APPROVE, REJECT))
+    (line,) = [each.getMessage() for each in caplog.records if "approved" in each.getMessage()]
+    assert line == ("[screen] an approved key wasn't carried out: "
+                    "surroundings (+1 AXButton, +1 other), history (8 before, 9 after, 7 shared)")

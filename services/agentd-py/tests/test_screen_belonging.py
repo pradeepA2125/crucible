@@ -34,7 +34,9 @@ from tests.test_screen_driving import (
 def _only_what_the_button_belongs_to(monkeypatch: pytest.MonkeyPatch) -> None:
     """What else is around the message is for test_screen_conversation.py, and can only add a
     question."""
-    monkeypatch.setattr("agentd.screen.driving.conversation_changes", lambda *_, **__: ())
+    monkeypatch.setattr("agentd.screen.driving.conversation_changes", lambda *_, **__: {})
+    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", ())
+
 
 CUT = " (shortened: check the rest in the app)"
 

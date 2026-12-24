@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Iterable
+import time
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Literal, Protocol, TypeVar
 
@@ -24,7 +25,7 @@ from agentd.screen.cards import (
     message_to_send,
     what_they_belong_to,
 )
-from agentd.screen.conversation import DOUBT, conversation_changes
+from agentd.screen.conversation import DOUBT, Act, conversation_changes
 from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord
 from agentd.screen.names import name_or_kind, repeatable_name
 from agentd.screen.paying import raised_if_it_may_pay
@@ -75,6 +76,10 @@ _T = TypeVar("_T")
 DRIVE_OFF_TIMEOUT_SEC = 2.0
 # When to look for the effect of an action, each after the one before: many apps need a moment.
 SETTLE_SEC = (0.0, 0.4, 1.0)
+# Before a card: looks so far apart until two are alike, for no more than this in all. An app that
+# just got a text adds buttons, and one that was offline loads messages.
+STEADY_SEC = (0.5, 0.5, 0.5, 0.5)
+_MAX_STEADY_SEC = 2.0
 _MAX_UNCHANGED = 2
 _MAX_REFUSALS = 2
 _MAX_EXPIRED = 2  # approvals for one control
@@ -130,6 +135,9 @@ _NONE_TYPED = "Nothing was typed: the field is as it was."
 _MAYBE_TYPED = "Part of the text may have been typed. Check the field."
 _NOT_FOUND = ("Not carried out: once it was approved, that control was no longer there or could "
               "not be told from another one. Decide again what to do.")
+_GONE_BEFORE_ASKING = (
+    "Not carried out: the window was still changing, and that control is no longer there or can't "
+    "be told from another one. Decide again what to do.")
 _ASKED_TO_CHANGE = ("Not carried out: the user saw this step and wants something changed first. "
                     "Their words are the last entry of user_changes.")
 
@@ -334,15 +342,26 @@ def _is_in_a_conversation(look: Observation, field: Element) -> bool:
 
 def _other_conversation(
     run: ScreenRun, old_step: dict[str, object], before: Observation,
-    step: dict[str, object], after: Observation,
-) -> tuple[str, ...]:
-    """The checks that say the step would now act in another conversation. They come on top of
-    what the card compares, so they can only add a question."""
+    step: dict[str, object], after: Observation, *, act: Act,
+) -> dict[str, str]:
+    """The checks that say the step would now act in another conversation, with details for the
+    log. They come on top of what the card compares, so they can only add a question."""
     field, later = _written_field(run, old_step, before), _written_field(run, step, after)
     if field is None or later is None:  # then the cards differ, or say that it isn't known
-        return ()
-    return conversation_changes(
-        field, before, later, after, is_typing=step["type"] == "type")
+        return {}
+    return conversation_changes(field, before, later, after, act=act)
+
+
+def _act_of(step: dict[str, object], approved: ApprovalCard, card: ApprovalCard) -> Act:
+    if step["type"] == "type":
+        return "typing"
+    is_plain_send = step["type"] in _SENDING_ACTIONS and all(
+        each.kind == "send" and not each.needs_click for each in (approved, card))
+    return "sending" if is_plain_send else "other"
+
+
+def _is_only_a_doubt(elsewhere: Mapping[str, str]) -> bool:
+    return set(elsewhere) == {DOUBT}
 
 
 def _acted_on(attempt: _Attempt, look: Observation) -> Element | None:
@@ -524,10 +543,17 @@ class Driver:
 
     async def _ask_first(self, run: ScreenRun, attempt: _Attempt) -> _Result | None:
         """None once exactly what is there now is approved."""
+        chosen_step, chosen_look = attempt.step, attempt.look
+        assert chosen_look is not None  # only opening an app goes without, and that never asks
+        if not await self._settle(run, attempt):
+            return _Result(_GONE_BEFORE_ASKING, run.look)
         look = attempt.look
-        assert look is not None  # only opening an app goes without, and that never asks
+        assert look is not None
         card, had_doubt, was_shown = self._card(run, attempt, look), False, False
-        doubt = ""  # why a yes of the check no longer counts
+        # Why the check can't answer for the user: this isn't where the step was chosen for.
+        doubt = _doubt_about(_other_conversation(
+            run, chosen_step, chosen_look, attempt.step, look, act=_act_of(
+                attempt.step, card, card)))
         while True:
             # Once the user has seen it, the answer is theirs.
             decision = (await _or_end(self._gate.ask(card)) if was_shown
@@ -556,30 +582,74 @@ class Driver:
                 elif _is_still_there(attempt, look, fresh):
                     _count_expired(run, attempt)
                 return _Result(_NOT_FOUND, fresh)
-            elsewhere = _other_conversation(run, attempt.step, look, step, fresh)
-            attempt.step, attempt.look, look = step, fresh, fresh
-            judged = _effect_of(run, step, fresh)
-            if judged in NEEDS_APPROVAL:
-                attempt.effect = judged
-            approved, card = card, self._card(run, attempt, look)
+            approved_step, approved_look = attempt.step, look
+            self._go_by(run, attempt, step, fresh)
+            approved, card, look = card, self._card(run, attempt, fresh), fresh
+            elsewhere = _other_conversation(run, approved_step, approved_look, step, fresh,
+                                            act=_act_of(step, approved, card))
             if not elsewhere and approved.covers(card):
                 if is_unasked and await self._approvals() != "never":
                     continue  # they want to be asked after all
                 attempt.approved_by, attempt.card = decision.by, card
                 return None
-            self._note_expired(attempt, elsewhere or approved.changes_to(card))
+            self._note_expired(attempt, _for_the_log(elsewhere) or approved.changes_to(card))
+            if not is_unasked:
+                # A doubt only counts when the window changed again after it.
+                if card.content == approved.content and (
+                        not _is_only_a_doubt(elsewhere) or had_doubt):
+                    _count_expired(run, attempt)
+                had_doubt = _is_only_a_doubt(elsewhere)
+            # The window is still changing, so this waits for it as the first time.
+            if not await self._settle(run, attempt):
+                return _Result(_NOT_FOUND, run.look)
+            assert attempt.look is not None
+            elsewhere = _both(elsewhere, _other_conversation(
+                run, step, fresh, attempt.step, attempt.look, act="other"))
+            card, look = self._card(run, attempt, attempt.look), attempt.look
             if is_unasked:  # another place, or a doubt about it, is for the user to judge
                 run.unasked_expired[_control(attempt)] += _MAX_EXPIRED if elsewhere else 1
-                doubt = "" if not elsewhere else (
-                    f"{_NOT_SURE_IT_IS_THE_SAME}." if elsewhere == (DOUBT,)
-                    else _MOVED_WHILE_CHECKING)
+                doubt = _doubt_about(elsewhere)
                 attempt.has_changed_unasked = True
                 continue
-            # A doubt only counts when the window changed again after it.
-            if card.content == approved.content and (elsewhere != (DOUBT,) or had_doubt):
-                _count_expired(run, attempt)
-            had_doubt = elsewhere == (DOUBT,)
             card = _with_note(card, _why_again(approved, card, elsewhere))
+
+    async def _settle(self, run: ScreenRun, attempt: _Attempt) -> bool:
+        """Look again until nothing changes any more in what the card shows and an approval
+        depends on. False when the step no longer finds its control in the last look."""
+        assert attempt.look is not None
+        is_there, until = True, time.monotonic() + _MAX_STEADY_SEC
+        for delay in STEADY_SEC:
+            await asyncio.sleep(delay)
+            before, step = attempt.look, attempt.step
+            fresh = await look_at(self._requests, before.app.bundle_id or before.app.name)
+            latest, run.look = run.look, fresh
+            moved = _moved_to(run, step, before, fresh)
+            was_there, is_there = is_there, moved.step is not None and fresh.observation is not None
+            if moved.step is not None and is_there:
+                old_card = self._card(run, attempt, before)
+                self._go_by(run, attempt, moved.step, fresh)
+                card = self._card(run, attempt, fresh)
+                # Every change counts here, also one that an approval would outlast.
+                is_steady = (
+                    was_there and old_card.covers(card) and card.covers(old_card)
+                    and not _other_conversation(run, step, before, moved.step, fresh, act="other"))
+                if is_steady:
+                    break
+            elif not was_there and latest is not None and not is_changed(latest, fresh):
+                break  # it is gone for good
+            if time.monotonic() >= until:
+                break
+        return is_there
+
+    @staticmethod
+    def _go_by(
+        run: ScreenRun, attempt: _Attempt, step: dict[str, object], look: Observation,
+    ) -> None:
+        """Carry the step out from this later look. What it does is never judged as less."""
+        attempt.step, attempt.look = step, look
+        judged = _effect_of(run, step, look)
+        if judged in NEEDS_APPROVAL:
+            attempt.effect = judged
 
     async def _decision_on(
         self, run: ScreenRun, attempt: _Attempt, card: ApprovalCard, doubt: str = "",
@@ -634,7 +704,7 @@ class Driver:
             return "click"
 
     @staticmethod
-    def _note_expired(attempt: _Attempt, failed: tuple[str, ...]) -> None:
+    def _note_expired(attempt: _Attempt, failed: Iterable[str]) -> None:
         logger.info("[screen] an approved %s wasn't carried out: %s",
                     attempt.kind, ", ".join(failed))
 
@@ -799,11 +869,27 @@ def _check_text(step: dict[str, object], element: Element) -> None:
         raise UnusableReply(_NO_LINE_BREAK, step)
 
 
+def _for_the_log(changes: Mapping[str, str]) -> list[str]:
+    return [f"{name} ({detail})" if detail else name for name, detail in changes.items()]
+
+
+def _doubt_about(elsewhere: Mapping[str, str]) -> str:
+    if not elsewhere:
+        return ""
+    return f"{_NOT_SURE_IT_IS_THE_SAME}." if _is_only_a_doubt(elsewhere) else _MOVED_WHILE_CHECKING
+
+
+def _both(one: Mapping[str, str], other: Mapping[str, str]) -> dict[str, str]:
+    """A doubt says nothing beside a change that was seen."""
+    changes = {**one, **other}
+    return {name: detail for name, detail in changes.items() if name != DOUBT} or changes
+
+
 def _why_again(
-    approved: ApprovalCard, card: ApprovalCard, elsewhere: tuple[str, ...],
+    approved: ApprovalCard, card: ApprovalCard, elsewhere: Mapping[str, str],
 ) -> str:
     """All the reasons: the next approval settles only what its card named."""
-    is_send, has_doubt = approved.kind == "send", elsewhere == (DOUBT,)
+    is_send, has_doubt = approved.kind == "send", _is_only_a_doubt(elsewhere)
     reasons = []
     if card.content != approved.content or not elsewhere:
         reasons.append(_MESSAGE_CHANGED if is_send else _CHANGED)

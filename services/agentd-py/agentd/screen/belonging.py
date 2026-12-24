@@ -12,7 +12,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 
-from agentd.screen.effects import is_formatting
+from agentd.screen.effects import is_formatting, is_known_tool
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
     CONTROL_ROLES,
@@ -96,9 +96,17 @@ class Belonging:
         """The same without the texts nearby: such controls can't be told apart by what they
         belong to. Where nothing was beside a message, a new text can be the name of another
         chat, so that counts as a change."""
-        own = _compared(self.texts)
-        return _is_same(own, _compared(later.texts),
-                        can_grow=self.can_grow and later.can_grow and bool(own))
+        can_grow = self.can_grow and later.can_grow and bool(_compared(self.texts))
+        own, others = self._but_known_tools, later._but_known_tools
+        # The rest beside Send may be a person or a file, so there nothing may come in.
+        return ([each.text for each in own if each.is_tool]
+                == [each.text for each in others if each.is_tool]
+                and _is_same(_compared(own), _compared(others), can_grow=can_grow))
+
+    @property
+    def _but_known_tools(self) -> list[_Text]:
+        """Known tools beside Send come and go while one types."""
+        return [each for each in self.texts if not (each.is_tool and is_known_tool(each.text))]
 
     @property
     def has_hidden_doubt(self) -> bool:

@@ -43,6 +43,7 @@ STOPPED: Args = {"error": "The task was stopped."}
 @pytest.fixture(autouse=True)
 def _quick(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentd.screen.driving.SETTLE_SEC", (0.0, 0.0, 0.0))
+    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", ())
     monkeypatch.setattr("agentd.screen.gate.PAUSE_NOTICE_SEC", 0.05)
     monkeypatch.setenv("CRUCIBLE_INJECTION_DEFENSE", "1")
 
