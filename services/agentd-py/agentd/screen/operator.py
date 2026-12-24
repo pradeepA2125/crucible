@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Literal
@@ -129,19 +129,23 @@ class ScreenOperator:
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
                   on_step: Callable[[str], None], *, marked: bool = False,
-                  so_far: StepsSoFar | None = None) -> ScreenOutcome:
+                  so_far: StepsSoFar | None = None,
+                  earlier_words: Sequence[str] = ()) -> ScreenOutcome:
         """Go on until the goal is met. Cancelling the task that runs this ends it with a
         `stopped` outcome instead of raising.
 
         `marked`: whoever wrote the goal had read other conversations or the screen before, so
         it is given as a reading, and only the utterance is an instruction.
 
-        `so_far`: what was decided about earlier steps for the same words. This run adds to it."""
+        `so_far`: what was decided about earlier steps for the same words. This run adds to it.
+
+        `earlier_words`: what the user said before the utterance. Only the model that chooses the
+        steps gets them; what checks a step goes by the utterance alone."""
         run = ScreenRun(
             framed_reading(goal) if marked else goal, utterance, mode, on_step,
             system_prompt=screen_system_prompt(
                 mode, framed=marked or is_injection_defense_enabled(), marked=marked),
-            is_goal_marked=marked,
+            is_goal_marked=marked, earlier_words=tuple(earlier_words),
             so_far=so_far or StepsSoFar())
         with private_call():  # its requests and replies hold what is on the screen
             if mode == "drive":
@@ -235,7 +239,7 @@ class ScreenOperator:
                 user_payload=build_step_payload(
                     run.goal, run.utterance, run.mode, run.history,
                     step=run.steps, max_steps=self._steps_allowed(run),
-                    user_changes=run.user_changes),
+                    user_changes=run.user_changes, earlier_words=run.earlier_words),
                 **_usage_callback(self._transport))
         except Exception as exc:
             stop = find_access_stop(exc)

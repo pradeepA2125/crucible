@@ -12,7 +12,7 @@ driver's reading may carry text from another conversation."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import cast, get_args
 
 from agentd.chat.driven import READING_MAX_CHARS
@@ -202,7 +202,9 @@ class DriverToolSource:
     def __init__(self, requests: HostRequests, *, utterance: Callable[[], str],
                  turn_kind: Callable[[], str],
                  history_read_content: Callable[[], bool],
-                 screen: ScreenTasks | None = None, thread_id: str = "") -> None:
+                 screen: ScreenTasks | None = None, thread_id: str = "",
+                 earlier_words: Callable[[], Sequence[str]] = tuple) -> None:
+        """`earlier_words`: what the user said before `utterance`, for a screen task."""
         self._requests = requests
         self._utterance = utterance
         self._turn_kind = turn_kind
@@ -210,6 +212,7 @@ class DriverToolSource:
         self._read_content = False
         self._screen = screen
         self._thread_id = thread_id
+        self._earlier_words = earlier_words
 
     @property
     def marked(self) -> bool:
@@ -413,7 +416,7 @@ class DriverToolSource:
         try:
             self._screen_tasks().start(
                 self._thread_id, goal.strip(), utterance, cast(ScreenMode, mode),
-                marked=self.marked)
+                marked=self.marked, earlier_words=self._earlier_words())
         except ScreenBusy as busy:
             return self._working_on(busy)
         except ScreenClosed:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -115,7 +115,8 @@ class _Looking(ScreenOperator):
 
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
                   on_step: Callable[[str], None], *, marked: bool = False,
-                  so_far: object = None) -> ScreenOutcome:
+                  so_far: object = None,
+                  earlier_words: Sequence[str] = ()) -> ScreenOutcome:
         self.started.set()
         try:
             await asyncio.Event().wait()

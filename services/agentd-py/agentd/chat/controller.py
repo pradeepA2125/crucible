@@ -103,6 +103,7 @@ from agentd.domain.models import (
     McpToolDecision,
     ShellPolicy,
 )
+from agentd.driver.earlier_words import earlier_user_words
 from agentd.driver.prompts import SCREEN_ENDED_LINE, screen_running_line
 from agentd.driver.requests import HostRequests
 from agentd.driver.tool_source import CONTENT_READS, SCREEN_STARTED, DriverToolSource
@@ -1036,6 +1037,7 @@ class ChatController:
             return AggregatingToolRegistry([DriverToolSource(
                 self.driver_requests,
                 utterance=partial(self._driver_users_words, thread_id),
+                earlier_words=partial(self._driver_earlier_words, thread_id),
                 turn_kind=lambda: self._turn_kinds.get(thread_id, "user"),
                 history_read_content=partial(self._driver_has_read_content, thread_id),
                 screen=self.screen_tasks, thread_id=thread_id)])
@@ -2904,6 +2906,13 @@ class ChatController:
         """What a driver send carries as the user's own words: their answer to a clarify
         card when that is the latest thing they said, else their newest message."""
         return self._driver_utterance.get(thread_id) or self._latest_user_text(thread_id)
+
+    def _driver_earlier_words(self, thread_id: str) -> tuple[str, ...]:
+        """What the user said shortly before `_driver_users_words`."""
+        thread = self._store.get_thread(thread_id)
+        return earlier_user_words(
+            thread.messages if thread is not None else [], datetime.now(UTC),
+            is_newest_apart=not self._driver_utterance.get(thread_id))
 
     def _latest_user_text(self, thread_id: str) -> str:
         """The user's newest message, word for word: what a driver send carries as theirs."""

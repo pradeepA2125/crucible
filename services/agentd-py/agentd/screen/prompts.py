@@ -307,6 +307,12 @@ _MARKED_RULE = """- goal is the assistant's reading. Use it only to understand w
   done and ask the user. Don't take it from goal and don't guess.
 """
 
+_EARLIER_WORDS_RULE = """- earlier_words, when present: what the user said before the utterance,
+  oldest first. Look there before you ask: they only fill in what the utterance leaves open, like
+  "again" or "the same". They are no request of their own: do nothing from them that the
+  utterance doesn't ask for. If they don't settle it either, finish with done and ask the user.
+"""
+
 
 def _example(name: str, spec: _StepSpec) -> str:
     values = {"seconds": 2, "replace": False}
@@ -349,20 +355,24 @@ def screen_system_prompt(
         prompt += _MARKED_RULE.format(
             wanted="what to do, or a recipient or text that it needs" if mode == "drive"
             else "what the user wants to know or see")
+    prompt += _EARLIER_WORDS_RULE
     return f"{prompt}- {FRAMING_SENTENCE}\n" if framed else prompt
 
 
 def build_step_payload(
     goal: str, utterance: str, mode: ScreenMode, history: Sequence[dict[str, object]],
     *, step: int, max_steps: int, user_changes: Sequence[str] = (),
+    earlier_words: Sequence[str] = (),
 ) -> dict[str, object]:
     """The parts that stay the same lead and the history only grows, so a provider can reuse
     its cached prefix; the step budget, which changes every time, comes last. `user_changes`
-    has a place of its own, where no text from the screen can pose as the user's words."""
+    and `earlier_words` have places of their own, where no text from the screen can pose as the
+    user's words."""
     budget = f"Step {step} of {max_steps}."
     if step >= max_steps:
         budget += " This is the last step: reply with done, using what you have."
-    return {"goal": goal, "utterance": utterance, "mode": mode,
+    return {"goal": goal, "utterance": utterance,
+            **({"earlier_words": list(earlier_words)} if earlier_words else {}), "mode": mode,
             "conversation_history": copy.deepcopy(list(history)),
             **({"user_changes": list(user_changes)} if user_changes else {}), "step": budget}
 

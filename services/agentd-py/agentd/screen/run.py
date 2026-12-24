@@ -104,6 +104,8 @@ class ScreenRun:
     on_step: Callable[[str], None]
     system_prompt: str
     is_goal_marked: bool = False  # whoever wrote the goal had read other text before
+    # What the user said before the utterance: for choosing steps, never for allowing one.
+    earlier_words: tuple[str, ...] = ()
     history: list[dict[str, object]] = field(default_factory=list)
     look: Observation | None = None  # the latest
     steps: int = 0
