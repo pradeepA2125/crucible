@@ -83,6 +83,14 @@ final class Worker {
             case let .success((png, size)): send(.picture(id: id, png: png, size: size))
             case let .failure(error): send(.error(id: id, error: error.sentence))
             }
+        case let .view(id):
+            guard let refusals = ready(id) else { return }
+            guard let windows = WindowList.onScreen(withTitles: true) else { return send(.error(id: id, error: windowListUnavailable)) }
+            let seen = seenWindows(windows, displays: WindowList.displays(), refusals: refusals, bundleId: Observer.bundleId)
+            switch WindowPicture.ofDisplays(refusals: refusals) {
+            case let .success(pictures): send(.view(id: id, windows: seen, pictures: pictures, problem: nil))
+            case let .failure(error): send(.view(id: id, windows: seen, pictures: [], problem: error.sentence))
+            }
         case let .askForPictures(id):
             DispatchQueue.main.async { WindowPicture.askForPermission() }
             send(.askedForPictures(id: id))

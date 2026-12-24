@@ -59,6 +59,12 @@ class Pictures:
         self._model = model
         self._can_see: bool | None = None
 
+    async def can_see(self) -> bool:
+        if self._can_see is None:
+            capability = await resolve_image_capability(self._transport, self._model)
+            self._can_see = capability.supported
+        return self._can_see
+
     async def of_latest_look(self, run: ScreenRun) -> Picture | None:
         """None when there is nothing to show, or when macOS or the model
         allows no picture. The run then goes on with the list alone."""
@@ -66,10 +72,7 @@ class Pictures:
         window = place_of(look.elements[0]) if look is not None and look.elements else None
         if run.has_no_pictures or look is None or look.observation is None or window is None:
             return None
-        if self._can_see is None:
-            capability = await resolve_image_capability(self._transport, self._model)
-            self._can_see = capability.supported
-        if not self._can_see:
+        if not await self.can_see():
             run.has_no_pictures = True
             return None
         try:

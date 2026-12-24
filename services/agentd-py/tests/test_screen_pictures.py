@@ -200,3 +200,57 @@ def test_what_lies_on_top_is_clicked_and_not_what_is_below() -> None:
     assert at(400, 250) == "body"
     assert at(320, 120) is None  # the new message covers the mail there
     assert at(50, 100) == "row"
+
+
+# ------------------------------------------------------------------ the whole screen
+
+
+VIEW: dict[str, object] = {
+    "windows": [{"app": "Slack", "title": "Priya (DM)", "visible": 1, "refused": False},
+                {"app": "Safari", "title": "News", "visible": 0.4, "refused": False},
+                {"app": "1Password", "visible": 0.5, "refused": True},
+                {"app": "Notes", "title": "Plan", "visible": 0, "refused": False}],
+    "pictures": [{"png": "BAU=", "width": 1280, "height": 800}]}
+SEE: Step = {"type": "see_screen", "thought": "t"}
+
+
+class _Desk(_Eyes):
+    def __init__(self, view: dict[str, object]) -> None:
+        super().__init__(chat(**DM))
+        self.view = view
+
+    async def call(self, op: str, args: dict[str, object]) -> dict[str, object]:
+        if op != "screen.view":
+            return await super().call(op, args)
+        self.calls.append((op, args))
+        return self.view
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["read", "drive"])
+async def test_the_whole_screen_is_seen_once_it_is_asked_for(mode: Any) -> None:
+    model = _Seeing(SEE, OBSERVE, _done("You see Slack."))
+    outcome = await _run(model, _Desk(VIEW), mode=mode)
+    assert outcome.summary == "You see Slack."
+    # For the one call after it, and never kept.
+    assert model.images == [None, ["data:image/png;base64,BAU="], ["data:image/png;base64,AQI="]]
+    assert "shows the whole screen" in str(model.payloads[1]["picture"])
+    assert "click_at" not in str(model.schemas[1])
+    said = str(model.payloads[1]["conversation_history"])
+    for text in ("Priya (DM)", "fully visible", "about 40% visible", "hidden behind other windows",
+                 "(cannot be looked at)", "picture of the screen comes with the next message"):
+        assert text in said
+    assert "BAU=" not in str(model.payloads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["no permission", "blind"])
+async def test_without_a_picture_the_list_of_windows_still_answers(
+        why: str, can_see: dict[str, bool]) -> None:
+    can_see["yes"] = why != "blind"
+    view = VIEW if why == "blind" else {**VIEW, "pictures": [], "problem": "It needs a permission."}
+    model = _Seeing(SEE, _done("Slack is in front."))
+    await _run(model, _Desk(view), mode="read")
+    assert model.images == [None, None]
+    said = str(model.payloads[1]["conversation_history"])
+    assert "no picture of the screen" in said and "Priya (DM)" in said

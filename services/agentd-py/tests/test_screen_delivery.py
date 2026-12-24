@@ -78,8 +78,11 @@ CASES: dict[str, tuple[Look, Look, Delivery]] = {
     "older ones were loaded too": (
         _dm(SEEN[2:], draft=DRAFT), _dm((*SEEN, DRAFT)), "unknown"),
     "it was still connecting": (
-        _with(BEFORE, _outside("Connecting…"), after="send"), SENT, "unknown"),
-    "a look that was cut": (BEFORE, {**SENT, "truncated": True}, "unknown"),
+        _with(BEFORE, _outside("Connecting…"), after="send"), SENT, "sent"),
+    "a text about connecting that never goes away": (*(
+        _with(look, _outside("Trying to connect"), after="send")
+        for look in (BEFORE, SENT)), "sent"),
+    "a look that was cut": (BEFORE, {**SENT, "truncated": True}, "sent"),
     "someone else's": (BEFORE, _with(SENT, _who("Priya Rao"), after=ROW), "unknown"),
     "with the user's name": (BEFORE, _with(SENT, _who("Kim Example"), after=ROW), "sent"),
     "an icon without a name": (BEFORE, _with(SENT, _note(None, "AXImage"), after=LAST), "unknown"),
@@ -131,7 +134,7 @@ CASES: dict[str, tuple[Look, Look, Delivery]] = {
         "unknown"),
     "a failure that stood outside before": (*(
         _with(look, _outside("Couldn't send your message"), after="head")
-        for look in (BEFORE, SENT)), "unknown"),
+        for look in (BEFORE, SENT)), "sent"),  # it is about an older one
     "offline before": (
         _with(BEFORE, _outside("You’re offline"), after="head"), SENT, "unknown"),
     "another chat in the list tells of a failure": (BEFORE, _with(SENT, _part(

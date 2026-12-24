@@ -508,8 +508,16 @@ def _is_in_dialog(observation: Observation, element: Element) -> bool:
                for holder in elements_around(observation, element))
 
 
+# By the convention of the Mac "Delete…" in a menu opens a dialog with a button of its own.
+_OPENS_A_DIALOG = re.compile(r"^\s*\S+(?:\s+\S+){0,2}\s?(?:…|\.\.\.)")
+
+
 def _as_it_is_here(observation: Observation, target: PressTarget) -> PressTarget:
-    if target.rule == _OPENING and _is_in_dialog(observation, target.element):
+    if (target.element.role == "AXMenuItem" and target.rule in (_DELETE, _SEND, _SHARE)
+            and _OPENS_A_DIALOG.match(target.name or "")):
+        return replace(target, effect="write", rule=_OPENING)
+    if (target.rule == _OPENING and target.element.role != "AXMenuItem"
+            and _is_in_dialog(observation, target.element)):
         return replace(target, effect="outward", rule=_OUTWARD)
     return target
 

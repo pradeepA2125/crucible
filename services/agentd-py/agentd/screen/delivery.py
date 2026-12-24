@@ -3,6 +3,7 @@ empty field: the text must be the only thing that has come into the history, at 
 nothing beside it that isn't known. Whatever isn't clear counts as unknown."""
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter
 from typing import Literal
@@ -17,6 +18,8 @@ from agentd.screen.reading import (
     without_unread_count,
 )
 from agentd.screen.summary import says_not_sent
+
+logger = logging.getLogger(__name__)
 
 Delivery = Literal["sent", "unknown"]
 
@@ -45,20 +48,30 @@ def delivery_of(field: Element, before: Observation, after: Observation, user: s
     at = _start_of_new(old, new)
     own = next((part for part, text in new[at:] if text == message), None) if at else None
     if own is None:
+        logger.info("[screen] the message doesn't show as the newest: %d of %d parts match",
+                    at, len(new))
         return "unknown"
     # From the last message that was there on: a word before the text can be about it too.
     beside = [text for part, _ in new[at - 1:] for text in _texts(part)
               if part.id != own.id or text != message]
     # What stands in the history before that is what people wrote. All else in the window counts,
     # without our own text inside it, which can be about a failure.
-    others = [_without(message, text) for text in (*beside, *_outside(after, found[0], new))]
-    gone = {text for _, text in old} - {text for _, text in new}
-    if (before.truncated or after.truncated
-            or any(map(_tells_of_trouble, others))
-            or any(map(_is_loading, (*gone, *_outside(before, field, old))))):
+    # What it said before too is no news: Slack keeps "trying to connect" while it is connected.
+    # That it is offline always counts.
+    was_said = _outside(before, field, old)
+    if any(map(_OFFLINE.search, was_said)):
+        return "unknown"
+    known = set(was_said)
+    others = [_without(message, text) for text in (
+        *beside, *(text for text in _outside(after, found[0], new) if text not in known))]
+    if any(map(_tells_of_trouble, others)):
+        logger.info("[screen] the message shows, beside a word of trouble")
         return "unknown"
     # What already stood after the last message, such as a reaction to it, isn't about this one.
     came = _marks(new[at:], own, user) - _marks(old[_last_text(old) + 1:], None, user)
+    if came:
+        logger.info("[screen] the message shows, with something new beside it: %s",
+                    ", ".join(sorted({role for role, _ in came})))
     return "unknown" if came else "sent"
 
 

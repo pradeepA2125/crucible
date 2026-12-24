@@ -9,6 +9,7 @@ const MAX_TYPED = 4_000;
 const ACT_TIMEOUT_MS = 60_000;
 /** A picture is at most 1280 pixels wide or high; as PNG that is a few megabytes at most. */
 const MAX_PICTURE_CHARS = 12_000_000;
+const VIEW_TIMEOUT_MS = 8_000;
 const NOT_INSTALLED = "Screen control isn't installed in this build.";
 const UNKNOWN = "Unknown screen operation.";
 export const BAD_ARGUMENTS = "That screen request has arguments the app can't use.";
@@ -39,10 +40,14 @@ interface Operation {
   result?(answer: Record<string, unknown>): Record<string, unknown>;
 }
 const picture = z.object({ png: z.string().min(1).max(MAX_PICTURE_CHARS), width: z.number().int().positive(), height: z.number().int().positive() });
+const view = z.object({
+  windows: z.array(z.object({ app: z.string(), title: z.string().optional(), visible: z.number(), refused: z.boolean() })),
+  pictures: z.array(picture), problem: z.string().optional() });
 /** Each operation's arguments, which come from a model, turned into the helper's request. */
 const operations = new Map<string, Operation>([
   ["screen.permissions", { type: "permissions", args: noArgs }],
   ["screen.apps", { type: "apps", args: noArgs }],
+  ["screen.view", { type: "view", args: noArgs, timeoutMs: VIEW_TIMEOUT_MS, result: answer => view.parse(answer) }],
   ["screen.clear", { type: "clear", args: noArgs }],
   ["screen.observe", { type: "observe", args: z.object({ app: z.string().optional() }).strict()
     .transform(args => ({ ...args, maxElements: MAX_ELEMENTS })) }],

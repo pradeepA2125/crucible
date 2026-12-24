@@ -148,7 +148,7 @@ async def test_observe_then_done() -> None:
 
 def test_operator_has_no_action_tools() -> None:
     assert _types(SCREEN_STEP_SCHEMA, "oneOf") == {
-        "observe", "list_apps", "point", "clear", "done"}
+        "observe", "see_screen", "list_apps", "point", "clear", "done"}
 
 
 @pytest.mark.asyncio

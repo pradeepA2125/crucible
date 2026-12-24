@@ -36,9 +36,11 @@ from agentd.screen.prompts import (
     AppList,
     Observation,
     ScreenMode,
+    ScreenView,
     build_step_payload,
     render_apps,
     render_observation,
+    render_screen,
     screen_step_schema,
     screen_system_prompt,
     step_problem,
@@ -77,6 +79,7 @@ _MAX_STEPS: dict[ScreenMode, int] = {"read": 20, "guide": 20, "drive": 40}
 _OUT_OF_STEPS = "I ran out of steps before finishing."
 _NO_USABLE_REPLY = "The model kept replying in a way I could not use, so I had to stop."
 _PROVIDER_FAILED = "The model provider returned an error, so I had to stop."
+_BLIND = "The model in use can't look at pictures."
 _NO_TIME_LEFT = (
     "There is no waiting time left. If the app is ready now, go on. If it still isn't, finish with "
     "done and say that it wasn't ready.")
@@ -118,8 +121,9 @@ def _usage_callback(transport: ModelJsonTransport) -> dict[str, Any]:
     return {"on_usage": record_usage} if accepts_kwarg(target, "on_usage") else {}
 
 
-def _seen(picture: Picture | None) -> dict[str, Any]:
-    return {"image_attachments": [picture.data_url]} if picture else {}
+def _seen(picture: Picture | None, screens: Sequence[str]) -> dict[str, Any]:
+    images = list(screens) or ([picture.data_url] if picture else [])
+    return {"image_attachments": images} if images else {}
 
 
 class ScreenOperator:
@@ -239,7 +243,8 @@ class ScreenOperator:
         # The controller's own choice (reasoning/engine.py), read again for every step: a
         # transport drops these flags mid-run when its endpoint can't honour a union. Older
         # transports lack them.
-        picture = run.picture = await self._pictures.of_latest_look(run)
+        screens, run.screen_pictures = run.screen_pictures, []
+        picture = run.picture = None if screens else await self._pictures.of_latest_look(run)
         schema = screen_step_schema(
             run.mode, has_picture=picture is not None,
             tight=getattr(self._transport, "supports_oneof_grammar", False),
@@ -252,8 +257,9 @@ class ScreenOperator:
                     run.goal, run.utterance, run.mode, run.history,
                     step=run.steps, max_steps=self._steps_allowed(run),
                     user_changes=run.user_changes, earlier_words=run.earlier_words,
-                    picture_size=(picture.width, picture.height) if picture else None),
-                **_seen(picture),
+                    picture_size=(picture.width, picture.height) if picture else None,
+                    shows_screen=bool(screens)),
+                **_seen(picture, screens),
                 **_usage_callback(self._transport))
         except Exception as exc:
             stop = find_access_stop(exc)
@@ -265,7 +271,8 @@ class ScreenOperator:
                            "unusable reply" if unusable else "provider error",
                            self._model, run.mode, run.steps, self._steps_allowed(run),
                            problem.group(1) if problem else error_kinds(exc))
-            if picture is not None and not unusable and not is_provider_unavailable(exc):
+            has_images = picture is not None or bool(screens)
+            if has_images and not unusable and not is_provider_unavailable(exc):
                 # The endpoint may not take pictures after all: once more without.
                 run.has_no_pictures = True
                 return await self._next_step(run)
@@ -296,6 +303,8 @@ class ScreenOperator:
                 result = await self._observe(run, str(reply.get("app") or "").strip())
             elif kind == "wait":
                 result = await self._wait(run, reply)
+            elif kind == "see_screen":
+                result = await self._see_screen(run)
             elif kind == "list_apps":
                 result = await self._list_apps(run)
             elif kind == "point":
@@ -343,6 +352,15 @@ class ScreenOperator:
         run.saw(look)
         return untrusted("observe", {"app": app} if app else {},
                          render_observation(look, for_acting=run.mode == "drive"))
+
+    async def _see_screen(self, run: ScreenRun) -> str:
+        run.announce("Looking at the screen")
+        view = await ask(self._requests, ScreenView, "screen.view", {})
+        if view.pictures and not await self._pictures.can_see():
+            view = view.model_copy(update={"pictures": [], "problem": _BLIND})
+        run.screen_pictures = [
+            f"data:image/png;base64,{picture.png}" for picture in view.pictures]
+        return untrusted("see_screen", {}, render_screen(view))
 
     async def _list_apps(self, run: ScreenRun) -> str:
         run.announce("Listing open apps")

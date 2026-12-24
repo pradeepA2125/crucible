@@ -91,6 +91,7 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 DRIVE_OFF_TIMEOUT_SEC = 2.0
+_SHORT_TEXT = 300
 COUNTDOWN_SEC = 3  # to stop it before something is sent, deleted or shared
 # When to look for the effect of an action, each after the one before: many apps need a moment.
 SETTLE_SEC = (0.0, 0.4, 1.0)
@@ -815,6 +816,9 @@ class Driver:
                 card.fingerprint() == earlier.fingerprint() for earlier in run.so_far.approved):
             attempt.result = "not_repeated"
             return _Result(_SENT_BEFORE, look)
+        if card.kind == "replace" and len(" ".join(card.content)) <= _SHORT_TEXT:
+            attempt.approved_by = "setting"
+            return None  # a few words in a field: nothing goes out, and undo brings them back
         doing = _about_to(attempt, card, look)
         logger.info("[screen] counting down: %s", card.kind)
         for left in range(COUNTDOWN_SEC, 0, -1):

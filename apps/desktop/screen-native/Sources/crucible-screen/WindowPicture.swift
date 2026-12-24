@@ -6,6 +6,7 @@ import ScreenCore
 enum WindowPicture {
     static let permissionError = "Crucible needs the Screen Recording permission. Open System Settings › Privacy & Security › Screen & System Audio Recording."
     private static let seconds: TimeInterval = 3
+    private static let maxDisplays = 3
 
     static var isAllowed: Bool { CGPreflightScreenCaptureAccess() }
     /// macOS asks the user only the first time; later it only lists the app in System Settings.
@@ -38,6 +39,38 @@ enum WindowPicture {
         return .success((png, size))
     }
 
+    /// Pictures of the displays, without the windows of the apps that are never looked at and
+    /// without Crucible's own.
+    static func ofDisplays(refusals: RefusalList) -> Result<[DisplayPicture], ScreenError> {
+        guard isAllowed else { return .failure(ScreenError(permissionError)) }
+        let finished = DispatchSemaphore(value: 0)
+        let taken = Taken()
+        Task.detached {
+            defer { finished.signal() }
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return }
+            let hidden = content.windows.filter { window in
+                guard let app = window.owningApplication else { return false }
+                return refusals.reason(bundleId: app.bundleIdentifier, pid: app.processID, ownerName: app.applicationName) != nil
+            }
+            for display in content.displays.prefix(maxDisplays) {
+                let frame = Rect(x: 0, y: 0, width: Double(display.width), height: Double(display.height))
+                guard let size = pictureSize(of: frame) else { continue }
+                let configuration = SCStreamConfiguration()
+                configuration.width = size.width
+                configuration.height = size.height
+                configuration.showsCursor = false
+                let filter = SCContentFilter(display: display, excludingWindows: hidden)
+                guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration),
+                      let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { continue }
+                taken.displays.append(DisplayPicture(png: png, size: size))
+            }
+        }
+        guard finished.wait(timeout: .now() + seconds) == .success, !taken.displays.isEmpty else {
+            return .failure(ScreenError("A picture of the screen couldn't be taken."))
+        }
+        return .success(taken.displays)
+    }
+
     private static func isSame(_ window: SCWindow, _ look: Look) -> Bool {
         let frame = look.info.frame
         return window.owningApplication?.processID == look.app.pid
@@ -65,4 +98,4 @@ struct ScreenError: Error {
 }
 
 /// Written once before the semaphore is signalled and read after it.
-private final class Taken: @unchecked Sendable { var image: CGImage? }
+private final class Taken: @unchecked Sendable { var image: CGImage?; var displays: [DisplayPicture] = [] }

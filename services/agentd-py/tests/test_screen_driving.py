@@ -1325,7 +1325,7 @@ async def test_every_schema_form_drives(oneof: bool, anyof: bool, union: str | N
     mac = _Mac(_chat(), _chat(DRAFT))
     await _run(model, mac)
     schema = model.schemas[0]
-    expected = ACTING | {"observe", "list_apps", "done"}
+    expected = ACTING | {"observe", "see_screen", "list_apps", "done"}
     if union:
         assert _types(schema, union) == expected
     else:

@@ -16,6 +16,8 @@ public enum Request: Equatable {
     /// Of the window the last look saw.
     case picture(id: String, observation: Int)
     case askForPictures(id: String)
+    /// The whole screen: which windows show, and a picture of each display.
+    case view(id: String)
     case invalid(id: String?, error: String)
 }
 
@@ -56,7 +58,7 @@ public func decodeRequest(_ line: String) -> Request {
             return .invalid(id: id, error: "The hello request has no usable ownPid.")
         }
         return .hello(ownPid: pid)
-    case "permissions", "apps", "observe", "point", "clear", "act", "drive", "resume", "halt", "talk_key", "picture", "ask_for_pictures":
+    case "permissions", "apps", "observe", "point", "clear", "act", "drive", "resume", "halt", "talk_key", "picture", "ask_for_pictures", "view":
         guard let id = requireId() else {
             return .invalid(id: nil, error: "The \(type) request has no id.")
         }
@@ -65,6 +67,7 @@ public func decodeRequest(_ line: String) -> Request {
         if type == "clear" { return .clear(id: id) }
         if type == "resume" { return .resume(id: id) }
         if type == "halt" { return .halt(id: id) }
+        if type == "view" { return .view(id: id) }
         if type == "ask_for_pictures" { return .askForPictures(id: id) }
         if type == "picture" {
             guard let observation = object["observation"] as? Int else {
@@ -164,11 +167,18 @@ public struct WindowInfo: Codable, Equatable {
     public init(title: String?, frame: Rect) { self.title = title; self.frame = frame }
 }
 
+public struct DisplayPicture: Codable, Equatable {
+    public var png: String, width: Int, height: Int
+    public init(png: Data, size: PictureSize) { self.png = png.base64EncodedString(); width = size.width; height = size.height }
+}
+
 public enum Response: Encodable {
     case ready
     case permissions(id: String, accessibility: Bool, pictures: Bool)
     case picture(id: String, png: Data, size: PictureSize)
     case askedForPictures(id: String)
+    /// `problem`: why there is no picture.
+    case view(id: String, windows: [SeenWindow], pictures: [DisplayPicture], problem: String?)
     case apps(id: String, apps: [AppInfo])
     /// `observation` rises with every look, so an action can say which look it was chosen from.
     case observation(id: String, app: AppRef, window: WindowInfo, elements: [ElementRecord],
@@ -185,7 +195,7 @@ public enum Response: Encodable {
     case event(HelperEvent, input: InputKind? = nil)
     case error(id: String?, error: String)
 
-    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, groups, truncated, focused, observation, ok, reason, sentence, event, input, on, error, pictures, png, width, height }
+    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, groups, truncated, focused, observation, ok, reason, sentence, event, input, on, error, pictures, png, width, height, windows, problem }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
@@ -200,6 +210,10 @@ public enum Response: Encodable {
             try c.encode("picture", forKey: .type); try c.encode(id, forKey: .id)
             try c.encode(png.base64EncodedString(), forKey: .png)
             try c.encode(size.width, forKey: .width); try c.encode(size.height, forKey: .height)
+        case let .view(id, windows, pictures, problem):
+            try c.encode("view", forKey: .type); try c.encode(id, forKey: .id)
+            try c.encode(windows, forKey: .windows); try c.encode(pictures, forKey: .pictures)
+            try c.encodeIfPresent(problem, forKey: .problem)
         case let .askedForPictures(id):
             try c.encode("asked_for_pictures", forKey: .type); try c.encode(id, forKey: .id)
         case let .apps(id, apps):
@@ -238,7 +252,7 @@ public enum Response: Encodable {
     private var id: String? {
         switch self {
         case .ready, .event: return nil
-        case let .permissions(id, _, _), let .picture(id, _, _), let .askedForPictures(id), let .apps(id, _), let .observation(id, _, _, _, _, _, _, _),
+        case let .permissions(id, _, _), let .picture(id, _, _), let .askedForPictures(id), let .view(id, _, _, _), let .apps(id, _), let .observation(id, _, _, _, _, _, _, _),
              let .pointed(id), let .cleared(id), let .acted(id, _), let .driving(id), let .resumed(id),
              let .halted(id), let .talkKey(id, _): return id
         case let .error(id, _): return id

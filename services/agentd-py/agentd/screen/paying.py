@@ -214,11 +214,14 @@ def _pays(look: Observation, control: Element) -> bool:
     if is_editable(control):
         return False  # a press puts the cursor there
     texts = texts_pressed(look, control)
+    if any(_is_only(_PRICE, text) for text in (control.label, control.value) if text):
+        return True  # the button of a store
     if any(contains_phrase(text, _PAYING) or _AMOUNT.search(text) for text in texts):
         return True
     if any(contains_phrase(text, _SENDING) for text in texts):
         return _sends_an_amount(look)
-    return ((not texts or any(contains_phrase(text, _CONFIRMING) for text in texts))
+    is_nameless_button = not texts and control.role == "AXButton"
+    return ((is_nameless_button or any(contains_phrase(text, _CONFIRMING) for text in texts))
             and asks_for_money(look))
 
 
@@ -239,7 +242,8 @@ def asks_for_money(look: Observation) -> bool:
 
 
 def _is_in_an_entry(look: Observation, element: Element) -> bool:
-    return is_row(element) or any(map(is_row, elements_around(look, element)))
+    return is_row(element) or any(
+        is_row(holder) or holder.role in LIST_ROLES for holder in elements_around(look, element))
 
 
 def shows_amount(look: Observation, *, leaving_out: Set[str] = frozenset()) -> bool:

@@ -136,6 +136,8 @@ class ScreenRun:
     has_no_pictures: bool = False  # not allowed, or the model can't see
     picture_failures: int = 0  # in a row
     picture: Picture | None = None  # what the model saw when it chose the latest step
+    # Of the whole screen, for the next call only.
+    screen_pictures: list[str] = field(default_factory=list)
     # Windows, by app and title, in which the user lets it click on what is only drawn.
     drawn_windows: set[tuple[str, str]] = field(default_factory=set)
     # Approvals that no longer counted, by step type, role and name of the control.

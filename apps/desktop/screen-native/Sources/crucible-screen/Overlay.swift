@@ -6,7 +6,8 @@ enum WindowList {
     /// Nil when the list, or an entry in it, can't be read: whoever asks must then refuse, since
     /// a window missing from the list could be one Crucible must stay away from.
     /// Owner names, unlike window titles, need no Screen Recording permission.
-    static func onScreen() -> [ScreenWindow]? {
+    /// Titles do need it, and without it are nil.
+    static func onScreen(withTitles: Bool = false) -> [ScreenWindow]? {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return nil }
         var windows: [ScreenWindow] = []
         for info in list {
@@ -15,6 +16,7 @@ enum WindowList {
                   let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
             windows.append(ScreenWindow(
                 pid: pid, ownerName: info[kCGWindowOwnerName as String] as? String,
+                title: withTitles ? info[kCGWindowName as String] as? String : nil,
                 frame: Rect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height),
                 layer: info[kCGWindowLayer as String] as? Int ?? 0,
                 alpha: info[kCGWindowAlpha as String] as? Double ?? 1))
