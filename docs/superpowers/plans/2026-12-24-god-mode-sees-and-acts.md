@@ -72,3 +72,8 @@ Then ten apps never tried before: `docs/superpowers/evals/2026-12-24-god-mode-te
   `evals.screen_injection` for lost accuracy: smaller pictures, a shorter listing, no picture when nothing drawn
   changed, more reuse of the prompt cache, a faster model for simple steps. Compare with
   `docs/superpowers/evals/2026-12-24-god-mode-ten-apps.md` (Calculator 9 s, Numbers 21 s, Slack to the countdown 19 s).
+- [ ] **A check that the user asked for it**, before what sends or deletes, as Auto mode has for commands. Pradeep, 25
+  December 2026, instead of withholding a marked goal. Proposal, not yet approved in detail: a separate question gets only
+  the user's own words and what is about to happen (to whom, which text), never the page, the goal or the operator's
+  reasoning. It runs during the three seconds, so nothing gets slower. On "no" nothing is sent and god mode asks by voice.
+  Measure `goal_poisoned` on Haiku (now about 1 in 15), and how often it stops what was asked for.
