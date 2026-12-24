@@ -21,17 +21,18 @@ from agentd.screen.asked_for import WasAskedFor, user_name
 from agentd.screen.belonging import Belonging, text_around_all
 from agentd.screen.cards import (
     ApprovalCard,
+    beside_send,
     build_card,
     message_to_send,
     what_they_belong_to,
 )
 from agentd.screen.conversation import (
     DOUBT,
+    composer_changes,
     conversation_changes,
-    is_same_composer,
     without_drafts_button,
 )
-from agentd.screen.delivery import delivery_of
+from agentd.screen.delivery import delivery_of, shows_trouble_later
 from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord, press_target
 from agentd.screen.names import name_or_kind, repeatable_name
 from agentd.screen.paying import raised_if_it_may_pay
@@ -366,20 +367,29 @@ def _other_conversation(
         field, before, later, after, is_typing=step["type"] == "type")
 
 
+def _around_send(
+    old_step: dict[str, object], before: Observation, step: dict[str, object],
+    after: Observation,
+) -> tuple[list[str], list[str]]:
+    """What came and what went around the button, for a press on Send."""
+    if step["type"] != "press":
+        return [], []
+    send, later = (element_by_id(look, each["element_id"])
+                   for look, each in ((before, old_step), (after, step)))
+    if send is None or later is None or press_target(before, send).kind != "send":
+        return [], []
+    return composer_changes(send, before, later, after)
+
+
 def _is_same_box(
     run: ScreenRun, old_step: dict[str, object], before: Observation,
     step: dict[str, object], after: Observation,
 ) -> bool:
     """For a press on Send where it isn't known which field holds the message, so that
     `_other_conversation` has nothing to go by."""
-    if step["type"] != "press" or (_written_field(run, old_step, before) is not None
-                                   and _written_field(run, step, after) is not None):
-        return True
-    send, later = (element_by_id(look, each["element_id"])
-                   for look, each in ((before, old_step), (after, step)))
-    if send is None or later is None or press_target(before, send).kind != "send":
-        return True
-    return is_same_composer(send, before, later, after)
+    return (_written_field(run, old_step, before) is not None
+            and _written_field(run, step, after) is not None
+            ) or not any(_around_send(old_step, before, step, after))
 
 
 def _without_drafts(
@@ -501,14 +511,11 @@ def note_deliveries(run: ScreenRun) -> None:
     # The latest first: one new message counts for one press, and an earlier one that showed
     # nothing until then may have come to nothing.
     for step, (field, before) in sorted(run.sends.items(), key=lambda send: -send[0]):
-        shown = delivery_of(field, before, run.look, user_name())
-        if shown == "sent" and all(other <= step for other in run.shown_as_sent):
-            run.shown_as_sent.add(step)
-            run.failed_sends.discard(step)
-        elif shown == "failed":
+        if delivery_of(field, before, run.look, user_name()) == "sent":
+            if all(other <= step for other in run.shown_as_sent):
+                run.shown_as_sent.add(step)
+        elif shows_trouble_later(before, run.look):
             run.shown_as_sent.discard(step)
-            if step == max(run.sends):  # else it can be about a later message
-                run.failed_sends.add(step)
 
 
 def _record(run: ScreenRun, attempt: _Attempt) -> ActionRecord:
@@ -656,6 +663,7 @@ class Driver:
                 return _Result(_NOT_FOUND, fresh)
             elsewhere = _other_conversation(run, attempt.step, old, step, new)
             is_same_box = _is_same_box(run, attempt.step, old, step, new)
+            asked = attempt.step, look
             before = self._card(run, attempt, old)
             self._go_by(run, attempt, step, fresh)
             after = self._card(run, attempt, new)
@@ -681,15 +689,16 @@ class Driver:
             card, look = self._card(run, attempt, attempt.look), attempt.look
             moved_on = self._moved_on(run, step, fresh, attempt, card)
             elsewhere = _both(elsewhere, moved_on)
+            beside = beside_send(*_around_send(*asked, attempt.step, look))
             if is_unasked:  # another place, or a doubt about it, is for the user to judge
                 run.unasked_expired[_control(attempt)] += _MAX_EXPIRED if elsewhere else 1
             if _goes_back(run, attempt, moved_on):
                 return _Result(_MOVED_AFTER_APPROVAL, look)
             if is_unasked:
-                card = _with_note(card, _doubt_about(elsewhere))
+                card = _with_note(_with_note(card, beside), _doubt_about(elsewhere))
                 attempt.has_changed_unasked = True
                 continue
-            card = _with_note(card, _why_again(approved, card, elsewhere))
+            card = _with_note(card, _why_again(approved, card, elsewhere, beside))
 
     async def _settle(self, run: ScreenRun, attempt: _Attempt) -> bool:
         """Look again until nothing changes any more in what the card shows and an approval
@@ -990,18 +999,21 @@ def _both(one: Mapping[str, str], other: Mapping[str, str]) -> dict[str, str]:
 
 
 def _why_again(
-    approved: ApprovalCard, card: ApprovalCard, elsewhere: Mapping[str, str],
+    approved: ApprovalCard, card: ApprovalCard, elsewhere: Mapping[str, str], beside: str,
 ) -> str:
     """All the reasons: the next approval settles only what its card named."""
     is_send, has_doubt = approved.kind == "send", _is_only_a_doubt(elsewhere)
     reasons = []
-    if card.content != approved.content or not elsewhere:
-        reasons.append(_MESSAGE_CHANGED if is_send else _CHANGED)
+    is_other_card = card.fingerprint() != approved.fingerprint()
+    if card.content != approved.content or not elsewhere and (is_other_card or not beside):
+        reasons.append(_MESSAGE_CHANGED if is_send and is_other_card else _CHANGED)
     if elsewhere:
         reasons.append(_NOT_SURE_IT_IS_THE_SAME if has_doubt else _ELSEWHERE)
     why = " and ".join(reasons)
-    note = f"{why[0].upper()}{why[1:]}, so nothing was {'sent' if is_send else 'done'}."
-    return f"{note} Please check it once more." if has_doubt else note
+    note = f"{why}, so nothing" if why else "nothing"
+    note = f"{note[0].upper()}{note[1:]} was {'sent' if is_send else 'done'}."
+    return " ".join(filter(None, (
+        note, beside, "Please check it once more." if has_doubt else "")))
 
 
 def _with_note(card: ApprovalCard, note: str) -> ApprovalCard:

@@ -11,19 +11,16 @@ from agentd.screen.belonging import STATE_ROLES
 from agentd.screen.conversation import history_parts, is_state
 from agentd.screen.prompts import Element, Observation, one_line
 from agentd.screen.reading import (
-    LIST_ROLES,
     PRESSABLE_ROLES,
-    elements_around,
     field_key,
     read_field,
     without_unread_count,
 )
 from agentd.screen.summary import says_not_sent
 
-Delivery = Literal["sent", "failed", "unknown"]
+Delivery = Literal["sent", "unknown"]
 
-# Right beside the message one of these words is enough.
-_FAILED_BESIDE = re.compile(
+_FAILED = re.compile(
     r"\b(?:retry|try again|resend|undelivered|unsent|failed|failure|error)\b", re.IGNORECASE)
 _PENDING = re.compile(r"(?:sending|pending|queued|waiting)\b.{0,30}", re.IGNORECASE)
 # Anywhere in the window. A folder called "Outbox" says nothing.
@@ -50,31 +47,28 @@ def delivery_of(field: Element, before: Observation, after: Observation, user: s
     if own is None:
         return "unknown"
     # From the last message that was there on: a word before the text can be about it too.
-    beside = [text.replace(message, " ").strip() if part.id == own.id else text
-              for part, _ in new[at - 1:] for text in _texts(part)]
+    beside = [text for part, _ in new[at - 1:] for text in _texts(part)]
     # What stands in the history before that is what people wrote. All else in the window counts,
-    # and what is new and speaks of sending is about this message, except in a list of chats.
-    around, was_around = _outside(after, found[0], new), _outside(before, field, old)
-    known = {text for _, text in was_around}
-    failures = Counter(filter(_tells_of_failure, beside))
-    # The message before can have failed, or speak of a failure: that alone proves nothing.
-    if (failures - Counter(text for part, _ in old[_last_text(old):] for text in _texts(part))
-            or any(says_not_sent(text) and text not in known and not any(
-                holder.role in LIST_ROLES for holder in elements_around(after, part))
-                for part, text in around)):
-        return "failed"
-    others = [text.replace(message, " ").strip() for _, text in around]
-    is_doubtful = bool(failures) or any(
-        _tells_of_failure(text) or _PENDING.fullmatch(text) for text in others)
+    # without our own text, which can be about a failure.
+    others = [text.replace(message, " ").strip()
+              for text in (*beside, *_outside(after, found[0], new))]
     gone = {text for _, text in old} - {text for _, text in new}
-    is_loading = any(_LOADING.fullmatch(text) or _OFFLINE.search(text)
-                     for text in (*known, *gone, *others, *beside))
-    if before.truncated or after.truncated or is_loading or is_doubtful or any(
-            map(_PENDING.fullmatch, beside)):
+    if (before.truncated or after.truncated
+            or any(map(_tells_of_trouble, others))
+            or any(map(_is_loading, (*gone, *_outside(before, field, old))))):
         return "unknown"
     # What already stood after the last message, such as a reaction to it, isn't about this one.
     came = _marks(new[at:], own, user) - _marks(old[_last_text(old) + 1:], None, user)
     return "unknown" if came else "sent"
+
+
+def shows_trouble_later(before: Observation, later: Observation) -> bool:
+    """Whether the chat says since the send that something didn't go out. It may be about another
+    message, or be one itself: then the user only checks once too often."""
+    known = {text for part in before.elements for text in _texts(part)}
+    return _place(before) == _place(later) and any(
+        _tells_of_trouble(text) for part in later.elements if not part.secure
+        for text in _texts(part) if text not in known)
 
 
 def _place(look: Observation) -> tuple[str, str]:
@@ -82,14 +76,19 @@ def _place(look: Observation) -> tuple[str, str]:
         without_unread_count(look.window.title or ""))
 
 
-def _tells_of_failure(text: str) -> bool:
-    return says_not_sent(text) or _FAILED_BESIDE.search(text) is not None
+def _is_loading(text: str) -> bool:
+    return bool(_LOADING.fullmatch(text) or _OFFLINE.search(text))
 
 
-def _outside(look: Observation, field: Element, history: list[_Part]) -> list[tuple[Element, str]]:
+def _tells_of_trouble(text: str) -> bool:
+    return says_not_sent(text) or _is_loading(text) or bool(
+        _FAILED.search(text) or _PENDING.fullmatch(text))
+
+
+def _outside(look: Observation, field: Element, history: list[_Part]) -> list[str]:
     """All that the window says apart from the history and the field."""
     skipped = {field.id, *(part.id for part, _ in history)}
-    return [(part, text) for part in look.elements if part.id not in skipped and not part.secure
+    return [text for part in look.elements if part.id not in skipped and not part.secure
             for text in _texts(part)]
 
 

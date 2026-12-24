@@ -25,6 +25,7 @@ from tests.test_screen_conversation import DM, _part, chat
 from tests.test_screen_conversation import _with as _with_parts
 from tests.test_screen_driving import (
     APPROVE,
+    CHECK,
     DRAFT,
     OBSERVE,
     REJECT,
@@ -95,7 +96,8 @@ async def test_a_step_the_user_asked_for_goes_ahead_without_a_card(
     assert user.cards == [] and [card.kind for card in user.let_through_cards] == ["send"]
     # Named by a look taken after the check, as after a click.
     assert mac.acts == [{"action": "press", "observation": 2, "element": "e2"}]
-    assert outcome.summary == "Without asking you, I pressed “Send” in Slack. Anna knows."
+    assert outcome.summary == (
+        f"Without asking you, I pressed “Send” in Slack. {CHECK} Anna knows.")
     assert [record.approved_by for record in records] == ["setting"]
     for private in (DRAFT, "tell Anna", "Kim"):
         assert private not in caplog.text
@@ -787,7 +789,7 @@ async def test_a_second_send_in_the_same_place_is_asked_about(second: Step) -> N
     assert len(model.checks) == 1 and len(mac.acts) == 1
     assert [card.note for card in user.cards] == [MAY_BE_SENT]
     assert outcome.summary == ("I didn't send it. The draft is still there. Before that, "
-                               "without asking you, I pressed “Send” in Slack.")
+                               f"without asking you, I pressed “Send” in Slack. {CHECK}")
 
 
 @pytest.mark.asyncio
@@ -798,7 +800,8 @@ async def test_the_same_message_to_another_person_is_checked_on_its_own() -> Non
     outcome = await _run(model, mac, user, utterance="tell Anna and Tom lunch is at noon")
     assert len(model.checks) == 2 and len(mac.acts) == 2
     assert outcome.summary.startswith(
-        "Without asking you, I pressed “Send” in Slack. I also pressed “Send” in Slack.")
+        f"Without asking you, I pressed “Send” in Slack. {CHECK} I also pressed “Send” in Slack. "
+        f"{CHECK}")
 
 
 @pytest.mark.asyncio
@@ -837,18 +840,20 @@ def test_what_a_click_approved_is_told_apart_from_what_nobody_was_asked_about() 
                             approved_by=by)  # type: ignore[arg-type]
     steps = [step(1, "Send", "click"), step(2, "Share", "setting"), step(3, "Post", "voice")]
     said = finished_summary("All set.", steps, drafted_at=None)
-    assert said == ("With your approval I pressed “Send” in Slack. Without asking you, I pressed "
-                    "“Share” in Slack. With your approval I pressed “Post” in Slack. All set.")
+    assert said.replace(f" {CHECK}", "") == (
+        "With your approval I pressed “Send” in Slack. Without asking you, I pressed "
+        "“Share” in Slack. With your approval I pressed “Post” in Slack. All set.")
     said = finished_summary("All set.", [steps[1], step(4, "Send", "setting"), steps[0]],
                             drafted_at=None)
-    assert said.startswith("Without asking you, I pressed “Share” in Slack. I also pressed "
-                           "“Send” in Slack. With your approval I pressed")
+    assert said.replace(f" {CHECK}", "").startswith(
+        "Without asking you, I pressed “Share” in Slack. I also pressed “Send” in Slack. "
+        "With your approval I pressed")
     many = [step(at, "Send", "setting") for at in range(5)]
     assert ended_summary("I stopped.", many).endswith(
-        "2 more steps came after that, also without asking you.")
+        "2 more steps came after that, also without asking you. Please check what was sent.")
     mixed = [*steps, step(4, "Send", "setting"), step(5, "Send", "click")]
     assert ended_summary("I stopped.", mixed).endswith(
-        "2 more steps came after that, 1 of them without asking you.")
+        "2 more steps came after that, 1 of them without asking you. Please check what was sent.")
 
 
 # ------------------------------------------------------------------ what stands around a message

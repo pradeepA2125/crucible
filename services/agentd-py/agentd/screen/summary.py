@@ -11,7 +11,6 @@ from typing import Literal
 
 from agentd.screen.effects import Effect
 from agentd.screen.names import name_or_kind, repeatable_name
-from agentd.screen.prompts import Observation, one_line
 from agentd.screen.run import ActionRecord
 
 _SUMMARY_MAX = 600  # about 40 seconds of speech
@@ -30,7 +29,8 @@ _DRAFT_ITSELF = "That text was not sent, as far as I can tell."
 _DRAFT_BEFORE = "The text I typed was not sent, as far as I can tell."
 _DRAFT_UNKNOWN = "I can't tell whether the text I typed was sent."
 _NOT_KNOWN = "I can't tell whether anything was sent."
-_MAYBE_FAILED = "I can't tell whether it was sent."
+_CHECK_IT = "Please check that it went out."
+_CHECK_THEM = "Please check what was sent."
 _NOT_SENT = "As far as I can tell, nothing was sent."
 CLAIM_CORRECTION = (
     "Not finished yet: your summary can be heard as if something was sent, posted, shared, "
@@ -91,9 +91,8 @@ _DOUBTS_SENDING = re.compile(
 # "I pressed send, and …", at the start of what the model says.
 _TELLS_THE_PRESS = re.compile(
     r"I\s+(?:(?:pressed|clicked|hit)\s+(?:the\s+)?[\"“]?(?:send(?:\s+now)?|return)[\"”]?"
-    r"(?:\s+(?:button|key))?|(?P<sent>sent\s+(?:it|(?:the|your)\s+message)))"
+    r"(?:\s+(?:button|key))?|sent\s+(?:it|(?:the|your)\s+message))"
     r"(?:,?\s+and\s+|\s*[.!]\s*$)", re.IGNORECASE)
-_QUOTED = re.compile(r"[“\"]([^“”\"]+)[”\"]")
 
 
 def spoken(summary: str) -> str:
@@ -191,9 +190,11 @@ def _without_retried_typing(
     return [step for step in steps if not is_settled(step)]
 
 
-def _approved_sentence(steps: Sequence[ActionRecord], shown_as_sent: Collection[int]) -> str:
+def _approved_sentence(
+    steps: Sequence[ActionRecord], shown_as_sent: Collection[int], unproven: Collection[int],
+) -> str:
     """In the order in which they happened, so what nobody was asked about is told apart by
-    name."""
+    name. `unproven` are the sends that no chat showed."""
     said: list[str] = []
     was_unasked: bool | None = None
     for step in steps[:_MAX_NAMED_STEPS]:
@@ -204,12 +205,14 @@ def _approved_sentence(steps: Sequence[ActionRecord], shown_as_sent: Collection[
             how = "Without asking you, I" if is_unasked else "With your approval I"
         what = (f"sent a message in {step.app}" if step.step in shown_as_sent
                 else f"{_what(step)}{_DOUBTS[step.result]}")
-        said.append(f"{how} {what}.")
+        said.append(f"{how} {what}.{f' {_CHECK_IT}' if step.step in unproven else ''}")
         was_unasked = is_unasked
     more = steps[_MAX_NAMED_STEPS:]
     if more:
         said.append(_and_more(len(more), sum(step.approved_by == "setting" for step in more),
                               was_unasked=bool(was_unasked)))
+        if any(step.step in unproven for step in more):
+            said.append(_CHECK_THEM)
     return " ".join(said)
 
 
@@ -244,6 +247,15 @@ def _sends(step: ActionRecord, *, has_draft: bool) -> Sent:
     return "no" if removing or label != step.target else "unknown"
 
 
+def _unproven_sends(
+    steps: Sequence[ActionRecord], drafted_at: int | None, addresses_opened: Collection[int],
+    shown_as_sent: Collection[int],
+) -> set[int]:
+    return {step.step for step in steps
+            if step.action != "type" and step.step not in (*addresses_opened, *shown_as_sent)
+            and _sends(step, has_draft=drafted_at is not None and step.step > drafted_at) == "yes"}
+
+
 def _was_sent(
     steps: Sequence[ActionRecord], drafted_at: int | None, addresses_opened: Collection[int],
     shown_as_sent: Collection[int],
@@ -257,9 +269,9 @@ def _was_sent(
     return "yes" if "yes" in answers else "unknown" if "unknown" in answers else "no"
 
 
-def _is_backed(claim: str, steps: Sequence[ActionRecord], sent: Sent, *, or_unknown: bool) -> bool:
+def _is_backed(claim: str, steps: Sequence[ActionRecord], can_be_sent: bool) -> bool:
     if _SENDS.fullmatch(claim):
-        return sent == "yes" or (or_unknown and sent == "unknown")
+        return can_be_sent
     # Typing can only have replaced a text.
     return any(step.action != "type" for step in steps) or (
         bool(steps) and _REMOVES.fullmatch(claim) is not None)
@@ -274,7 +286,7 @@ def is_unbacked_claim(
     pressed Return in an address bar."""
     steps = sent_steps(actions)
     sent = _was_sent(steps, drafted_at, addresses_opened, shown_as_sent)
-    return any(not _is_backed(claim, steps, sent, or_unknown=True) for claim in _claims(summary))
+    return any(not _is_backed(claim, steps, sent != "no") for claim in _claims(summary))
 
 
 def _on_the_draft(steps: Sequence[ActionRecord], drafted_at: int, sent: Sent) -> str:
@@ -288,53 +300,26 @@ def _on_the_draft(steps: Sequence[ActionRecord], drafted_at: int, sent: Sent) ->
     return _DRAFT_AFTER if drafted_at > last else _DRAFT_BEFORE
 
 
-def _text_in_look(quote: str, look: Observation) -> str | None:
-    """A quoted text as the window shows it."""
-    wanted = one_line(quote).rstrip(".").casefold()
-    for element in look.elements:
-        for text in (element.label, element.value):
-            shown = one_line(text or "")
-            at = shown.casefold().find(wanted)
-            if wanted and at >= 0 and not element.secure:
-                return shown[at:at + len(wanted)]
-    return None
-
-
-def _on_a_failed_send(denials: Sequence[str], look: Observation | None) -> str:
-    """A model can't know that a send failed, but the app may say so."""
-    quotes = [quote for denial in denials for quote in _QUOTED.findall(denial)
-              if _DENIES_SENDING.search(quote)]
-    for quote in quotes:
-        if look is not None and (shown := _text_in_look(quote, look)):
-            return f"{one_line(look.app.name)} shows: {shown}"
-    return _MAYBE_FAILED
-
-
 def finished_summary(
     summary: str, actions: Sequence[ActionRecord], *, drafted_at: int | None,
-    addresses_opened: Collection[int] = (), last_look: Observation | None = None,
-    is_draft_untouched: bool = False, shown_as_sent: Collection[int] = (),
-    failed_sends: Collection[int] = (),
+    addresses_opened: Collection[int] = (), is_draft_untouched: bool = False,
+    shown_as_sent: Collection[int] = (),
 ) -> str:
     """For a run that ended with `done`: what the records show, then those of the model's own
-    words that they back. What they can't tell is said to be so. `last_look` is where a text
-    that the model quotes from the app must be. With `is_draft_untouched` nothing can have been
-    sent, so that is only said to correct the model. `shown_as_sent` are the steps whose message
-    the chat then showed: that is said, unless the model saw something that speaks against it.
-    `failed_sends`: it showed that these failed, and that is said whatever the model claims."""
+    words that they back. What they can't tell is said to be so. With `is_draft_untouched`
+    nothing can have been sent, so that is only said to correct the model. `shown_as_sent` are the
+    steps whose message the chat then showed: that is said, unless the model saw something that
+    speaks against it. Any other send is for the user to check. That it failed is only ever said
+    by the model."""
     if _DOUBTS_SENDING.search(summary):
         shown_as_sent = ()
     steps = _without_retried_typing(sent_steps(actions), actions)
     sent = _was_sent(steps, drafted_at, addresses_opened, shown_as_sent)
     parts = _sentences(summary)
-    denials = [part for part in parts if sent != "no" and _DENIES_SENDING.search(part)]
-    dropped = [part for part in parts if part in denials or any(
-        not _is_backed(claim, steps, sent, or_unknown=False)
-        or (denials and _SENDS.fullmatch(claim)) for claim in _claims(part))]
-    not_delivered = _on_failures(steps, failed_sends)
-    if not_delivered:
-        dropped += [part for part in parts if _DOUBTS_SENDING.search(part)
-                    or any(_SENDS.fullmatch(claim) for claim in _claims(part))]
+    unproven = _unproven_sends(steps, drafted_at, addresses_opened, shown_as_sent)
+    is_proven = sent == "yes" and not unproven
+    dropped = [part for part in parts
+               if any(not _is_backed(claim, steps, is_proven) for claim in _claims(part))]
     kept = [part for part in parts if part not in dropped]
     if not steps:
         return spoken(" ".join(
@@ -348,33 +333,16 @@ def finished_summary(
     elif sent != "yes" and any(
             _SENDS.fullmatch(claim) for part in dropped for claim in _claims(part)):
         hedge = _NOT_SENT if sent == "no" else _NOT_KNOWN
-    failed = _on_a_failed_send(denials, last_look) if denials else ""
-    if not_delivered:
-        hedge = "" if hedge in (_DRAFT_UNKNOWN, _NOT_KNOWN) else hedge
-        failed = not_delivered if failed in ("", _MAYBE_FAILED) else failed
-    is_known = sent == "yes" and all(
-        step.step in shown_as_sent for step in steps
-        if step.action != "type" and _sends(step, has_draft=True) != "no")
-    if failed == _MAYBE_FAILED and hedge:  # said already
-        failed = ""
-    lead = _approved_sentence(steps, shown_as_sent)
+    lead = _approved_sentence(steps, shown_as_sent, unproven)
     is_one_message = len(steps) == 1 and steps[0].step in shown_as_sent
     if is_one_message:
         lead = _sent_sentence(steps[0])
-    told, is_joined = _without_the_press(kept, steps, was_sent=is_known)
+    told, is_joined = _without_the_press(kept, steps)
     if is_joined and is_one_message:
         lead = f"{lead[:-1]}:"
     elif is_joined:
         told[0] = told[0][0].upper() + told[0][1:]
-    return spoken(" ".join(part for part in (lead, hedge, *told, failed) if part))
-
-
-def _on_failures(steps: Sequence[ActionRecord], failed_sends: Collection[int]) -> str:
-    failed = [step for step in steps if step.step in failed_sends]
-    if not failed:
-        return ""
-    which = "the message" if len(steps) == 1 else "the last message"
-    return f"As far as I can tell, {failed[-1].app} didn't deliver {which}."
+    return spoken(" ".join(part for part in (lead, hedge, *told) if part))
 
 
 def _sent_sentence(step: ActionRecord) -> str:
@@ -383,27 +351,27 @@ def _sent_sentence(step: ActionRecord) -> str:
 
 
 def _without_the_press(
-    parts: list[str], steps: Sequence[ActionRecord], *, was_sent: bool,
+    parts: list[str], steps: Sequence[ActionRecord],
 ) -> tuple[list[str], bool]:
     """The model's sentences without its own words for the press that code has named, and whether
     the first one now starts in the middle."""
     if not parts or not any(step.action != "type" for step in steps):
         return parts, False
     match = _TELLS_THE_PRESS.match(parts[0])
-    if match is None or match["sent"] and not was_sent:
+    if match is None:
         return parts, False
     rest = parts[0][match.end():].strip()
     return ([rest, *parts[1:]], True) if rest else (parts[1:], False)
 
 
 def ended_summary(
-    sentence: str, actions: Sequence[ActionRecord], *, shown_as_sent: Collection[int] = (),
-    failed_sends: Collection[int] = (),
+    sentence: str, actions: Sequence[ActionRecord], *, drafted_at: int | None = None,
+    addresses_opened: Collection[int] = (), shown_as_sent: Collection[int] = (),
 ) -> str:
     """For a run that failed or was stopped, which may already have sent something."""
     steps = _without_retried_typing(sent_steps(actions), actions)
     if not steps:
         return sentence
-    approved = _approved_sentence(steps, shown_as_sent)
-    failed = _on_failures(steps, failed_sends)
-    return spoken(f"{sentence} Before that, {approved[0].lower()}{approved[1:]} {failed}")
+    approved = _approved_sentence(steps, shown_as_sent, _unproven_sends(
+        steps, drafted_at, addresses_opened, shown_as_sent))
+    return spoken(f"{sentence} Before that, {approved[0].lower()}{approved[1:]}")

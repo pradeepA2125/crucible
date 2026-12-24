@@ -65,6 +65,10 @@ _LIVE = re.compile(r"\S.* (?:is|are) typing\W*|\d+\+? (?:new|unread)(?: (?:messa
                    re.IGNORECASE)
 _PRESENCE = frozenset(("active", "away", "online", "offline", "busy", "idle"))
 
+# Without a name these are no file and no person.
+_NEVER_ATTACHED = frozenset({"AXBusyIndicator", "AXProgressIndicator", "AXSplitter",
+                             "AXStaticText"})
+
 _Said = tuple[str, str]  # the role, and what it says
 _ROLE_NAME = re.compile(r"AX[A-Za-z]{1,30}")  # the app chooses it, so it could say anything
 
@@ -143,14 +147,16 @@ def _drafts_button(look: Observation, field: Element) -> Element | None:
     return None
 
 
-def is_same_composer(send: Element, before: Observation, later: Element, after: Observation,
-                     ) -> bool:
-    """For a message whose field isn't known: whether no button, and nothing without a name, came
-    or went around Send, since that can be a file or a person. Texts are compared with the card."""
-    return _composer(before, send) == _composer(after, later)
+def composer_changes(send: Element, before: Observation, later: Element, after: Observation,
+                     ) -> tuple[list[str], list[str]]:
+    """The names of what came and of what went around Send, empty for a part without one: a
+    button, or an unnamed part, can be a file or a person. Texts are compared with the card."""
+    old, new = _composer(before, send), _composer(after, later)
+    came, went = ([name for _, name in changed.elements()] for changed in (new - old, old - new))
+    return came, went
 
 
-def _composer(look: Observation, send: Element) -> tuple[Counter[_Said], Counter[str]]:
+def _composer(look: Observation, send: Element) -> Counter[_Said]:
     look = with_groups(look)
     own, window = element_by_id(look, send.id), look.elements[0]
     assert own is not None
@@ -167,7 +173,8 @@ def _composer(look: Observation, send: Element) -> tuple[Counter[_Said], Counter
     buttons = Counter(said for part in parts if part.role in PRESSABLE_ROLES
                       for said in _said(look, part)
                       if not is_status(said[1]) and not is_drafts_button(said[1]))
-    return buttons, Counter(part.role for part in parts if not _said(look, part))
+    return buttons + Counter((part.role, "") for part in parts
+                             if part.role not in _NEVER_ATTACHED and not _said(look, part))
 
 
 def _is_filled(part: Element) -> bool:

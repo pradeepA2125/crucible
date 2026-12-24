@@ -921,6 +921,9 @@ def _status(look: Look, value: str) -> Look:
 STILL_ITS_COMPOSER = {
     "mail": (MAIL, MAIL), "chat": (TWO_FIELDS, TWO_FIELDS),
     "the button for drafts": (TWO_FIELDS, _with(TWO_FIELDS, *_tool(DRAFTS), after="field")),
+    **{f"{role} without a text": (TWO_FIELDS, _with(TWO_FIELDS, _part(
+        "new", role, 300, 750, 60, 20, parent="box"), after="field"))
+       for role in ("AXBusyIndicator", "AXProgressIndicator", "AXSplitter", "AXStaticText")},
     "a status": (_status(TWO_FIELDS, "Saving…"), _status(TWO_FIELDS, "Saved")),
     **{"mail, a button in the list of mails": tuple(_with(
         MAIL, _part("mails", "AXList", 0, 130, 90, 600, parent="w"),
@@ -947,3 +950,63 @@ async def test_without_a_known_field_ordinary_changes_ask_once(name: str) -> Non
     mac, user = _Mac(*STILL_ITS_COMPOSER[name]), _User(APPROVE, REJECT)
     await _run(_Model(OBSERVE, SEND, _done("Ready."), _done("Ready.")), mac, user)
     assert len(mac.acts) == 1 and len(user.cards) == 1
+
+
+def _beside(*names: str | None) -> Look:
+    return _with(MAIL, *({**_in_mail("AXButton" if name else "AXImage", 300 + 90 * at, 30, name),
+                          "id": f"new{at}"} for at, name in enumerate(names)), after="to0")
+
+
+CAME = {
+    "a person": (("Ben Holt",), "“Ben Holt”"),
+    "a picture": ((None,), "an item without a name"),
+    "a long name with a hidden mark": (
+        ("Ben\u202e " + "x" * 80,), None),
+    "many": (("Ben Holt", "Cy", "Dee", "Eve"), "“Ben Holt”, “Cy”, “Dee” and more"),
+    "a person and pictures": (
+        ("Ben Holt", None, None), "“Ben Holt”, an item without a name, an item without a name")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", CAME)
+async def test_the_next_card_says_what_came_or_went_beside_send(name: str) -> None:
+    names, listed = CAME[name]
+    for looks, start in (((MAIL, _beside(*names)), "New beside Send: "),
+                         ((_beside(*names), MAIL), "No longer beside Send: ")):
+        user = _User(APPROVE, REJECT)
+        await _run(_Model(OBSERVE, SEND, _done("Ready."), _done("Ready.")), _Mac(*looks), user)
+        note = user.cards[1].note
+        assert note.startswith(f"Nothing was sent. {start}")
+        if listed:
+            assert note == f"Nothing was sent. {start}{listed}."
+        else:
+            assert "\u202e" not in note and len(note) < 120
+
+
+@pytest.mark.asyncio
+async def test_the_next_card_names_it_when_the_field_is_known_too() -> None:
+    user = _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, SEND, _done("Ready."), _done("Ready.")),
+               _Mac(*({**look, "focused": "field"} for look in (MAIL, _beside("Ben Holt")))), user)
+    assert user.cards[1].note == (
+        "This may be another conversation or window now, so nothing was sent. "
+        "New beside Send: “Ben Holt”.")
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_changed_too_is_told() -> None:
+    changed = _with(_beside("Ben Holt"), after="w", subject={"value": "Dinner"})
+    user = _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, SEND, _done("Ready."), _done("Ready.")), _Mac(MAIL, changed), user)
+    assert user.cards[1].note == ("The message changed after you approved, so nothing was "
+                                  "sent. New beside Send: “Ben Holt”.")
+
+
+@pytest.mark.asyncio
+async def test_what_came_and_went_again_is_not_called_a_changed_message(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agentd.screen.driving.STEADY_SEC", (0.0, 0.0))
+    user = _User(APPROVE, REJECT)
+    await _run(_Model(OBSERVE, SEND, _done("Ready."), _done("Ready.")),
+               _Mac(MAIL, MAIL, _beside("Ben Holt"), MAIL), user)
+    assert user.cards[1].note == "This changed after you approved, so nothing was sent."

@@ -181,14 +181,14 @@ class ScreenOperator:
             note_deliveries(run)
             return ScreenOutcome("done", finished_summary(
                 with_reason(summary, run.why_stuck), run.actions, drafted_at=run.drafted_at,
-                addresses_opened=run.addresses_opened, last_look=run.look,
+                addresses_opened=run.addresses_opened,
                 is_draft_untouched=run.is_draft_untouched,
-                shown_as_sent=run.shown_as_sent, failed_sends=run.failed_sends), run.steps)
+                shown_as_sent=run.shown_as_sent), run.steps)
         finally:
             await self._driver.switch_off()
         return ScreenOutcome(state, ended_summary(
-            sentence, run.actions, shown_as_sent=run.shown_as_sent,
-            failed_sends=run.failed_sends), run.steps)
+            sentence, run.actions, drafted_at=run.drafted_at,
+            addresses_opened=run.addresses_opened, shown_as_sent=run.shown_as_sent), run.steps)
 
     def _steps_allowed(self, run: ScreenRun) -> int:
         return _MAX_STEPS[run.mode] if self._max_steps is None else self._max_steps

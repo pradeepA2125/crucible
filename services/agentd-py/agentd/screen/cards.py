@@ -59,6 +59,7 @@ MAX_TEXT_CHARS = 4_000
 MAX_NEXT_TO_CHARS = 300
 _NEXT_TO = "Next to it"
 _MAX_NAME_CHARS = 60
+_MAX_BESIDE = 3
 _SHORTENED = " (shortened: check the rest in the app)"
 _MAYBE_INCOMPLETE = " (may be incomplete: check it in the app)"
 _UNREADABLE = "Couldn't be read: check it in the app"
@@ -194,6 +195,18 @@ def _name(text: str) -> str:
     ellipsis or curly quotes. An ellipsis at the end says that it was cut."""
     line = one_line(_visible(text).translate(_DOUBLE_QUOTES))
     return one_line(line.rstrip(" .…:") or line, _MAX_NAME_CHARS)
+
+
+def beside_send(came: list[str], went: list[str]) -> str:
+    """What came to and went from around Send since the user approved, for the next card."""
+    return " ".join(f"{what} beside Send: {_names(names)}." for what, names in (
+        ("New", came), ("No longer", went)) if names)
+
+
+def _names(names: list[str]) -> str:
+    shown = ", ".join(f"“{name}”" if (name := _name(each)) else "an item without a name"
+                      for each in names[:_MAX_BESIDE])
+    return f"{shown} and more" if len(names) > _MAX_BESIDE else shown
 
 
 def _shown_field(field: Element, content: FieldText) -> str:

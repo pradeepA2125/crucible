@@ -517,7 +517,8 @@ async def test_type_card_approve_sent(
             view = await session.ended()
             await _until(lambda: app.strip[-1] == ("idle", ""))
     assert (view["state"], view["card"]) == ("done", None)
-    assert view["summary"] == "With your approval I pressed “Send” in Slack. Anna knows."
+    assert view["summary"] == "With your approval I pressed “Send” in Slack. " \
+        "Please check that it went out. Anna knows."
     assert app.ops_but_looks == ["drive on", "act", "approvals", "drive resting", "card",
                                  "card_clear", "drive on", "act", "drive off"]
     # The strip goes last, so nothing of this run stays on the screen.
@@ -732,7 +733,7 @@ async def test_a_crash_after_an_approved_step_does_not_hide_it(
         view = await session.ended()
     assert (view["state"], view["summary"]) == (
         "failed", "Something went wrong while I was working in your apps. Before that, with "
-                  "your approval I pressed “Send” in Slack.")
+                  "your approval I pressed “Send” in Slack. Please check that it went out.")
 
 
 @pytest.mark.asyncio
