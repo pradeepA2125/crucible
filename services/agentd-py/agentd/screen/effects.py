@@ -197,6 +197,7 @@ _OPENING_WORDS = frozenset((
 _SENDING_FIELD_WORDS = frozenset((
     "message comment reply post chat say tweet nachricht kommentar antwort message commentaire "
     "mensaje comentario mensagem comentário messaggio commento").split())
+_MAIL_ADDRESS = re.compile(r"\S@\S+\.\w")
 _SEARCH_PARAMETERS = frozenset(("q", "query", "search", "search_query", "k", "p"))
 _MAX_ADDRESS_CHARS = 180
 _MAX_PARAMETER_CHARS = 20  # of all the values together
@@ -499,8 +500,11 @@ def _is_unnamed(observation: Observation, element: Element) -> bool:
 
 
 def _is_in_dialog(observation: Observation, element: Element) -> bool:
-    """There a button answers a question, such as whether to delete something."""
-    return any(holder.dialog or holder.role in ("AXSheet", "AXDialog")
+    """There a button answers a question, such as whether to delete something. One in which a
+    text is written, such as a new mail on a web page, asks nothing."""
+    return any((holder.dialog or holder.role in ("AXSheet", "AXDialog"))
+               and not any(part.role == "AXTextArea"
+                           for part in elements_inside(observation, holder))
                for holder in elements_around(observation, element))
 
 
@@ -591,7 +595,13 @@ def _with_draft_open(observation: Observation, target: PressTarget) -> PressTarg
     if element.role not in _MAY_SEND_ROLES and target.rule != _OPENING:
         return target
     names = control_names(element) or _captions(observation, element)
-    return target if all(map(_only_edits, names)) else replace(target, effect="outward")
+    is_known = all(_only_edits(name) or _names_an_address(name) for name in names)
+    return target if is_known else replace(target, effect="outward")
+
+
+def _names_an_address(name: str) -> bool:
+    """A person among the suggestions for a recipient."""
+    return bool(_MAIL_ADDRESS.search(name)) and _command_rule(name) is None
 
 
 def _is_all_over(control: Element, element: Element) -> bool:
@@ -630,18 +640,23 @@ def press_target(
 # ---------------------------------------------------------------- an open draft
 
 
+def can_hold_a_draft(observation: Observation, field: Element) -> bool:
+    return (is_editable(field) and not field.secure and not _is_single_line(field)
+            and not _is_for_finding(observation, field))
+
+
 def has_open_draft(
     observation: Observation, typed: Mapping[str, str], draft_app: str | None = None,
 ) -> bool:
     """Whether a text the operator typed is still in its field, whatever became of it there.
-    What was typed into a search field or an address bar is no draft.
+    What was typed into a search field, an address bar or a field such as "To" or "Subject" is no
+    draft: only the message is.
 
     `draft_app` is the app in which a draft was typed that nothing approved has let go of. A
     look at that app without the field, such as a dialog, doesn't show that it is gone."""
     fields = [(field_key(element), read_field(observation, element))
               for element in observation.elements
-              if is_editable(element) and element.role != SEARCH_FIELD_ROLE
-              and not element.secure and not is_address_bar(observation, element)]
+              if can_hold_a_draft(observation, element)]
     own = [content for key, content in fields if key in typed]
     if any(content.text.strip() or not content.is_complete for content in own):
         return True
@@ -801,7 +816,8 @@ def _type_effect(
     step: Mapping[str, object], field: Element, observation: Observation,
     typed: Mapping[str, str],
 ) -> Effect:
-    if not step.get("replace") or _is_for_finding(observation, field):
+    if not step.get("replace") or _is_for_finding(observation, field) or (
+            _is_single_line(field) and not field.secure):  # a few words, such as a subject
         return "write"
     return _overwrite_effect(field, observation, typed)
 
@@ -823,11 +839,15 @@ def _is_known_to_be_harmless(
         return False
     if kind == "type" or is_editable(element):  # typing alone sends nothing
         return True
-    names = control_names(element)
-    return (kind == "press" and not has_open_draft(observation, typed, draft_app)
+    target = press_target(observation, element)
+    if kind != "press" or target.name is None or target.rule is not None:
+        return False
+    # An entry of a list, a tab or a menu to choose from: choosing it sends nothing.
+    if target.element.role not in _MAY_SEND_ROLES | {"AXLink"} or _names_an_address(target.name):
+        return True
+    return (not has_open_draft(observation, typed, draft_app)
             and not _is_in_dialog(observation, element)
-            and any(not _OPENING_WORDS.isdisjoint(_words(name)) for name in names)
-            and press_target(observation, element).rule is None)
+            and not _OPENING_WORDS.isdisjoint(_words(target.name)))
 
 
 def _judge(

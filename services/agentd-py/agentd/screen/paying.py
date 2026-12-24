@@ -74,6 +74,8 @@ _ONLY_AMOUNT_CHARS = 24
 _ONLY_AMOUNT = rf"(?=.*\d)[\d.,'\s]*{_CURRENCY}[\d.,'\s]*(?:\W*\w+)?"  # "€9,99 / month"
 _PRICE = re.compile(_ONLY_AMOUNT, re.IGNORECASE)
 _NAMED_PRICE = re.compile(rf"(?:\w+\W+)?{_ONLY_AMOUNT}", re.IGNORECASE)  # "Total: $20"
+_CHARGE = re.compile(r"\b(?:charged?|total|subtotal|due|billed|per (?:month|year|night)|price|cost|"
+                     r"amount|fee|pay|payment)\b", re.IGNORECASE)
 _NUMBER = re.compile(r"\s*\d{1,6}(?:[.,]\d{1,3})*\s*")
 _COMMAND_WORDS = 3  # an entry of a list with no more can be a command
 # Typed into a field, one of these can act like Return, or like Tab and move the cursor.
@@ -217,7 +219,27 @@ def _pays(look: Observation, control: Element) -> bool:
     if any(contains_phrase(text, _SENDING) for text in texts):
         return _sends_an_amount(look)
     return ((not texts or any(contains_phrase(text, _CONFIRMING) for text in texts))
-            and shows_amount(look))
+            and _asks_for_money(look))
+
+
+def _asks_for_money(look: Observation) -> bool:
+    """A price to be paid, as a checkout shows it. Money that is only mentioned in a list of
+    mails or chats is none: with that every icon of an inbox would need a click."""
+    said: list[str] = []
+    for element in look.elements:
+        texts = [text for text in (element.label, element.value) if text and not element.secure]
+        if any(_is_only(_NAMED_PRICE, text) for text in texts):
+            return True  # also in a list: the plans to choose from
+        if not _is_in_an_entry(look, element):
+            said += texts
+    # A page can have "$" and "20" apart.
+    pairs = (f"{one} {other}" for one, other in zip(said, said[1:], strict=False))
+    return any(_is_only(_NAMED_PRICE, pair) for pair in pairs) or any(
+        _AMOUNT.search(text) and _CHARGE.search(text) for text in said)
+
+
+def _is_in_an_entry(look: Observation, element: Element) -> bool:
+    return is_row(element) or any(map(is_row, elements_around(look, element)))
 
 
 def shows_amount(look: Observation, *, leaving_out: Set[str] = frozenset()) -> bool:

@@ -17,6 +17,7 @@ from agentd.screen.cards import ApprovalCard, build_card
 from agentd.screen.conversation import DOUBT
 from agentd.screen.driving import Decision
 from agentd.screen.gate import ClickNeeded, ScreenGate
+from agentd.screen.paying import may_pay
 from agentd.screen.prompts import Observation, screen_system_prompt
 from agentd.screen.reading import field_key, focused_element
 from agentd.screen.run import ActionRecord, RunStopped, StepsSoFar
@@ -594,6 +595,19 @@ def test_any_other_return_beside_a_button_that_pays_needs_a_click(look: Look) ->
 
 def test_return_needs_a_click_when_the_text_is_not_ours() -> None:
     assert _return_in(_with_parts(chat(**CHAT), UPGRADE), typed="Something else").needs_click
+
+
+@pytest.mark.parametrize(("value", "needs_click"), [
+    ("Flat ₹500 off on your next order, today only", False), ("Your payment of ₹900 is due", False),
+    ("$49.99", True), ("Yearly $49", True)])
+def test_money_in_a_list_of_mails_is_no_price_to_pay(value: str, needs_click: bool) -> None:
+    look = Observation.model_validate({"app": {"name": "Google Chrome"}, "elements": [
+        _part("w", "AXWindow", 0, 0, 1000, 800, parent=""),
+        _part("r", "AXRow", 0, 0, 900, 30, parent="w"),
+        _part("t", "AXStaticText", 0, 0, 500, 30, parent="r", value=value),
+        _part("b", "AXButton", 0, 500, 40, 40, parent="w")]})
+    step: Step = {"type": "press", "element_id": "b", "effect": "write"}
+    assert may_pay(step, look, {}) is needs_click
 
 
 @pytest.mark.parametrize("step", [_press(), _key("return")])

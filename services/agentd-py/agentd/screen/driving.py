@@ -36,6 +36,7 @@ from agentd.screen.conversation import (
 from agentd.screen.delivery import delivery_of, shows_trouble_later
 from agentd.screen.effects import (
     Effect,
+    can_hold_a_draft,
     classify,
     has_open_draft,
     may_end_a_draft,
@@ -55,7 +56,6 @@ from agentd.screen.prompts import (
 from agentd.screen.reading import (
     LIST_ROLES,
     PRESSABLE_ROLES,
-    SEARCH_FIELD_ROLE,
     Rect,
     element_by_id,
     equal_controls,
@@ -734,6 +734,9 @@ class Driver:
         look = attempt.look
         assert look is not None
         card, had_doubt, was_shown = self._card(run, attempt, look), False, False
+        logger.info("[screen] a %s needs approval: %s, by itself %s, kind %s", attempt.kind,
+                    attempt.effect, classify({**attempt.step, "effect": "read"}, look, run.typed,
+                                             _draft_app(run)), card.kind)
         moved_on = self._moved_on(run, chosen_step, chosen_look, attempt, card)
         if _goes_back(run, attempt, moved_on):
             return _Result(_MOVED_BEFORE_ASKING, look)
@@ -1219,8 +1222,7 @@ def _note_typing(run: ScreenRun, attempt: _Attempt) -> None:
     run.typed.setdefault(run.last_typed, "")
     text = str(attempt.step["text"])
     run.typed_texts.append(text)
-    if (text.strip() and field.role != SEARCH_FIELD_ROLE
-            and not is_address_bar(look, field)):
+    if text.strip() and can_hold_a_draft(look, field):
         run.drafted_at = run.steps
 
 

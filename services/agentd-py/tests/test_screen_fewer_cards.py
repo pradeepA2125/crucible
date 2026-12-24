@@ -115,3 +115,53 @@ def test_return_asks_when_a_message_waits_in_another_field() -> None:
                     {field_key(body): "hello"}) == "write"
     assert classify({"type": "key", "keys": "cmd+return", "effect": "write"}, look,
                     {field_key(body): "hello"}) == "outward"
+
+
+def test_a_suggested_person_is_no_risk_whatever_the_model_says() -> None:
+    assert _press("Ann Lee ann@example.com", declared="outward") == "write"
+    assert _press("Ann Lee ann@example.com", declared="outward", in_dialog=True) == "write"
+
+
+@pytest.mark.parametrize("role", ["AXRow", "AXCell", "AXGroup", "AXStaticText", "AXRadioButton",
+                                  "AXPopUpButton"])
+def test_choosing_an_entry_is_no_risk_whatever_the_model_says(role: str) -> None:
+    look = _window(_at("t", role, 0, 0, 300, 40),
+                   _at("s", "AXStaticText", 100, 5, 100, 30, value="Ann Lee", parent="t"))
+    step = {"type": "press", "element_id": "t", "effect": "outward"}
+    assert classify(step, look, {}) == "write"
+    sends = _window(_at("t", role, 0, 0, 300, 40),
+                    _at("s", "AXStaticText", 100, 5, 100, 30, value="Send", parent="t"))
+    assert classify({**step, "effect": "read"}, sends, {}) == "outward"
+
+
+def test_a_window_for_writing_is_no_question_even_when_the_page_calls_it_a_dialog() -> None:
+    new = _at("d", "AXGroup", 0, 0, 500, 500, "New Message", dialog=True)
+    body = _at("b", "AXTextArea", 0, 100, 400, 200, "Message Body", parent="d")
+    look = _window(new, body, _at("t", "AXButton", 10, 10, 60, 20, None, parent="d"))
+    assert classify({"type": "press", "element_id": "t", "effect": "write"}, look, {}) == "write"
+
+
+def test_choosing_from_the_suggestions_for_a_recipient_goes_without_a_card() -> None:
+    to = _at("to", "AXComboBox", 0, 0, 300, 20, "To recipients", "ann")
+    offer = _at("t", "AXButton", 0, 30, 300, 20, "Ann Lee ann@example.com")
+    step = {"type": "press", "element_id": "t", "effect": "write"}
+    look, typed = _window(to, offer), {field_key(to): "ann"}
+    assert classify(step, look, typed) == "write"
+    # With the message typed too, an unknown button can be "Send" in any language.
+    body = _at("b", "AXTextArea", 0, 60, 300, 90, "Message Body", "hello")
+    written = {**typed, field_key(body): "hello"}
+    assert classify(step, _window(to, offer, body), written) == "write"
+    for label, effect in (("Skicka", "outward"), ("Send to ann@example.com", "outward")):
+        other = offer.model_copy(update={"label": label})
+        assert classify(step, _window(to, other, body), written) == effect
+
+
+@pytest.mark.parametrize(("role", "label", "effect"), [
+    ("AXComboBox", "To recipients", "write"), ("AXTextField", "Subject", "write"),
+    ("AXTextField", None, "destructive"), ("AXTextField", "Message", "destructive"),
+    ("AXTextArea", "Notes", "destructive")])
+def test_only_a_longer_text_is_a_loss(role: str, label: str | None, effect: str) -> None:
+    look = _window(_at("f", role, 0, 0, 200, 20, label, "what was there"))
+    assert classify({"type": "type", "element_id": "f", "text": "x", "replace": True,
+                     "effect": "destructive" if effect == "destructive" else "write"},
+                    look, {}) == effect
