@@ -33,7 +33,7 @@ export function useGodModeVoice({ bridge, threadId, microphone }: {
   const observe = useMemo(() => {
     const add = (entry: Said) => setSaid(previous => [...previous, entry].slice(-KEPT));
     return {
-      utterance: (_id: string, text: string) => add({ speaker: "you", text }),
+      utterance: (_id: string, text: string, isRequest: boolean) => add({ speaker: "you", text, isRequest }),
       spoken: (id: string, text: string) => { setSpoken({ id, text }); add({ speaker: "crucible", text }); },
       reply: (_id: string, text: string, final: boolean) => { if (final && textOnly.current && text.trim()) add({ speaker: "crucible", text: text.trim() }); },
     };

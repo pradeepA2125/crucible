@@ -48,7 +48,8 @@ interface VoiceSessionCallbacks {
   state(patch: Partial<VoiceSessionState>): void;
   /** decisionId: set for a decided spoken turn (its saved exchange carries it).
    *  typed: the words were typed into the composer, not heard. */
-  utterance(id: string, text: string, decisionId?: string, typed?: boolean): void;
+  /** `startsTask`: the decision made of it starts work. Without a decision it always is a request. */
+  utterance(id: string, text: string, decisionId?: string, typed?: boolean, startsTask?: boolean): void;
   reply(id: string, text: string, final: boolean): void;
   /** A sentence the speaker has started saying (god mode shows it as it is spoken). */
   spoken?(id: string, text: string): void;
@@ -895,7 +896,8 @@ export class VoiceSession {
   }
 
   private async commitWith(sessionId: string, turn: SpokenTurn, text: string, decision: VoiceDecision, retried: boolean) {
-    this.events.utterance(turn.id, text, decision.decisionId);
+    if (decision.action === "start_task") this.events.utterance(turn.id, text, decision.decisionId, false, true);
+    else this.events.utterance(turn.id, text, decision.decisionId);
     this.prepareOutput(turn.id);
     const result = await voiceRequest(this.bridge, {
       type: "commit", sessionId, utteranceId: turn.id, decisionId: decision.decisionId,

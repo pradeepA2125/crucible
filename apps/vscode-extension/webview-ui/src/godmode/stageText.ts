@@ -32,7 +32,9 @@ export function splitSentences(text: string): string[] {
   return (text.match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)/g) ?? []).map(piece => piece.trim()).filter(Boolean);
 }
 
-export interface Said { speaker: "you" | "crucible"; text: string }
+export interface Said { speaker: "you" | "crucible"; text: string;
+  /** The user's words were sent on as work. Not so an answer to a card, which nothing is said to. */
+  isRequest?: boolean }
 
 /** The Stage's large line and the small one above it: what is being heard right now, else
  *  the newest thing said. */

@@ -10,19 +10,27 @@ export const isQuestion = (text: string): boolean => QUESTION.test(text.normaliz
 export type Closes = "never" | "at_end" | "at_start";
 
 /** Whether Crucible asked something that isn't the card's: a yes is then for that, and the card only
- *  asks about it. Only the card closes it, or an answer to the card. An ordinary sentence, news of
- *  another chat say, answers nothing. */
+ *  asks about it. The card closes it, or an answer to the card, or words of the user's that start a
+ *  task. An ordinary sentence, news of another chat say, answers nothing. */
 export class OpenQuestion {
   private isAsked = false;
   private pauses = 0;
+  private count = 0;
 
   get isOpen(): boolean { return this.isAsked; }
 
   /** Crucible said or wrote something that isn't about the card. A question may stand anywhere in
    *  it: "Shall I fix them? The details are on screen." `asks`: known to be one without a mark. */
   said(text: string, asks = false): void {
-    if (asks || isQuestion(text)) this.isAsked = true;
+    if (!asks && !isQuestion(text)) return;
+    this.isAsked = true;
+    this.count++;
   }
+  get timesAsked(): number { return this.count; }
+
+  /** The user's words started a task, so they have gone on from what was asked before they spoke.
+   *  `timesAsked`: as it was then; a question asked since is still open. */
+  startedTask(timesAsked: number): void { if (timesAsked === this.count) this.close(); }
 
   close(): void { this.isAsked = false; }
 

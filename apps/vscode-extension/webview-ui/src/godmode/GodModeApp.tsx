@@ -52,7 +52,8 @@ export function GodModeApp({ send, bridge = window.crucibleVoice }: { send: Send
   const acknowledging = !spokenNow && !voice?.active && typedAcknowledgement(client.typing || state.screenTask, current);
   const lastSaid = voice?.said.at(-1);
   // With voice, only once nothing more is said about it: until then the user sees their own words.
-  const acknowledgingInSession = !session.partial.trim() && phase !== "Thinking" && typedAcknowledgement(state.screenTask, lastSaid);
+  const acknowledgingInSession = !session.partial.trim() && phase !== "Thinking"
+    && typedAcknowledgement(state.screenTask && !!lastSaid?.isRequest, lastSaid);
   const shown = acknowledgingInSession ? { speaker: "crucible" as const, line: "On it.", previous: lastSaid! }
     : spokenNow ? stageLines(voice!.said, session.partial)
     : voice?.active ? { speaker: null, line: "", previous: null }

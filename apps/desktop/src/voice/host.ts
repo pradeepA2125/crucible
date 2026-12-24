@@ -74,6 +74,8 @@ type Utterance = { snapshot?: Promise<VoiceSnapshot>; submitted: boolean; decisi
   asked: number;
   /** Crucible had a question of its own open when these words began. */
   isAfterQuestion: boolean;
+  /** How many it had asked by then. */
+  timesAsked: number;
   /** A card was showing at some point of it: nothing of what was said goes to the diagnostics. */
   isAboutCard: boolean };
 type Reply = { id: string; utteranceId: string; cancel: AbortController; text: string;
@@ -437,7 +439,7 @@ export class VoiceHost {
     const snapshot = session.thread.snapshot(AbortSignal.any([session.signal.signal, AbortSignal.timeout(4000)]));
     void snapshot.catch(() => {});
     session.utterances.set(id, { snapshot, submitted: false, decisions: new Map(), answer: undefined, asked: 0,
-      isAfterQuestion: session.question.isOpen,
+      isAfterQuestion: session.question.isOpen, timesAsked: session.question.timesAsked,
       // A card that appeared a moment ago was not read yet: words begun then were not about it.
       showing: shown && Date.now() - shown.since >= CLICK_GUARD_MS ? shown : undefined, isAboutCard });
     session.latest = id;
@@ -468,6 +470,7 @@ export class VoiceHost {
       // session's task it is not cancelled by later replies, and replying() sees it.
       if (session.task && session.task !== reply) session.task.cancel.abort();
       session.task = reply;
+      session.question.startedTask(entry.timesAsked);
       this.startIdle(session, reply, text, undefined);
       return {};
     }
@@ -663,6 +666,7 @@ export class VoiceHost {
       case "start_task":
         if (session.task && session.task !== reply) session.task.cancel.abort();
         session.task = reply;
+        session.question.startedTask(entry.timesAsked);
         // The acknowledgement is spoken only; the panel shows the agent's own answer.
         session.question.said(decision.say);
         this.speak(session, reply, decision.say);

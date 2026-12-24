@@ -40,8 +40,9 @@ interface Options {
   microphoneMode?: MicrophoneMode;
   /** False where the host has no model catalog to answer with (god mode's overlay). */
   catalog?: boolean;
-  /** What was heard and what is being said, as it happens. */
-  observe?: { utterance?(id: string, text: string): void; spoken?(id: string, text: string): void;
+  /** What was heard and what is being said, as it happens. `isRequest`: it was sent on as work, and
+   *  not only answered, by voice or by a card. */
+  observe?: { utterance?(id: string, text: string, isRequest: boolean): void; spoken?(id: string, text: string): void;
     reply?(id: string, text: string, final: boolean): void };
 }
 
@@ -167,9 +168,9 @@ export function useVoiceSession({ bridge, threadId, identity, ready, messages, m
       const synthesizer = readSynthesizer();
       next = new VoiceSession(bridge, {
         state: patch => setState(previous => ({ ...previous, ...patch })),
-        utterance: (utteranceId, text, decisionId, typed) => {
+        utterance: (utteranceId, text, decisionId, typed, startsTask) => {
           setError("");
-          latest.current.observe?.utterance?.(utteranceId, text);
+          latest.current.observe?.utterance?.(utteranceId, text, !decisionId || !!startsTask);
           setLiveTurns(previous => [...previous, {
             id: utteranceId, text, ...(decisionId ? { decisionId } : {}), ...(typed ? { typed } : {}),
           }].slice(-30));

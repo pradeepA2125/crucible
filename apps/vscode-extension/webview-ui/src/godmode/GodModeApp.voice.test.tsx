@@ -23,12 +23,12 @@ const state = (patch: Partial<GodModeState> = {}) => ({ type: "godMode/state", m
 const receive = (data: unknown) => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
 const READY = { available: true, installed: ["whisper-small"], tts: ["system"], pocketAvailable: false, pocketDownloadBytes: 0, pocketEngine: null };
 
-function bridgeOf(status: Record<string, unknown> = READY) {
+function bridgeOf(status: Record<string, unknown> = READY, decision: Record<string, unknown> = {}) {
   let listener: ((event: VoiceEvent) => void) | undefined;
   const bridge: VoiceBridge = {
     request: vi.fn(async (command: VoiceCommand) => command.type === "status" ? status : command.type === "start" ? { sessionId: "s1" }
       : command.type === "decode" ? { text: "open Slack" } : command.type === "commit" ? { action: "reply" }
-      : command.type === "decide" ? { turn: "complete", action: "reply", say: "Sure.", request: "", decisionId: "d1" } : {}),
+      : command.type === "decide" ? { turn: "complete", action: "reply", say: "Sure.", request: "", decisionId: "d1", ...decision } : {}),
     subscribe: next => { listener = next; return () => { listener = undefined; }; },
   };
   return { bridge, emit: (event: VoiceEvent) => act(() => { listener?.(event); }),
@@ -269,6 +269,21 @@ describe("holding a key or a button to talk to god mode", () => {
     expect(h.sent("decide")).toEqual([expect.objectContaining({ text: "open Slack", finalCall: true })]);
     speak(); expect(h.sent("snapshot")).toHaveLength(1);
     await waitFor(() => expect(phase()).toBe("Hold ⌥ to talk"));
+  });
+
+  it.each([
+    // What the host makes of a "no" or "stop" said to a card: a reply with nothing to say.
+    ["words that answered a card", { action: "reply", say: "" }, "You", "open Slack"],
+    ["a request", { action: "start_task", say: "On it.", request: "Open Slack" }, "Crucible", "On it."],
+  ])("while a screen task runs, %s: the Stage says it is on it only for a request", async (_what, decision, who, line) => {
+    const h = bridgeOf(READY, decision);
+    await listening(h, vi.fn(), { microphone: "hold" });
+    await waitFor(() => expect(button()).toBeEnabled());
+    talk("down"); speak(); talk("up");
+    await waitFor(() => expect(h.sent("commit")).toHaveLength(1)); await settle();
+    receive(state({ microphone: "hold", screenTask: true }));
+    expect(screen.getByTestId("stage-who")).toHaveTextContent(who);
+    expect(screen.getByTestId("stage-line")).toHaveTextContent(line);
   });
 
   it("a hold in which nothing is said, and a cancelled one, send nothing", async () => {

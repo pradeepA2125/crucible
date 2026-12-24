@@ -980,6 +980,32 @@ describe("answering god mode's approval card by voice", () => {
       await h.voice.say("Send it."); expect(h.counted()).toBe(false); h.control.end();
     });
 
+    describe("the user's next words start a task: they answered it", () => {
+      const start = async (h: Awaited<ReturnType<typeof real>>, how: "spoken" | "typed", say = "On it.") => {
+        if (how === "typed") {
+          const { utteranceId } = await h.voice.begin();
+          return h.voice.host.request({ type: "submit", sessionId: h.voice.sessionId, utteranceId, text: "hello", intent: "auto" });
+        }
+        h.voice.decide.mockResolvedValueOnce({ decisionId: "s", turn: "complete", action: "start_task", say, request: "Send hello", turnId: null, meaning: "other" });
+        h.voice.commit.mockResolvedValueOnce({ action: "start_task", message: "hello", voiceRequest: "Send hello" });
+        return h.voice.say("hello");
+      };
+
+      it.each(["spoken", "typed"] as const)("%s: the next yes is for the card", async how => {
+        const h = await real(); h.voice.host.announce("Which message should I send again?");
+        await start(h, how);
+        await h.voice.say("Send it."); expect(h.counted()).toBe(true); h.control.end();
+      });
+
+      it("but not a question asked after they began, nor one in what is said to them", async () => {
+        const late = await real(), { utteranceId } = await late.voice.begin(); late.voice.host.announce("Should I fix the tests?");
+        await late.voice.host.request({ type: "submit", sessionId: late.voice.sessionId, utteranceId, text: "open Slack", intent: "auto" });
+        await late.voice.say("Send it."); expect(late.counted()).toBe(false); expect(late.voice.said().at(-1)).toBe(ASK); late.control.end();
+        const h = await real(); h.voice.host.announce("Which message?"); await start(h, "spoken", "Shall I tell Atlas too?");
+        await h.voice.say("Send it."); expect(h.counted()).toBe(false); expect(h.voice.said().at(-1)).toBe(ASK); h.control.end();
+      });
+    });
+
     it("so does a question of the driver's, said as it was asked while a card is open", async () => {
       const asked = "Should I send hello again: in Slack or by mail?";
       const h = await real("system"); h.voice.narrate.mockImplementationOnce(async (_heard, answer) => answer);
