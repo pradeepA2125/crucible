@@ -58,7 +58,8 @@ def _prompt(*, marked: bool = False) -> str:
 async def test_the_strip_names_the_app_it_waits_for(waits: list[float]) -> None:
     steps: list[str] = []
     await _run(_Model(_wait(2), _wait(2), _done()), _Mac(_chat()), steps=steps)
-    assert steps == ["Waiting for the app", "Waiting for Slack"] and waits == [1, 1, 1]  # the first look ends the first one
+    assert steps == ["Waiting for the app", "Waiting for Slack"]
+    assert waits == [1, 1, 1]  # the first look ends the first one
 
 
 @pytest.mark.asyncio

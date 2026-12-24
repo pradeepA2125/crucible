@@ -176,7 +176,7 @@ async def test_caps_one_observation_in_history(
         lines = content.split("\n")[1:-1]
         content = "\n".join(line.removeprefix("| ") for line in lines)
     assert content.endswith("…(truncated)")
-    assert len(content.removesuffix("…(truncated)")) == MAX_OBSERVATION_CHARS == 12_000
+    assert len(content.removesuffix("…(truncated)")) == MAX_OBSERVATION_CHARS == 40_000
 
 
 @pytest.mark.asyncio

@@ -324,4 +324,44 @@ final class ElementsTests: XCTestCase {
         XCTAssertEqual(listed.map(\.dialog), [nil, true, true, true, nil])
         XCTAssertEqual(listed.map(\.role), ["AXWindow", "AXSheet", "AXGroup", "AXWindow", "AXGroup"])
     }
+
+    /// A mail page: a long inbox and, after it, the window for a new message.
+    private func inbox(rows: Int, visible: Int) -> FakeElement {
+        FakeElement(role: "AXWindow", frame: Rect(x: 0, y: 0, width: 800, height: 600), children: [
+            FakeElement(role: "AXScrollArea", frame: Rect(x: 0, y: 0, width: 800, height: 600), children: [
+                FakeElement(role: "AXTable", label: "Inbox", frame: Rect(x: 0, y: 0, width: 800, height: 9000), children: (0..<rows).map { row in
+                    FakeElement(role: "AXRow", label: "mail \(row)", frame: Rect(x: 0, y: Double(row) * 600 / Double(visible), width: 800, height: 20),
+                                children: (0..<4).map { FakeElement(role: "AXStaticText", value: "part \($0)") })
+                }),
+                FakeElement(role: "AXGroup", subrole: "AXApplicationDialog", label: "New Message", frame: Rect(x: 400, y: 200, width: 300, height: 300),
+                            children: [FakeElement(role: "AXTextArea", label: "Message Body", frame: Rect(x: 400, y: 300, width: 300, height: 100))]),
+            ]),
+        ])
+    }
+
+    func testWhatIsScrolledAwayMakesRoomForWhatIsInFront() {
+        let all = serialize(root: inbox(rows: 300, visible: 20), maxElements: 400, maxDepth: 30)
+        XCTAssertFalse(all.records.contains { $0.label == "Message Body" })
+        let seen = serialize(root: inbox(rows: 300, visible: 20), maxElements: 400, maxDepth: 30, onlyVisible: true)
+        XCTAssertTrue(seen.records.contains { $0.label == "Message Body" })
+        XCTAssertEqual(seen.records.filter { $0.role == "AXRow" }.count, 20)
+        XCTAssertTrue(seen.truncated)
+    }
+
+    func testOneLongListLeavesRoomForWhatFollowsIt() {
+        let seen = serialize(root: inbox(rows: 300, visible: 100), maxElements: 400, maxDepth: 30, onlyVisible: true)
+        XCTAssertTrue(seen.records.contains { $0.label == "Message Body" })
+        XCTAssertLessThanOrEqual(seen.records.count, maxElementsInOneList + 10)
+        XCTAssertTrue(seen.truncated)
+        // Every element still names one that is listed.
+        let ids = Set(seen.records.map(\.id))
+        XCTAssertTrue(seen.records.dropFirst().allSatisfy { $0.parent.map(ids.contains) == true })
+    }
+
+    func testSomethingWithoutASizeIsNotTakenForScrolledAway() {
+        let empty = Rect(x: 0, y: -50, width: 0, height: 0)
+        let root = FakeElement(role: "AXWindow", frame: Rect(x: 0, y: 0, width: 800, height: 600), children: [
+            FakeElement(role: "AXGroup", label: "Menu", frame: empty, children: [FakeElement(role: "AXButton", label: "Open", frame: Rect(x: 5, y: 5, width: 9, height: 9))])])
+        XCTAssertTrue(serialize(root: root, maxElements: 400, maxDepth: 30, onlyVisible: true).records.contains { $0.label == "Open" })
+    }
 }

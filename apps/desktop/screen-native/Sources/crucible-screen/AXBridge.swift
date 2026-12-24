@@ -6,11 +6,42 @@ import ScreenCore
 struct AXElement: RawElement {
     let element: AXUIElement
     let budget: ReadBudget
+    /// For a walk: what was read in one call. Nil where each read must be a new one.
+    private let known: Snapshot?
+
+    init(element: AXUIElement, budget: ReadBudget, isForWalk: Bool = false) {
+        self.element = element
+        self.budget = budget
+        known = isForWalk ? Snapshot() : nil
+    }
+
+    /// Asking an app for ten things costs nearly as much as ten times asking for one. The value isn't
+    /// among them: whether it may be read is only known from the subrole.
+    private final class Snapshot {
+        static let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+                            kAXEnabledAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute]
+        var values: [String: CFTypeRef]?
+
+        func read(_ element: AXUIElement) -> AXError {
+            var found: CFArray?
+            let status = AXUIElementCopyMultipleAttributeValues(element, Snapshot.names as CFArray, AXCopyMultipleAttributeOptions(), &found)
+            guard status == .success, let list = found as? [CFTypeRef], list.count == Snapshot.names.count else { return status }
+            values = Dictionary(uniqueKeysWithValues: zip(Snapshot.names, list).filter { _, value in
+                // What the element doesn't have comes as an error in its place.
+                !(CFGetTypeID(value) == AXValueGetTypeID() && AXValueGetType(value as! AXValue) == .axError) && CFGetTypeID(value) != CFNullGetTypeID()
+            })
+            return status
+        }
+    }
 
     /// Nil when the element doesn't have it, and for every read once the budget is spent. That also
     /// means a value is never read after the read that says whether the field is secure went unanswered.
     private func attribute(_ name: String) -> CFTypeRef? {
         if budget.isSpent { return nil }
+        if let known, Snapshot.names.contains(name) {
+            if known.values == nil, known.read(element) == .cannotComplete { budget.appStoppedAnswering(); return nil }
+            if let values = known.values { return values[name] }
+        }
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
         if status == .cannotComplete { budget.appStoppedAnswering() }
@@ -45,7 +76,7 @@ struct AXElement: RawElement {
     }
     var children: [RawElement] {
         guard let list = attribute(kAXChildrenAttribute) as? [AXUIElement] else { return [] }
-        return list.map { AXElement(element: $0, budget: budget) }
+        return list.map { AXElement(element: $0, budget: budget, isForWalk: known != nil) }
     }
     /// An app's element that has the keyboard.
     var focusedElement: AXUIElement? {
@@ -207,13 +238,16 @@ enum Observer {
         guard let root, let info else { return failure("\(target.name) has no open window.") }
         // Its own budget: an app slow to say what has the keyboard must not cost the listing.
         let keyboard = AXElement(element: application.element, budget: ReadBudget(seconds: observeBudgetSeconds))
+        /// Set once a window turned out to hold too much.
+        var onlyVisible = false
         func walk() -> (listing: Listing, focusedId: String?,
                         focused: AXUIElement?, elements: [String: ListedElement]) {
             // Asked for on every walk: a web page's focused element appears with the rest of its tree.
             let focused = keyboard.focusedElement
             var focusedId: String?
             var elements: [String: ListedElement] = [:]
-            let listing = serialize(root: root, maxElements: maxElements, maxDepth: defaultMaxDepth,
+            let listing = serialize(root: AXElement(element: root.element, budget: budget, isForWalk: true),
+                                    maxElements: maxElements, maxDepth: defaultMaxDepth, onlyVisible: onlyVisible,
                                     shouldStop: { budget.isSpent }, onListed: { record, element in
                 guard let element = (element as? AXElement)?.element else { return }
                 elements[record.id] = ListedElement(element: element, role: record.role, label: record.label)
@@ -236,6 +270,11 @@ enum Observer {
                 if !budget.isSpent || next.listing.records.count >= seen.listing.records.count { seen = next }
             }
             if !seen.listing.hasWebContent { seen.listing.truncated = true }
+        }
+        if seen.listing.records.count >= maxElements && !budget.isSpent {
+            onlyVisible = true
+            let next = walk()
+            if !budget.isSpent { seen = next }
         }
         let answer = Response.observation(id: id, app: target, window: info, elements: seen.listing.records,
                                           groups: seen.listing.groups, truncated: seen.listing.truncated,

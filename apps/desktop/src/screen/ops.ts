@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Answer } from "../driver/bridge.js";
 import { ScreenHelperError, ScreenHelperTimeout, type ScreenHelper, type ScreenRequestType } from "./helper.js";
 
-const MAX_ELEMENTS = 400;
+const MAX_ELEMENTS = 800;
 const MAX_TYPED = 4_000;
 /** Typing a long text takes many seconds. Under the poller's limit, so the backend hears why. */
 const ACT_TIMEOUT_MS = 60_000;

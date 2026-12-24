@@ -15,7 +15,7 @@ from agentd.subagents.framing import FRAMING_SENTENCE
 
 ScreenMode = Literal["read", "guide", "drive"]
 
-MAX_OBSERVATION_CHARS = 12_000
+MAX_OBSERVATION_CHARS = 40_000
 # The helper sends up to 4,000 characters of a text field, for the approval card.
 MAX_LISTED_VALUE_CHARS = 1_500
 # The app refuses a longer text (apps/desktop/src/screen/ops.ts).
@@ -459,6 +459,15 @@ def _capped(lines: list[str]) -> str:
     return text[:MAX_OBSERVATION_CHARS] + _TRUNCATED
 
 
+# Without a name or a value these say nothing, and a window can hold hundreds.
+_MUTE_ROLES = frozenset({"AXImage", "AXStaticText", "AXSplitter", "AXScrollBar", "AXUnknown"})
+
+
+def _says_something(element: Element) -> bool:
+    return element.role not in _MUTE_ROLES or bool(
+        (element.label or "").strip() or (element.value or "").strip())
+
+
 def _element_line(element: Element) -> str:
     value = element.value or ""
     parts = [one_line(element.id), one_line(element.role)]
@@ -492,7 +501,7 @@ def render_observation(observation: Observation, *, for_acting: bool = False) ->
     lines.append("Elements:" if observation.elements else "The window shows no elements.")
     return _capped(lines + [
         _acting_line(element, observation.focused) if for_acting else _element_line(element)
-        for element in observation.elements])
+        for element in observation.elements if _says_something(element)])
 
 
 def render_apps(listing: AppList) -> str:

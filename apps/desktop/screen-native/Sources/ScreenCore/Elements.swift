@@ -72,7 +72,12 @@ public struct Listing {
 
 public let secureSubrole = "AXSecureTextField"
 let webAreaRole = "AXWebArea"
-public let defaultMaxElements = 400
+public let defaultMaxElements = 800
+/// In a window with more than that: how many elements one list, table or outline may take, so that
+/// what comes after it, such as a new message over an inbox, is listed too.
+public let maxElementsInOneList = 200
+private let longRoles: Set<String> = ["AXTable", "AXList", "AXOutline", "AXGrid"]
+private let clippingRoles: Set<String> = ["AXScrollArea", "AXWindow"]
 public let defaultMaxDepth = 30
 /// A text editor's value can be a whole document; one element must not carry megabytes.
 public let defaultMaxTextLength = 1500
@@ -135,10 +140,12 @@ private final class BareGroup {
 /// left out and counts for neither limit, only for `maxNesting`. The root is always listed.
 /// The ones that hold two or more things are told in `groups`. The frame is read only for those.
 /// `hasWebContent` is true when a web area had something listed inside it. `onListed` is called for
-/// each element as it is listed, so the caller can find it again by its id. `selected` of an element
+/// each element as it is listed, so the caller can find it again by its id. `onlyVisible` leaves out
+/// what is scrolled away and caps each long list; the listing then says that it is cut short. `selected` of an element
 /// holding static text isn't known yet then; the returned record has it.
 public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
-                      maxTextLength: Int = defaultMaxTextLength,
+                      maxTextLength: Int = defaultMaxTextLength, onlyVisible: Bool = false,
+                      maxInOneList: Int = maxElementsInOneList,
                       shouldStop: () -> Bool = { false },
                       onListed: (ElementRecord, RawElement) -> Void = { _, _ in })
     -> Listing {
@@ -153,8 +160,8 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
     /// `parent` is the listed element this one is directly inside, with its place in `records`;
     /// `holder` is the id of the nearest listed one, also through bare groups.
     func visit(_ element: RawElement, depth: Int, nesting: Int, isInWebArea: Bool, parent: (RawElement, Int)?, holder: String?,
-               bareGroup: BareGroup?) {
-        if records.count >= maxElements || shouldStop() { truncated = true; return }
+               bareGroup: BareGroup?, clip outer: Rect?, limit: Int) {
+        if records.count >= limit || shouldStop() { truncated = true; return }
         let subrole = element.subrole
         let role = listedRole(role: element.role, subrole: subrole)
         let isSecure = subrole == secureSubrole
@@ -206,16 +213,29 @@ public func serialize(root: RawElement, maxElements: Int, maxDepth: Int,
             return
         }
         if nesting >= maxNesting || (!isBareGroup && depth >= maxDepth) { truncated = true; return }
+        var inner = outer
+        if onlyVisible && clippingRoles.contains(role) {
+            let frame = element.frame
+            inner = outer.map { visiblePart(of: frame, within: [$0]) ?? $0 } ?? frame
+        }
+        let isLongList = onlyVisible && longRoles.contains(role)
+        let limit = isLongList ? min(limit, records.count + maxInOneList) : limit
         for child in children {
-            if records.count >= maxElements || shouldStop() { truncated = true; return }
+            if records.count >= limit || shouldStop() { truncated = true; return }
+            if onlyVisible, let inner, isOutOfView(child.frame, inner) { truncated = true; continue }
             visit(child, depth: isBareGroup ? depth : depth + 1, nesting: nesting + 1,
                   isInWebArea: isInWebArea || role == webAreaRole, parent: listed, holder: childHolder,
-                  bareGroup: ownGroup)
+                  bareGroup: ownGroup, clip: inner, limit: limit)
         }
     }
-    visit(root, depth: 0, nesting: 0, isInWebArea: false, parent: nil, holder: nil, bareGroup: nil)
+    visit(root, depth: 0, nesting: 0, isInWebArea: false, parent: nil, holder: nil, bareGroup: nil, clip: nil, limit: maxElements)
     let groups = numberGroups(of: &records, in: bareGroups)
     return Listing(records: records, groups: groups, truncated: truncated, hasWebContent: hasWebContent)
+}
+
+/// Whether nothing of it shows. Something without a size can still hold things that do.
+private func isOutOfView(_ frame: Rect, _ clip: Rect) -> Bool {
+    frame.width > 1 && frame.height > 1 && visiblePart(of: frame, within: [clip]) == nil
 }
 
 /// Gives the groups that tell something their ids, in reading order, and each record its group.

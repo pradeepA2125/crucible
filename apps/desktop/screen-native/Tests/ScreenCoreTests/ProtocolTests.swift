@@ -11,7 +11,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(decodeRequest(#"{"type":"permissions","id":"p"}"#), .permissions(id: "p"))
         XCTAssertEqual(decodeRequest(#"{"type":"apps","id":"a"}"#), .apps(id: "a"))
         XCTAssertEqual(decodeRequest(#"{"type":"observe","id":"o","app":"Calendar","maxElements":50}"#), .observe(id: "o", app: "Calendar", maxElements: 50))
-        XCTAssertEqual(decodeRequest(#"{"type":"observe","id":"o"}"#), .observe(id: "o", app: nil, maxElements: 400))
+        XCTAssertEqual(decodeRequest(#"{"type":"observe","id":"o"}"#), .observe(id: "o", app: nil, maxElements: 800))
     }
 
     func testMalformedLineIsInvalid() {

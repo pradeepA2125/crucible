@@ -18,9 +18,9 @@ describe("screen operations", () => {
       groups: [{ id: "g1", parent: "e1", frame: { x: 0, y: 0, width: 5, height: 6 } }] };
     const { handle, request } = harness(result);
     expect(await handle("screen.observe", { app: "Calendar" })).toEqual({ ok: true, result });
-    expect(request).toHaveBeenCalledWith("observe", { app: "Calendar", maxElements: 400 });
+    expect(request).toHaveBeenCalledWith("observe", { app: "Calendar", maxElements: 800 });
     await handle("screen.observe", {});
-    expect(request).toHaveBeenLastCalledWith("observe", { maxElements: 400 });
+    expect(request).toHaveBeenLastCalledWith("observe", { maxElements: 800 });
   });
 
   it("passes the operations without arguments straight through", async () => {
