@@ -23,6 +23,7 @@ from agentd.screen.cards import (
     ApprovalCard,
     beside_send,
     build_card,
+    build_click_card,
     message_to_send,
     what_they_belong_to,
 )
@@ -33,9 +34,17 @@ from agentd.screen.conversation import (
     without_drafts_button,
 )
 from agentd.screen.delivery import delivery_of, shows_trouble_later
-from agentd.screen.effects import Effect, classify, may_end_a_draft, parse_chord, press_target
-from agentd.screen.names import name_or_kind, repeatable_name
-from agentd.screen.paying import raised_if_it_may_pay
+from agentd.screen.effects import (
+    Effect,
+    classify,
+    has_open_draft,
+    may_end_a_draft,
+    parse_chord,
+    press_target,
+)
+from agentd.screen.names import DRAWN, name_or_kind, repeatable_name
+from agentd.screen.paying import raised_if_it_may_pay, shows_amount
+from agentd.screen.pictures import control_at
 from agentd.screen.prompts import (
     UNKNOWN_ELEMENT,
     Element,
@@ -128,6 +137,9 @@ _NOT_A_FIELD = ("Only a text field can be typed into: AXTextField, AXTextArea, A
                 "AXSearchField.")
 _LINE_BREAK = re.compile("[\n\v\f\r\x85\u2028\u2029]")
 _NO_LINE_BREAK = "A line break can only be typed into an AXTextArea. Leave it out."
+_NOT_IN_THE_PICTURE = (
+    "That spot isn't in the picture of the window as it is now. Choose one from the latest "
+    "picture, or use the listing.")
 _LISTING = "The window now:"
 _NO_LISTING = "The app couldn't be looked at after that. Observe it before the next step."
 _WAS_DONE = "The step was carried out."
@@ -536,6 +548,7 @@ def _doing(attempt: _Attempt) -> str:
         "press": f"Pressing {control}",
         "type": f"Typing into {control}",
         "key": f"Pressing {attempt.target}",
+        "click_at": f"Clicking in {attempt.app}",
         "scroll": "Scrolling",
     }.get(attempt.kind, f"Opening {attempt.app}")
 
@@ -592,7 +605,8 @@ class Driver:
         """Do one acting step and record its result in the history."""
         attempt = self._attempt_for(run, step)
         try:
-            result = await self._attempt(run, attempt)
+            result = (await self._click_at(run, attempt) if attempt.kind == "click_at"
+                      else await self._attempt(run, attempt))
         finally:
             self._note(run, attempt)
         words, listing = result.words, ""
@@ -627,6 +641,8 @@ class Driver:
         if look is None or look.observation is None:
             raise UnusableReply(_LOOK_FIRST, step)
         app = one_line(look.app.name)
+        if kind == "click_at":
+            return self._click_for(run, step, look, app)
         if kind == "key":
             return _Attempt(step, look, _effect_of(run, step, look), app, str(step["keys"]))
         element = element_by_id(look, str(step["element_id"]).strip())
@@ -640,6 +656,60 @@ class Driver:
         effect: Effect = "read" if kind == "scroll" else _effect_of(run, step, look)
         return _Attempt(
             step, look, effect, app, _target_name(look, element, typed), element.role)
+
+    def _click_for(
+        self, run: ScreenRun, step: dict[str, object], look: Observation, app: str,
+    ) -> _Attempt:
+        """A spot of the picture. Where the listing has a control, the step is a press on it, with
+        all that goes for one."""
+        point = (run.picture.on_screen(float(str(step["x"])), float(str(step["y"])))
+                 if run.picture is not None and run.picture.observation == look.observation
+                 else None)
+        if point is None:
+            raise UnusableReply(_NOT_IN_THE_PICTURE, step)
+        control = control_at(look, point)
+        if control is not None:
+            return self._attempt_for(run, {
+                "type": "press", "element_id": control.id,
+                "effect": step["effect"]})
+        declared = str(step["effect"])
+        is_serious = (declared in NEEDS_APPROVAL or shows_amount(look)
+                      or has_open_draft(look, run.typed, _draft_app(run)))
+        effect: Effect = "destructive" if declared == "destructive" else (
+            "outward" if is_serious else "write")
+        return _Attempt({**step, "x": point[0], "y": point[1]}, look, effect, app, "", DRAWN)
+
+    async def _click_at(self, run: ScreenRun, attempt: _Attempt) -> _Result:
+        """Nothing says what is drawn there, so the user allows it once for each window, and each
+        time for a click that may send, delete or pay."""
+        look = attempt.look
+        assert look is not None  # checked before the attempt
+        window = look.app.name, _title(look)
+        is_serious = attempt.effect in NEEDS_APPROVAL
+        if is_serious or window not in run.drawn_windows:
+            decision = await _or_end(self._gate.ask(build_click_card(
+                look, float(str(attempt.step["x"])), float(str(attempt.step["y"])),
+                is_serious=is_serious, needs_click=is_serious and shows_amount(look))))
+            if decision.kind == "change":
+                attempt.result = "change_requested"
+                run.user_changes.append(decision.text.strip())
+                run.so_far.has_change = True
+                run.announce(_CHANGING)
+                return _Result(_ASKED_TO_CHANGE, has_looked=False)
+            if decision.kind != "approve":
+                attempt.result = "rejected"
+                raise RunStopped(LEFT_ALONE)
+            if is_serious:
+                attempt.approved_by = decision.by
+            else:
+                run.drawn_windows.add(window)
+            fresh = await look_at(self._requests, look.app.bundle_id or look.app.name)
+            run.look = fresh
+            if (_title(fresh) != window[1] or not fresh.elements
+                    or fresh.elements[0].frame != look.elements[0].frame):
+                return _Result(_NOT_FOUND, fresh)
+            attempt.look = fresh
+        return await self._act(run, attempt)
 
     async def _attempt(self, run: ScreenRun, attempt: _Attempt) -> _Result:
         if _is_in_secure_field(attempt):
@@ -1085,6 +1155,8 @@ def _act_args(attempt: _Attempt) -> dict[str, object]:
     args: dict[str, object] = {"action": attempt.kind, "observation": look.observation}
     if attempt.kind == "key":
         return {**args, "key": step["keys"]}
+    if attempt.kind == "click_at":
+        return {**args, "action": "click", "x": step["x"], "y": step["y"]}
     args["element"] = step["element_id"]
     if attempt.kind == "type":
         args |= {"text": step["text"], "replace": bool(step.get("replace"))}

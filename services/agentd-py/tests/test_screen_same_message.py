@@ -10,7 +10,6 @@ from agentd.screen.reading import element_by_id
 from agentd.screen.recipients import who_gets_it
 from tests.test_screen_conversation import (
     DM,
-    DRAFT,
     GENERIC,
     MESSAGES,
     NEW,
@@ -117,4 +116,3 @@ def test_who_gets_it() -> None:
     assert _who(_with(chat(title="New message", label="Body"), to, after="box")) == {
         "ann", "example", "com", "ben", "holt"}
     assert _who(_with(chat(**DM), {**to, "value": ""}, after="box")) == frozenset()
-    assert DRAFT  # the message itself is compared by the caller

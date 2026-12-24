@@ -614,3 +614,22 @@ def build_card(
                   *(content.text for _, content in others[MAX_FACT_FIELDS:]),
                   *(content.text[MAX_TEXT_CHARS:] for _, content in fields
                     if len(content.text) > MAX_TEXT_CHARS)))
+
+
+def build_click_card(
+    observation: Observation, x: float, y: float, *, is_serious: bool, needs_click: bool,
+) -> ApprovalCard:
+    """For a click on something that is only drawn, so that nothing says what it is. The card's
+    highlight shows the spot."""
+    title = ("Click on the highlighted spot?" if is_serious
+             else "Let Crucible click in this window by what it sees?")
+    note = ("I can't read what is there, and this may send, delete or pay for something."
+            if is_serious else "It asks once for this window. The highlight shows the first spot.")
+    facts: list[Fact] = [("App", _name(observation.app.name))]
+    if observation.window.title:
+        facts.append(("Window", _shown(one_line(observation.window.title))))
+    return ApprovalCard(
+        id=uuid4().hex, kind="other", title=title, approve="Click it" if is_serious else "Let it",
+        reject="Don't", app=_name(observation.app.name), facts=tuple(facts), content=(),
+        rect={"x": x - 14, "y": y - 14, "width": 28, "height": 28}, note=note,
+        needs_click=needs_click)

@@ -139,4 +139,19 @@ describe("screen operations", () => {
       expect(await handle(op, {})).toEqual({ ok: false, error: "Unknown screen operation." });
     expect(helper).not.toHaveBeenCalled();
   });
+
+  it("passes a picture on, and nothing else that came with it", async () => {
+    const request = vi.fn(async () => ({ type: "picture", id: "s1", png: "AQI=", width: 4, height: 3 }));
+    const handle = screenOps(() => ({ request }) as unknown as ScreenHelper);
+    expect(await handle("screen.picture", { observation: 3 })).toEqual({ ok: true, result: { png: "AQI=", width: 4, height: 3 } });
+    expect(request).toHaveBeenCalledWith("picture", { observation: 3 });
+    expect(await handle("screen.picture", {})).toMatchObject({ ok: false });
+  });
+
+  it("clicks at a point", async () => {
+    const request = vi.fn(async () => ({ ok: true }));
+    const handle = screenOps(() => ({ request }) as unknown as ScreenHelper), click = { action: "click", observation: 3, x: 10.5, y: 20 };
+    expect(await handle("screen.act", click)).toEqual({ ok: true, result: { ok: true } });
+    expect(await handle("screen.act", { ...click, x: "10" })).toMatchObject({ ok: false });
+  });
 });

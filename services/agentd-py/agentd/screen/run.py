@@ -6,7 +6,7 @@ import logging
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal, TypeVar
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -17,6 +17,9 @@ from agentd.screen.effects import Effect
 from agentd.screen.prompts import Element, Observation, ScreenMode, one_line
 from agentd.trust.config import is_injection_defense_enabled
 from agentd.trust.tool_output import frame_tool_output
+
+if TYPE_CHECKING:
+    from agentd.screen.pictures import Picture
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +133,11 @@ class ScreenRun:
     shown_as_sent: set[int] = field(default_factory=set)  # those the chat then showed
     waited: float = 0  # seconds, in all
     was_claim_corrected: bool = False
+    has_no_pictures: bool = False  # not switched on, not allowed, or the model can't see
+    picture_failures: int = 0  # in a row
+    picture: Picture | None = None  # what the model saw when it chose the latest step
+    # Windows, by app and title, in which the user lets it click on what is only drawn.
+    drawn_windows: set[tuple[str, str]] = field(default_factory=set)
     # Approvals that no longer counted, by step type, role and name of the control.
     expired: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     # How often the conversation had changed before a card for this control could be shown.

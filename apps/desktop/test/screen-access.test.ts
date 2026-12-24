@@ -15,6 +15,11 @@ describe("reading the screen permission", () => {
     expect(await readScreenAccess(answering({ accessibility: false }))).toBe("missing");
   });
 
+  it("tells the permission for pictures apart, and an older helper has none", async () => {
+    expect(await readScreenAccess(answering({ accessibility: true, pictures: true }), "pictures")).toBe("granted");
+    expect(await readScreenAccess(answering({ accessibility: true }), "pictures")).toBe("missing");
+  });
+
   it("is unavailable without a helper", async () => {
     expect(await readScreenAccess(null)).toBe("unavailable");
   });
@@ -44,11 +49,12 @@ describe("reading the screen permission", () => {
 /** main.ts's Settings › God mode branch, evaluated with stand-ins for Electron. */
 function settingsBranch(options: { driver?: { screenAccess(): Promise<string>; providerSetup?(): Promise<undefined>; screenControl?: { voiceChoicesChanged(): void } }; platform?: string; document?: string; isDiskFull?: boolean }) {
   const source = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
-  const constant = /^const ACCESSIBILITY_SETTINGS = .*;$/m.exec(source)?.[0] ?? "";
+  const constant = [...source.matchAll(/^const (?:ACCESSIBILITY|PICTURES)_SETTINGS = .*;$/gm)].map(found => found[0]).join("\n");
   const branch = source.slice(source.indexOf('    if(payload.type==="desktop/godModeSettingsRead"'), source.indexOf('    if(payload.type==="desktop/godModeEnter")'));
   const code = transformSync(`${constant}\nasync function run(payload){${branch}}`, { loader: "ts", target: "es2022" }).code;
   const calls: unknown[] = [];
-  const driver = options.driver && { runtimeReady: () => true, providerSetup: async () => undefined, ...options.driver };
+  const driver = options.driver && { runtimeReady: () => true, providerSetup: async () => undefined, picturesAccess: async () => "missing",
+    askForPictures: async () => { calls.push("asked for pictures"); }, ...options.driver };
   const choices = { approvals: "click", microphone: "open", approvalsError: "" };
   const godModePreferences = { read: () => ({ ...choices }), change: async (patch: Partial<typeof choices>) => { if (options.isDiskFull) { choices.approvalsError = "The change could not be saved."; throw new Error("The disk is full."); } Object.assign(choices, JSON.parse(JSON.stringify(patch))); } };
   const heard: string[] = [];
@@ -83,6 +89,16 @@ describe("Settings › God mode screen access in the main process", () => {
     const h = settingsBranch({});
     await h.run("desktop/godModeOpenScreenAccess");
     expect(h.calls).toEqual([["asked", true], ["opened", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]]);
+  });
+
+  it("asks for pictures when they are switched on, and from the button that opens the settings", async () => {
+    const h = settingsBranch({ driver: { screenAccess: async () => "granted", screenControl: { voiceChoicesChanged() {} } } });
+    await h.run("desktop/godModeSettingsChange", { pictures: "off" });
+    expect(h.calls).not.toContain("asked for pictures");
+    await h.run("desktop/godModeSettingsChange", { pictures: "on" });
+    expect(h.calls).toContain("asked for pictures");
+    h.calls.length = 0; await h.run("desktop/godModeOpenPicturesAccess");
+    expect(h.calls).toEqual(["asked for pictures", ["opened", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]]);
   });
 
   it("opens nothing off macOS or for another document", async () => {

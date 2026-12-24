@@ -25,6 +25,7 @@ from agentd.reasoning.react_common import accepts_kwarg
 from agentd.screen.asked_for import was_asked_for
 from agentd.screen.driving import ApprovalGate, Driver, note_deliveries
 from agentd.screen.names import name_or_kind
+from agentd.screen.pictures import Picture, Pictures
 from agentd.screen.prompts import (
     ACTING_STEPS,
     CLEARED,
@@ -117,6 +118,10 @@ def _usage_callback(transport: ModelJsonTransport) -> dict[str, Any]:
     return {"on_usage": record_usage} if accepts_kwarg(target, "on_usage") else {}
 
 
+def _seen(picture: Picture | None) -> dict[str, Any]:
+    return {"image_attachments": [picture.data_url]} if picture else {}
+
+
 class ScreenOperator:
     def __init__(self, requests: HostRequests, transport: ModelJsonTransport, model: str, *,
                  max_steps: int | None = None, gate: ApprovalGate | None = None,
@@ -126,6 +131,7 @@ class ScreenOperator:
         self._transport = transport
         self._model = model
         self._max_steps = max_steps
+        self._pictures = Pictures(requests, transport, model)
         self._driver = Driver(
             requests, gate, partial(was_asked_for, transport, model), on_action,
         ) if gate is not None else None
@@ -233,8 +239,10 @@ class ScreenOperator:
         # The controller's own choice (reasoning/engine.py), read again for every step: a
         # transport drops these flags mid-run when its endpoint can't honour a union. Older
         # transports lack them.
+        picture = run.picture = await self._pictures.of_latest_look(run)
         schema = screen_step_schema(
-            run.mode, tight=getattr(self._transport, "supports_oneof_grammar", False),
+            run.mode, has_picture=picture is not None,
+            tight=getattr(self._transport, "supports_oneof_grammar", False),
             anyof=getattr(self._transport, "supports_anyof_grammar", False))
         try:
             reply = await self._transport.generate_json(
@@ -243,7 +251,9 @@ class ScreenOperator:
                 user_payload=build_step_payload(
                     run.goal, run.utterance, run.mode, run.history,
                     step=run.steps, max_steps=self._steps_allowed(run),
-                    user_changes=run.user_changes, earlier_words=run.earlier_words),
+                    user_changes=run.user_changes, earlier_words=run.earlier_words,
+                    picture_size=(picture.width, picture.height) if picture else None),
+                **_seen(picture),
                 **_usage_callback(self._transport))
         except Exception as exc:
             stop = find_access_stop(exc)
@@ -255,13 +265,17 @@ class ScreenOperator:
                            "unusable reply" if unusable else "provider error",
                            self._model, run.mode, run.steps, self._steps_allowed(run),
                            problem.group(1) if problem else error_kinds(exc))
+            if picture is not None and not unusable and not is_provider_unavailable(exc):
+                # The endpoint may not take pictures after all: once more without.
+                run.has_no_pictures = True
+                return await self._next_step(run)
             if unusable:
                 raise UnusableReply(f"{UNREADABLE_REPLY} The problem: {problem.group(1)}"
                                     if problem else UNREADABLE_REPLY) from exc
             raise RunFailed(_PROVIDER_FAILED) from exc
         if not isinstance(reply, dict):  # the protocol promises one; a model reply decides it
             raise UnusableReply(UNREADABLE_REPLY)
-        correction = step_problem(reply, run.mode)
+        correction = step_problem(reply, run.mode, has_picture=picture is not None)
         if correction is not None:
             raise UnusableReply(correction, reply)
         return reply

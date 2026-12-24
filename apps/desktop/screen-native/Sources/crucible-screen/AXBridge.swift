@@ -130,6 +130,8 @@ struct Look {
     let info: WindowInfo
     let elements: [String: ListedElement]
     let focused: AXUIElement?
+    /// Where the password fields are.
+    let secrets: [Rect]
 }
 
 enum Observer {
@@ -279,6 +281,7 @@ enum Observer {
         let answer = Response.observation(id: id, app: target, window: info, elements: seen.listing.records,
                                           groups: seen.listing.groups, truncated: seen.listing.truncated,
                                           focused: seen.focusedId, observation: observation)
-        return (answer, Look(app: target, window: root.element, info: info, elements: seen.elements, focused: seen.focused))
+        return (answer, Look(app: target, window: root.element, info: info, elements: seen.elements, focused: seen.focused,
+                             secrets: seen.listing.records.filter(\.secure).map(\.frame)))
     }
 }

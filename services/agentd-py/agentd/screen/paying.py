@@ -150,7 +150,7 @@ def _only_searches(look: Observation, field: Element, paying: Set[str]) -> bool:
     return (field.role == SEARCH_FIELD_ROLE and not _has_dialog(look)
             and any(holder.role == "AXWebArea" for holder in elements_around(look, field))
             and (not buttons or (_are_offers_elsewhere(look, field, buttons)
-                                 and not _shows_amount(look))))
+                                 and not shows_amount(look))))
 
 
 def _are_offers_elsewhere(look: Observation, field: Element, controls: Set[str]) -> bool:
@@ -177,7 +177,7 @@ def _only_sends(
         return False
     own = {field.id, *(part.id for part in elements_inside(look, field))}
     return (bool(groups_around(look, field)) and says_who_gets_it(look, field)
-            and not _shows_amount(look, leaving_out=own)
+            and not shows_amount(look, leaving_out=own)
             and _are_offers_elsewhere(look, field, paying))
 
 
@@ -217,10 +217,10 @@ def _pays(look: Observation, control: Element) -> bool:
     if any(contains_phrase(text, _SENDING) for text in texts):
         return _sends_an_amount(look)
     return ((not texts or any(contains_phrase(text, _CONFIRMING) for text in texts))
-            and _shows_amount(look))
+            and shows_amount(look))
 
 
-def _shows_amount(look: Observation, *, leaving_out: Set[str] = frozenset()) -> bool:
+def shows_amount(look: Observation, *, leaving_out: Set[str] = frozenset()) -> bool:
     """Read as one text: a page can have "$" and "20" apart."""
     return bool(_AMOUNT.search(" ".join(
         text for element in look.elements if not element.secure and element.id not in leaving_out
@@ -245,4 +245,4 @@ def _sends_an_amount(look: Observation) -> bool:
            if not is_editable(element) and not element.secure
            for text in (element.label, element.value) if text):
         return True
-    return not fields and _shows_amount(look)
+    return not fields and shows_amount(look)

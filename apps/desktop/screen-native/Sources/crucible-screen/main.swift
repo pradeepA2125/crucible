@@ -52,7 +52,7 @@ final class Worker {
             DispatchQueue.main.async { monitor.isCrucible = { list.isCrucible(bundleId: Observer.bundleId($0), pid: $0) } }
             send(.ready)
         case let .permissions(id):
-            send(.permissions(id: id, accessibility: AXIsProcessTrusted()))
+            send(.permissions(id: id, accessibility: AXIsProcessTrusted(), pictures: WindowPicture.isAllowed))
         case let .apps(id):
             guard let refusals = ready(id) else { return }
             send(Observer.apps(id: id, refusals: refusals))
@@ -74,6 +74,18 @@ final class Worker {
             }
             send(.acted(id: id, refusal: actor.perform(action, look: look, observation: observation,
                                                        latestObservation: lookCount, permit: permit)))
+        case let .picture(id, observation):
+            guard ready(id) != nil else { return }
+            guard let look, observation == lookCount else {
+                return send(.error(id: id, error: "The window changed since Crucible looked."))
+            }
+            switch WindowPicture.take(look) {
+            case let .success((png, size)): send(.picture(id: id, png: png, size: size))
+            case let .failure(error): send(.error(id: id, error: error.sentence))
+            }
+        case let .askForPictures(id):
+            DispatchQueue.main.async { WindowPicture.askForPermission() }
+            send(.askedForPictures(id: id))
         case let .point(id, rect, note, hold):
             point(id, rect, note: note, hold: hold)
         case let .clear(id):

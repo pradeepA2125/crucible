@@ -14,6 +14,8 @@ _CONTENT_KINDS = {
     "AXRow": "a list item", "AXOutlineRow": "a list item", "AXCell": "a list item",
     "AXGroup": "an item",
     "AXLink": "a link", "AXStaticText": "a text", "AXImage": "an image"}
+# Stands for the role of what is only drawn: a click there hits no known control.
+DRAWN = "drawn"
 _MAX_WORDS = 4
 _MAX_WIDTH = 24
 
@@ -42,5 +44,7 @@ def repeatable_name(name: str, role: str) -> str | None:
 
 def name_or_kind(name: str, role: str) -> str:
     """For a sentence such as "Pressing …": the name, or what kind of control it is."""
+    if role == DRAWN:
+        return "a spot in the window"
     return repeatable_name(name, role) or _KINDS.get(role) or _CONTENT_KINDS.get(
         role, "something")

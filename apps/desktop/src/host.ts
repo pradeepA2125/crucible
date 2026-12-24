@@ -62,6 +62,8 @@ export interface HostPorts {
   screenSurface?: ScreenSurface;
   /** The user's setting: how a step gets their approval. A click without it. */
   approvals?(): Approvals;
+  /** The user's setting: god mode may see pictures of the windows it works in. */
+  mayTakePictures?(): boolean;
   /** When the user last came back to the Mac. */
   userBackSince?(): number;
   /** The user's setting: god mode hears only while the talk key is held. */
@@ -154,7 +156,7 @@ export function createProjectHost(ports: HostPorts) {
   let screenHelper: ScreenHelper | null = null;
   const openScreen = () => disposed ? null : screenHelper ??= ports.screenHelper?.((event, input) => screenControl.onHelperEvent(event, input)) ?? null;
   const screenControl = new ScreenControl({ helper: openScreen, log: ports.log, surface: ports.screenSurface ?? NO_SURFACE,
-    approvals: () => ports.approvals?.() ?? "click", userBackSince: () => ports.userBackSince?.() ?? 0, isHoldToTalk: () => ports.isHoldToTalk?.() ?? false,
+    approvals: () => ports.approvals?.() ?? "click", mayTakePictures: () => ports.mayTakePictures?.() ?? false, userBackSince: () => ports.userBackSince?.() ?? 0, isHoldToTalk: () => ports.isHoldToTalk?.() ?? false,
     post: (path, body) => driverPort().request("POST", path, { body }) });
   const screenPoller = driver ? new DriverPoller({ ...pollerPorts((op, args) => screenControl.handle(op, args)),
     overtakes,
@@ -495,7 +497,9 @@ export function createProjectHost(ports: HostPorts) {
   return { projectId, runtime, activity, canDetach, fileRestore, restoreBusy:()=>restoring,
     providerSetup, adoptProvider, runtimeReady: () => runtime.isInstalled() && !runtimeUpdate(),
     driverPort, godModePolling: () => poller?.running ?? false,
-    screenAccess: () => readScreenAccess(openScreen()), screenControl,
+    screenAccess: () => readScreenAccess(openScreen()), picturesAccess: () => readScreenAccess(openScreen(), "pictures"), screenControl,
+    /** macOS asks the user, and lists Crucible in System Settings. */
+    askForPictures: async () => { await openScreen()?.request("ask_for_pictures", {}); },
     /** Have the screen helper watch the talk key, or stop. Rejects when it can't. */
     watchTalkKey: async (on: boolean) => {
       if(!on && !screenHelper?.running)return;

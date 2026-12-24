@@ -7,6 +7,8 @@ const MAX_ELEMENTS = 800;
 const MAX_TYPED = 4_000;
 /** Typing a long text takes many seconds. Under the poller's limit, so the backend hears why. */
 const ACT_TIMEOUT_MS = 60_000;
+/** A picture is at most 1280 pixels wide or high; as PNG that is a few megabytes at most. */
+const MAX_PICTURE_CHARS = 12_000_000;
 const NOT_INSTALLED = "Screen control isn't installed in this build.";
 const UNKNOWN = "Unknown screen operation.";
 export const BAD_ARGUMENTS = "That screen request has arguments the app can't use.";
@@ -23,6 +25,7 @@ const actArgs = z.discriminatedUnion("action", [
   z.object({ action: z.literal("type"), observation, element: name, text: typed, replace: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("key"), observation, key: name }).strict(),
   z.object({ action: z.literal("scroll"), observation, element: name, direction: z.enum(["up", "down", "left", "right"]) }).strict(),
+  z.object({ action: z.literal("click"), observation, x: z.number().finite(), y: z.number().finite() }).strict(),
   // The helper wants a number, also before any look; opening an app doesn't use it.
   z.object({ action: z.literal("open"), observation: observation.default(0), app: name }).strict(),
 ]);
@@ -35,6 +38,7 @@ interface Operation {
   timeoutMs?: number;
   result?(answer: Record<string, unknown>): Record<string, unknown>;
 }
+const picture = z.object({ png: z.string().min(1).max(MAX_PICTURE_CHARS), width: z.number().int().positive(), height: z.number().int().positive() });
 /** Each operation's arguments, which come from a model, turned into the helper's request. */
 const operations = new Map<string, Operation>([
   ["screen.permissions", { type: "permissions", args: noArgs }],
@@ -49,6 +53,7 @@ const operations = new Map<string, Operation>([
     hold: z.boolean().optional(),
   }).strict().transform(({ rect: { x, y, width, height }, ...rest }) => ({ ...rest, rect: { x, y, w: width, h: height } })) }],
   ["screen.act", { type: "act", args: actArgs, timeoutMs: ACT_TIMEOUT_MS, result: answer => acted.parse(answer) }],
+  ["screen.picture", { type: "picture", args: z.object({ observation }).strict(), result: answer => picture.parse(answer) }],
   ["screen.drive", { type: "drive", args: driveArgs }],
 ]);
 

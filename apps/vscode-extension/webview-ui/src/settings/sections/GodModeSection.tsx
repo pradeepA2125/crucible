@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { GodModeChoices, GodModeSettings } from "../../../../../desktop/src/god-mode-protocol";
 import { BtnGhost, BtnPrimary } from "../../components/shared/buttons";
 import { CardShell } from "../../components/shared/CardShell";
+import { Switch } from "../../components/shared/Switch";
 import { vscode } from "../../vscodeApi";
 import { SectionHeader } from "../SectionHeader";
 import { FIELD } from "../ui";
@@ -86,6 +87,25 @@ export function GodModeSection() {
           </select>
           {settings.microphone === "hold" && settings.screenAccess === "missing" && <p>The key works only while Crucible is in front until Accessibility is on.</p>}
           {settings.microphoneError && <p role="alert" style={{ color: "var(--danger)" }}>{settings.microphoneError}</p>}
+        </div>
+      </CardShell>
+    </div>}
+    {settings && <div className="mt-3">
+      <CardShell icon="target" title="Pictures of the window">
+        <div className="grid gap-2 px-3 pb-3 text-meta text-text-2">
+          <div className="flex items-start gap-3">
+            <Switch checked={settings.pictures === "on"} label="Let God mode see the window"
+              onChange={isOn => post({ type: "desktop/godModeSettingsChange", pictures: isOn ? "on" : "off" })} />
+            <span className="min-w-0">
+              <span className="block text-text">Let God mode see the window</span>
+              <span className="block text-text-3">While it works in an app, its model gets a picture of that window after each step. {settings.provider ? `Pictures go to ${settings.provider.backend} · ${settings.provider.model}.` : "Pictures go to God mode's model."} Password fields are blacked out, and Crucible saves no picture.</span>
+            </span>
+          </div>
+          {settings.pictures === "on" && settings.picturesAccess === "missing" && <>
+            <p>Pictures need macOS's Screen Recording permission. Switch Crucible on there, then reopen Crucible. Until then God mode works without pictures.</p>
+            <div className="flex flex-wrap gap-2"><BtnPrimary onClick={() => post({ type: "desktop/godModeOpenPicturesAccess" })}>Open Screen Recording settings</BtnPrimary></div>
+          </>}
+          {settings.picturesError && <p role="alert" style={{ color: "var(--danger)" }}>{settings.picturesError}</p>}
         </div>
       </CardShell>
     </div>}

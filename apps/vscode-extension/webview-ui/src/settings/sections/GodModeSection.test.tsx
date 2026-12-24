@@ -202,4 +202,21 @@ describe("Settings › God mode › how Crucible asks", () => {
     expect(within(microphone().closest(".mt-3") as HTMLElement).getByRole("alert")).toHaveTextContent("The change could not be saved.");
     expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
+
+  it("offers pictures switched off, says where they go, and asks for the permission only when on", () => {
+    render(<GodModeSection />);
+    settings({ provider: { backend: "claude_subscription", model: "claude-sonnet-5-6" }, pictures: "off", picturesAccess: "missing", picturesError: "" });
+    const toggle = screen.getByRole("switch", { name: "Let God mode see the window" });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText(/Pictures go to claude_subscription · claude-sonnet-5-6\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open Screen Recording settings" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeSettingsChange", pictures: "on" });
+    expect(toggle).toHaveAttribute("aria-checked", "false"); // it shows what the app says is stored
+    settings({ pictures: "on", picturesAccess: "missing" });
+    fireEvent.click(screen.getByRole("button", { name: "Open Screen Recording settings" }));
+    expect(post).toHaveBeenCalledWith({ type: "desktop/godModeOpenPicturesAccess" });
+    settings({ pictures: "on", picturesAccess: "granted" });
+    expect(screen.queryByRole("button", { name: "Open Screen Recording settings" })).toBeNull();
+  });
 });

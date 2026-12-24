@@ -146,6 +146,7 @@ struct Actor {
         case let .type(id, text, replace): try type(text, into: id, replace: replace, look, step)
         case let .key(chord): try send(chord, look, step)
         case let .scroll(id, direction): try scroll(id, direction, look, step)
+        case let .click(x, y): try click(x: x, y: y, look, step)
         case .open: break
         }
     }
@@ -182,6 +183,18 @@ struct Actor {
             }
             try check(step)
         }, quickChecks: { try checkPointer(at: visible, look) }, post: click.post)
+    }
+
+    /// On a spot of the window that no control is known for.
+    private func click(x: Double, y: Double, _ look: Look, _ step: Step) throws {
+        let spot = Rect(x: x - 1, y: y - 1, width: 2, height: 2)
+        guard visiblePart(of: spot, within: [look.info.frame]) == spot else {
+            throw impossible("That spot isn't in the window.")
+        }
+        try bringForward(look, step)
+        let click = try ready(poster.click(at: CGPoint(x: x, y: y)))
+        mark(Rect(x: x - 12, y: y - 12, width: 24, height: 24))
+        try guarded(step, slowChecks: { try check(step) }, quickChecks: { try checkPointer(at: spot, look) }, post: click.post)
     }
 
     private func scroll(_ id: String, _ direction: ScrollDirection, _ look: Look, _ step: Step) throws {

@@ -8,6 +8,8 @@ public enum ScreenAction: Equatable {
     case key(KeyChord)
     case scroll(element: String, direction: ScrollDirection)
     case open(app: String)
+    /// On something that is only drawn, in the coordinates of `frame`.
+    case click(x: Double, y: Double)
 }
 
 /// A key the agent may send. Anything that reaches the clipboard, the system or another app isn't one.

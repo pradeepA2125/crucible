@@ -12,7 +12,8 @@ const helperEvent = z.enum(["user_input", "esc_twice", "secure_input", "secure_i
 
 const userInput = z.enum(["key", "click", "scroll", "move"]);
 
-export type ScreenRequestType = "permissions" | "apps" | "observe" | "point" | "clear" | "act" | "drive" | "resume" | "halt" | "talk_key";
+export type ScreenRequestType = "permissions" | "apps" | "observe" | "point" | "clear" | "act" | "drive" | "resume" | "halt" | "talk_key"
+  | "picture" | "ask_for_pictures";
 /** What the helper says without being asked, and `stopped` when it died. */
 export type ScreenHelperEvent = z.infer<typeof helperEvent> | "stopped";
 

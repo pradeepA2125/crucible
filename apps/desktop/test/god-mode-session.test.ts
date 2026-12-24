@@ -771,7 +771,7 @@ describe("the choices under Settings › God mode", () => {
     const directory = mkdtempSync(join(tmpdir(), "god-mode-choices-"));
     try { await run(join(directory, "preferences.json")); } finally { rmSync(directory, { recursive: true, force: true }); }
   };
-  const OFF = { approvals: "click", microphone: "open", approvalsError: "", microphoneError: "" };
+  const OFF = { approvals: "click", microphone: "open", pictures: "off", approvalsError: "", microphoneError: "", picturesError: "" };
 
   it("asks for a click, with an open microphone, until the user changes it, and stays changed", () => withFile(async file => {
     const choices = new GodModePreferences(new JsonState(file)); expect(choices.read()).toEqual(OFF);
@@ -779,6 +779,13 @@ describe("the choices under Settings › God mode", () => {
     await choices.change({ microphone: "hold" });
     expect(new GodModePreferences(new JsonState(file)).read()).toEqual({ ...OFF, approvals: "voice", microphone: "hold" });
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ "godMode.approvals": "voice", "godMode.microphone": "hold" });
+  }));
+
+  it("shows no pictures until the user switches them on; off counts even when it can't be saved", () => withFile(async file => {
+    const choices = new GodModePreferences(new JsonState(file)); await choices.change({ pictures: "on" });
+    expect(new GodModePreferences(new JsonState(file)).read()).toEqual({ ...OFF, pictures: "on" });
+    writeFileSync(file, JSON.stringify({ "godMode.pictures": true }));
+    expect(new GodModePreferences(new JsonState(file)).read().pictures).toBe("off");
   }));
 
   it.each(["true", 1, null, {}, "held"])("what can't be read (%j) is the default", value => withFile(async file => {

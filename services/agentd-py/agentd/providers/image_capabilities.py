@@ -28,8 +28,9 @@ class ImageCapability:
 # https://developers.openai.com/api/docs/models/gpt-5.3-codex
 # https://developers.openai.com/api/docs/models/gpt-5.6-sol (gpt-5.6 alias documented)
 _OPENAI = frozenset({"gpt-4o", "gpt-5.2", "gpt-5.3-codex", "gpt-5.6", "gpt-5.6-sol"})
-# https://platform.claude.com/docs/en/models/overview: all current models accept images.
+# https://platform.claude.com/docs/en/build-with-claude/vision (supportedModels, 24 Dec 2026)
 _ANTHROPIC = frozenset({
+    "claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6",
     "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
 })
 # https://ai.google.dev/gemini-api/docs/models/gemini-2.5-flash

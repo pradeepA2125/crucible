@@ -13,6 +13,9 @@ public enum Request: Equatable {
     case resume(id: String)
     case halt(id: String)
     case talkKey(id: String, isOn: Bool)
+    /// Of the window the last look saw.
+    case picture(id: String, observation: Int)
+    case askForPictures(id: String)
     case invalid(id: String?, error: String)
 }
 
@@ -53,7 +56,7 @@ public func decodeRequest(_ line: String) -> Request {
             return .invalid(id: id, error: "The hello request has no usable ownPid.")
         }
         return .hello(ownPid: pid)
-    case "permissions", "apps", "observe", "point", "clear", "act", "drive", "resume", "halt", "talk_key":
+    case "permissions", "apps", "observe", "point", "clear", "act", "drive", "resume", "halt", "talk_key", "picture", "ask_for_pictures":
         guard let id = requireId() else {
             return .invalid(id: nil, error: "The \(type) request has no id.")
         }
@@ -62,6 +65,13 @@ public func decodeRequest(_ line: String) -> Request {
         if type == "clear" { return .clear(id: id) }
         if type == "resume" { return .resume(id: id) }
         if type == "halt" { return .halt(id: id) }
+        if type == "ask_for_pictures" { return .askForPictures(id: id) }
+        if type == "picture" {
+            guard let observation = object["observation"] as? Int else {
+                return .invalid(id: id, error: "The picture request has no observation.")
+            }
+            return .picture(id: id, observation: observation)
+        }
         if type == "act" { return decodeAct(object, id: id) }
         if type == "talk_key" {
             guard let isOn = object["on"] as? Bool else {
@@ -118,6 +128,9 @@ private func decodeAction(_ object: [String: Any]) -> ScreenAction? {
     case "scroll":
         guard let element, let direction = text("direction").flatMap(ScrollDirection.init(rawValue:)) else { return nil }
         return .scroll(element: element, direction: direction)
+    case "click":
+        guard let x = object["x"] as? Double, let y = object["y"] as? Double, x.isFinite, y.isFinite else { return nil }
+        return .click(x: x, y: y)
     case "open":
         return text("app").flatMap { $0.isEmpty ? nil : .open(app: $0) }
     default:
@@ -153,7 +166,9 @@ public struct WindowInfo: Codable, Equatable {
 
 public enum Response: Encodable {
     case ready
-    case permissions(id: String, accessibility: Bool)
+    case permissions(id: String, accessibility: Bool, pictures: Bool)
+    case picture(id: String, png: Data, size: PictureSize)
+    case askedForPictures(id: String)
     case apps(id: String, apps: [AppInfo])
     /// `observation` rises with every look, so an action can say which look it was chosen from.
     case observation(id: String, app: AppRef, window: WindowInfo, elements: [ElementRecord],
@@ -170,16 +185,23 @@ public enum Response: Encodable {
     case event(HelperEvent, input: InputKind? = nil)
     case error(id: String?, error: String)
 
-    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, groups, truncated, focused, observation, ok, reason, sentence, event, input, on, error }
+    private enum Keys: String, CodingKey { case type, id, version, accessibility, apps, app, window, elements, groups, truncated, focused, observation, ok, reason, sentence, event, input, on, error, pictures, png, width, height }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
         case .ready:
             try c.encode("ready", forKey: .type); try c.encode(1, forKey: .version)
-        case let .permissions(id, accessibility):
+        case let .permissions(id, accessibility, pictures):
+            try c.encode(pictures, forKey: .pictures)
             try c.encode("permissions", forKey: .type); try c.encode(id, forKey: .id)
             try c.encode(accessibility, forKey: .accessibility)
+        case let .picture(id, png, size):
+            try c.encode("picture", forKey: .type); try c.encode(id, forKey: .id)
+            try c.encode(png.base64EncodedString(), forKey: .png)
+            try c.encode(size.width, forKey: .width); try c.encode(size.height, forKey: .height)
+        case let .askedForPictures(id):
+            try c.encode("asked_for_pictures", forKey: .type); try c.encode(id, forKey: .id)
         case let .apps(id, apps):
             try c.encode("apps", forKey: .type); try c.encode(id, forKey: .id); try c.encode(apps, forKey: .apps)
         case let .observation(id, app, window, elements, groups, truncated, focused, observation):
@@ -216,7 +238,7 @@ public enum Response: Encodable {
     private var id: String? {
         switch self {
         case .ready, .event: return nil
-        case let .permissions(id, _), let .apps(id, _), let .observation(id, _, _, _, _, _, _, _),
+        case let .permissions(id, _, _), let .picture(id, _, _), let .askedForPictures(id), let .apps(id, _), let .observation(id, _, _, _, _, _, _, _),
              let .pointed(id), let .cleared(id), let .acted(id, _), let .driving(id), let .resumed(id),
              let .halted(id), let .talkKey(id, _): return id
         case let .error(id, _): return id

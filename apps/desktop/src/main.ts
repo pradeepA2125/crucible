@@ -166,6 +166,7 @@ const post = (payload: Record<string, unknown>) => {
   if (window && !window.isDestroyed()) window.webContents.send(CHANNEL.event, { context:{...context}, payload: payload.type === "desktop/project" ? { ...payload, projectId: context.projectId } : payload });
 };
 const ACCESSIBILITY_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+const PICTURES_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 const openExternal = async (raw: string) => { const url = externalURL(raw); if (!url) throw new Error("Only secure web links can be opened."); await shell.openExternal(url); };
 app.on("web-contents-created", (_event, contents) => guardContents(contents, openExternal));
 const theme = () => normalizeThemeSettings({ appearance: meta.get("crucible.appearance"), accent: meta.get("crucible.accent") });
@@ -358,7 +359,7 @@ function loadHost(id:string,root:string,profile:string,log:(text:string)=>void):
         ...(!app.isPackaged && process.env.CRUCIBLE_DEV_RUNTIME && isAbsolute(process.env.CRUCIBLE_DEV_RUNTIME)?{runtimeDir:process.env.CRUCIBLE_DEV_RUNTIME}:{}),
         ...(app.isPackaged?{runtimeDir:join(app.getPath("userData"),"runtime"),provisionRuntime:async(deps,progress)=>{await pool.pauseIdleForInstall(id=>registry.get(id).name);return provisioner.install(deps,progress);}}:{}),
         screenHelper:onEvent=>openScreenHelper(id===driverId?(event,input)=>{talkKey.helperEvent(event);onEvent(event,input);}:onEvent),
-        ...(id===driverId&&screenWindows?{screenSurface:screenWindows,...userPresence.ports(()=>godModePreferences.read().approvals),isHoldToTalk:()=>godModePreferences.read().microphone==="hold"}:{}),
+        ...(id===driverId&&screenWindows?{screenSurface:screenWindows,...userPresence.ports(()=>godModePreferences.read().approvals),isHoldToTalk:()=>godModePreferences.read().microphone==="hold",mayTakePictures:()=>godModePreferences.read().pictures==="on"}:{}),
         canStartRuntime:()=>{if(provisioner.busy || closing)throw new Error("Wait for runtime installation or shutdown to finish before starting a backend.");},
         resources:__dirname,encryption:safeStorage,
         post:message=>{if(projectReplyAllowed(pool.isSelected(id) && host===selectedHost,closing,message.type))post(message);},viewIdentity:()=>slot.viewId,
@@ -535,7 +536,7 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
       godFrame={document:new URL(event.senderFrame!.url).pathname,frame:{main:{x:scale(main.x),y:scale(main.y),width:scale(main.width),height:scale(main.height)},composerTop:payload.composerTop===null?null:scale(payload.composerTop as number),floating:payload.floating===true}};
       placeGodMode();return{};
     }
-    if(payload.type==="desktop/godModeSettingsRead"||payload.type==="desktop/godModeSettingsChange"||payload.type==="desktop/godModeCopySetup"||payload.type==="desktop/godModeOpenSetup"||payload.type==="desktop/godModeOpenScreenAccess"){
+    if(payload.type==="desktop/godModeSettingsRead"||payload.type==="desktop/godModeSettingsChange"||payload.type==="desktop/godModeCopySetup"||payload.type==="desktop/godModeOpenSetup"||payload.type==="desktop/godModeOpenScreenAccess"||payload.type==="desktop/godModeOpenPicturesAccess"){
       if(new URL(event.senderFrame!.url).pathname!=="/settings.html")throw new Error("Change God mode in Settings.");
       if(payload.type==="desktop/godModeOpenScreenAccess"){
         if(process.platform!=="darwin")return{};
@@ -544,13 +545,19 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
         await shell.openExternal(ACCESSIBILITY_SETTINGS);return{};
       }
       const driver=driverId?pool.get(driverId):undefined;
+      const askForPictures=()=>driver?.askForPictures().catch(failure=>console.error("[god mode] macOS could not be asked for Screen Recording:",failure));
+      if(payload.type==="desktop/godModeOpenPicturesAccess"){
+        if(process.platform!=="darwin")return{};
+        await askForPictures();await shell.openExternal(PICTURES_SETTINGS);return{};
+      }
       if(payload.type==="desktop/godModeSettingsChange"){
-        try{await godModePreferences.change({approvals:payload.approvals as GodModeChoices["approvals"]|undefined,microphone:payload.microphone as GodModeChoices["microphone"]|undefined});}
+        try{await godModePreferences.change({approvals:payload.approvals as GodModeChoices["approvals"]|undefined,microphone:payload.microphone as GodModeChoices["microphone"]|undefined,pictures:payload.pictures as GodModeChoices["pictures"]|undefined});}
         catch(failure){console.error("[god mode] a setting could not be saved:",failure);}
         // Also after a failure: "click" and "hold" count without being saved, and must end a countdown
         // and close the microphone.
         if(payload.microphone!==undefined)godMode?.microphoneChanged();
         driver?.screenControl.voiceChoicesChanged();
+        if(payload.pictures==="on")void askForPictures();
         // Answered here, because the reads below can take seconds and the switch waits for this.
         if(requestCurrent())post({type:"desktop/godModeChoices",...godModePreferences.read()});
         return{};
@@ -567,14 +574,14 @@ ipcMain.handle(CHANNEL.command, async (event, raw: unknown) => {
           await driver.adoptProvider(setup);refreshGodAvailability();
         }catch(failure){error=failure instanceof Error?failure.message:"The setup could not be copied.";}
       }
-      const screenAccess=await driver?.screenAccess()??"unavailable";
+      const screenAccess=await driver?.screenAccess()??"unavailable",picturesAccess=await driver?.picturesAccess()??"unavailable";
       if(!requestCurrent())return{};
       // A setup that cannot be read is shown as missing, and the section says why.
       const unread=(failure:unknown)=>{error||=failure instanceof Error?failure.message:"A provider setup could not be read.";return undefined;};
       const provider=await driver?.providerSetup().catch(unread),offered=provider?undefined:await source?.host.providerSetup().catch(unread);
       post({type:"desktop/godModeSettings",enabled:!!godMode&&!!driver,runtime:driver?.runtimeReady()??false,
         provider:provider?{backend:provider.backend,model:provider.model}:null,
-        copyFrom:offered&&source?{projectId:source.id,name:registry.get(source.id).name,backend:offered.backend,model:offered.model}:null,error,screenAccess,...godModePreferences.read()});
+        copyFrom:offered&&source?{projectId:source.id,name:registry.get(source.id).name,backend:offered.backend,model:offered.model}:null,error,screenAccess,picturesAccess,...godModePreferences.read()});
       return{};
     }
     if(payload.type==="desktop/godModeEnter"){
