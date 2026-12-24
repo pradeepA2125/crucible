@@ -19,6 +19,8 @@ STILL_ON_IT_TEXT = "I'm still on it."
 # After a password it goes on by itself.
 PAUSED_TEXT = "It's paused. If it doesn't go on by itself, press Continue on the strip."
 
+NOTHING_WAITING_TEXT = "Nothing on the screen is waiting for you."
+
 # A step's text names apps and controls, which come from the screen: only its first word counts.
 _STEP_KINDS = {
     "Looking": "looking", "Listing": "looking", "Waiting": "waiting for the app",
@@ -26,7 +28,20 @@ _STEP_KINDS = {
     "Scrolling": "scrolling", "Checking": "checking", "Working": "changing the text",
     "Pointing": "pointing", "Clearing": "pointing",
 }
-_CARD_TALK = re.compile(r"\bcards?\b|\bapprov", re.IGNORECASE)
+_CLAUSE = re.compile(r"[.!?;,\n]+")
+_CARD = re.compile(r"\bcards?\b|\bapprov", re.IGNORECASE)
+_ON_SCREEN = re.compile(r"\bon (?:your|the) screen\b", re.IGNORECASE)
+_GO_TO_IT = re.compile(
+    r"\b(?:press|click|tap|hit|approve|accept|answer|confirm|check|see|look|waiting|waits)\b"
+    r"|\bthere(?:['’]s| is)\b|\bcard is on\b", re.IGNORECASE)
+# Without "on your screen" only where nothing else can be meant.
+_PRESS_IT = re.compile(r"\b(?:press|click|tap|hit) approve on (?:the|that|this) card\b(?! in\b)",
+                       re.IGNORECASE)
+# "It wasn't sent", "no approval needed". Not "I can't send it until you approve it".
+_DENIES = re.compile(r"\b(?:no|not|nothing|never|without)\b|\b(?!can|won)\w+n['’]t\b",
+                     re.IGNORECASE)
+# Chats have cards of their own, and those may well be waiting.
+_ABOUT_A_CHAT = re.compile(r"\b(?:chats?|projects?)\b", re.IGNORECASE)
 
 
 def step_kind(step: str) -> str:
@@ -49,12 +64,18 @@ def screen_for_voice(view: Mapping[str, object] | None, *, is_running: bool,
     return f"{WORKING}: {kind}" if kind else WORKING
 
 
-def speaks_of_a_card(say: str) -> bool:
-    return _CARD_TALK.search(say) is not None
+def sends_to_a_card(say: str) -> bool:
+    """Whether it tells the user to act on a card on the screen, or that one is waiting there."""
+    if _ABOUT_A_CHAT.search(say):
+        return False
+    return any(_CARD.search(clause) and not _DENIES.search(clause)
+               and (_PRESS_IT.search(clause)
+                    or (_ON_SCREEN.search(clause) and _GO_TO_IT.search(clause)))
+               for clause in _CLAUSE.split(say))
 
 
-def standing(screen: str) -> str:
-    """How a task that hasn't ended stands, as a sentence; "" when there is none."""
+def how_it_stands(screen: str) -> str:
+    """What is true instead, while no card is open."""
     if screen == NO_TASK:
-        return ""
+        return NOTHING_WAITING_TEXT
     return PAUSED_TEXT if screen == PAUSED else STILL_ON_IT_TEXT

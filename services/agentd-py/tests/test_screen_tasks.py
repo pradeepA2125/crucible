@@ -1002,6 +1002,36 @@ async def test_a_turn_that_did_more_or_started_nothing_is_answered(
     await tasks.stop(tid)
 
 
+@pytest.mark.asyncio
+async def test_a_turn_with_more_to_do_goes_on_after_starting_a_task(tmp_path: Path) -> None:
+    """"Check my calendar, and tell atlas to run the tests": the second part was lost."""
+    look = _call("operate_screen", {"goal": _GOAL, "mode": "read", "more_to_do": True})
+    engine = _Engine([look, _call("list_projects", {}), _ANSWER], _Transport(_FOUND))
+    ctrl, _, tid = _driver(tmp_path, engine)
+    events = await _turn(ctrl, tid)
+    assert len(engine.seen) == 3
+    assert [e["payload"] for e in events if e["type"] == "chat_response"] == [
+        {"chunk": _ANSWER["answer"]}]
+    assert ctrl.screen_task(tid) is not None and ctrl.screen_tasks is not None
+    await ctrl.screen_tasks.stop(tid)
+
+
+@pytest.mark.asyncio
+async def test_nothing_more_to_do_said_outright_ends_the_turn_too(tmp_path: Path) -> None:
+    look = _call("operate_screen", {"goal": _GOAL, "mode": "read", "more_to_do": False})
+    engine = _Engine([look, _ANSWER], _Transport(_FOUND))
+    ctrl, _, tid = _driver(tmp_path, engine)
+    await _turn(ctrl, tid)
+    assert len(engine.seen) == 1
+    assert ctrl.screen_tasks is not None
+    await ctrl.screen_tasks.stop(tid)
+
+
+def test_the_driver_is_told_how_to_do_a_request_in_two_parts() -> None:
+    assert "check my calendar, and tell atlas to run the tests" in DRIVER_SYSTEM_PROMPT
+    assert '"more_to_do": true' in DRIVER_SYSTEM_PROMPT
+
+
 class _SteeredEngine(_Engine):
     """God mode is closed, then the user (back again) corrects the still-running turn."""
 

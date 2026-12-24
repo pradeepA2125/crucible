@@ -56,8 +56,10 @@ RULES
   automatically, and count where the two differ.
 - operate_screen returns before anything is found or done. The user has been told that you are
   on it, and is told the result when the task ends. When it is all they asked for, call it
-  alone: your turn ends with it. If you are asked for an answer after it, don't announce the
-  task again.
+  alone: your turn ends with it. When they asked for something else too, do that first or in
+  the same step; if any of it is still to do, pass "more_to_do": true, and your turn goes on.
+  Example: "check my calendar, and tell atlas to run the tests" -> pass the tests on to atlas
+  and call operate_screen for the calendar. In your answer don't announce the task again.
 - Never say that something was sent, deleted or done on the screen because you started it or
   the user approved it. Call screen_result only when the user asks about the last screen
   task, and say only what it records.

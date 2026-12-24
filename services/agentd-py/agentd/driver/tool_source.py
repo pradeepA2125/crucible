@@ -121,7 +121,10 @@ _SCREEN_DEFINITIONS = [
                           "The user's request restated, complete enough to act on alone. Their "
                           "own words are sent with it automatically, and count where the two "
                           "differ."},
-                 "mode": {"type": "string", "enum": list(get_args(ScreenMode))}},
+                 "mode": {"type": "string", "enum": list(get_args(ScreenMode))},
+                 "more_to_do": {"type": "boolean", "description":
+                                "True when their message also asks for something you have not "
+                                "done yet. Without it your turn ends here."}},
                 ["goal", "mode"]),
     _definition("stop_screen", "Stop the running screen task.", {}, []),
     _definition("screen_result", "What the last finished screen task found or did.", {}, []),

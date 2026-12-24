@@ -24,7 +24,7 @@ from typing import Any
 
 from agentd.chat.conversation import TransportSource
 from agentd.chat.models import ChatMessage, is_screen_message, is_voice_message
-from agentd.driver.voice_screen import ON_IT_TEXT, speaks_of_a_card, standing
+from agentd.driver.voice_screen import ON_IT_TEXT, how_it_stands, sends_to_a_card
 from agentd.private_call import error_kinds, is_private_call, private_call
 from agentd.providers.plan_access import PlanUnsupportedCapability, ProviderAccessStopped
 from agentd.providers.reasoning_effort import EFFORT_OVERRIDE
@@ -299,25 +299,14 @@ def _normalize(raw: dict[str, object], ctx: VoiceContext) -> VoiceDecision:
         action, say = fallback or ("clarify", VOICE_WHICH_CHANGE_TEXT)
     if action in ("reply", "clarify") and not say:
         action, say = fallback or ("clarify", VOICE_CHECKIN_TEXT)
-    if is_passed_on and speaks_of_a_card(say):
-        action, say = _without_a_card(action, ctx)
-        request = request or ctx.utterance
+    is_work = action in ("start_task", "steer")
+    if is_passed_on and (is_work or action == "reply") and sends_to_a_card(say):
+        say = ON_IT_TEXT if is_work else how_it_stands(ctx.screen)
+    if ctx.screen and is_work and not say:
+        say = ON_IT_TEXT  # a turn that only starts a screen task says nothing itself
     if action not in ("start_task", "steer"):
         basis = ""
     return VoiceDecision(turn=str(turn), action=action, say=say, request=request, basis=basis)
-
-
-def _without_a_card(action: str, ctx: VoiceContext) -> tuple[str, str]:
-    """The action and what to say instead, when the model spoke of a card and none is open."""
-    if action == "listen":
-        return action, ""
-    if action in ("start_task", "steer"):
-        return action, ON_IT_TEXT
-    if (stands := standing(ctx.screen)):
-        return "reply", stands
-    if ctx.final_call:
-        return "clarify", VOICE_CHECKIN_TEXT  # the turn may be half a sentence: start nothing
-    return ("steer" if ctx.progress is not None else "start_task"), ON_IT_TEXT
 
 
 def _words(text: str) -> list[str]:

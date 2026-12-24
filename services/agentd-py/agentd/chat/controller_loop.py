@@ -1197,10 +1197,12 @@ class ControllerLoop:
                 )
 
     def _has_only_started_a_screen_task(self) -> bool:
-        """God mode's driver did nothing else in this turn, so nothing is left to say. A start that
-        was refused, or that found another task running, has a text of its own to pass on."""
+        """God mode's driver did nothing else in this turn and says that no part of the request is
+        left, so nothing is left to say. A start that was refused, or that found another task
+        running, has a text of its own to pass on."""
         return (self._sm.phase == "DRIVER" and len(self._calls) == 1
                 and self._calls[0].tool_name == "operate_screen"
+                and not self._calls[0].arguments.get("more_to_do")
                 and [r.output for r in self._results if not r.is_error] == [SCREEN_STARTED])
 
     def force_final(self) -> None:

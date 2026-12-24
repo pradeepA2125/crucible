@@ -10,7 +10,6 @@ import pytest
 
 from agentd.chat.voice_agent import (
     _DECIDE_SYSTEM,
-    VOICE_CHECKIN_TEXT,
     OpenCard,
     VoiceAgent,
     VoiceContext,
@@ -18,6 +17,7 @@ from agentd.chat.voice_agent import (
 )
 from agentd.driver.prompts import DRIVER_VOICE_RULES
 from agentd.driver.voice_screen import (
+    NOTHING_WAITING_TEXT,
     ON_IT_TEXT,
     PAUSED_TEXT,
     STILL_ON_IT_TEXT,
@@ -85,35 +85,56 @@ def test_the_state_told_to_the_voice(view: dict[str, object] | None, is_running:
     assert screen_for_voice(view, is_running=is_running, is_card_open=is_card_open) == told
 
 
-@pytest.mark.parametrize(("screen", "raw", "action", "say"), [
-    ("working: typing", _raw("reply", _CARD_TALK), "reply", STILL_ON_IT_TEXT),
-    ("working", _raw("clarify", "Did you approve it?"), "reply", STILL_ON_IT_TEXT),
-    ("working", _raw("start_task", _CARD_TALK, "Send it"), "start_task", ON_IT_TEXT),
-    ("paused", _raw("reply", _CARD_TALK), "reply", PAUSED_TEXT),
-    ("no task", _raw("reply", _CARD_TALK), "start_task", ON_IT_TEXT),
-    ("no task", _raw("start_task", _CARD_TALK, "Send it"), "start_task", ON_IT_TEXT),
-    # Nothing to put right.
-    ("working", _raw("reply", "I'm still on it."), "reply", "I'm still on it."),
-    ("no task", _raw("reply", "Sure."), "reply", "Sure."),
+_LIVE_1 = "Please press approve on the card on your screen when it appears."
+_LIVE_2 = "Please check the approval card on your screen."
+
+
+@pytest.mark.parametrize("say", [
+    _LIVE_1, _LIVE_2, _CARD_TALK,
+    "Click Approve on the card.",
+    "I haven't sent it yet, please approve it on your screen.",
+    "I can't send it until you answer the card on your screen.",
+    "The approval card is waiting on your screen.",
+    "There's a card on your screen for that.",
 ])
-def test_a_card_that_isnt_open_is_never_mentioned(
-        screen: str, raw: dict[str, object], action: str, say: str) -> None:
-    decision = _normalize(raw, _ctx(screen))
-    assert (decision.action, decision.say) == (action, say)
-    if action == "start_task":
-        assert decision.request in ("Send it", "please send")
+def test_a_reply_that_sends_the_user_to_a_card_that_isnt_open_is_replaced(say: str) -> None:
+    for screen, instead in (("no task", NOTHING_WAITING_TEXT), ("working", STILL_ON_IT_TEXT),
+                            ("working: typing", STILL_ON_IT_TEXT), ("paused", PAUSED_TEXT)):
+        decision = _normalize(_raw("reply", say), _ctx(screen, progress=PROGRESS))
+        assert (decision.action, decision.say, decision.request) == ("reply", instead, "")
 
 
-def test_with_a_turn_running_a_request_to_go_on_corrects_it() -> None:
-    decision = _normalize(_raw("reply", _CARD_TALK), _ctx("no task", progress=PROGRESS))
-    assert (decision.action, decision.request) == ("steer", "please send")
+@pytest.mark.parametrize("say", [
+    "Okay, the card is closed and nothing was sent.",
+    "Okay, no approval needed.",
+    "A chat in atlas needs your approval.",
+    "In atlas, a chat is waiting for you to approve its card.",
+    "The card on your screen wasn't approved, so nothing was sent.",
+    "It wasn't sent because you didn't approve the card on your screen.",
+    "Check the approval card in atlas.",
+    "Beacon is waiting on a card.",
+    "The credit card page is open.",
+    "I'm still on it.",
+])
+def test_any_other_reply_stays_as_it_is(say: str) -> None:
+    for screen in ("no task", "working", "paused"):
+        decision = _normalize(_raw("reply", say), _ctx(screen))
+        assert (decision.action, decision.say) == ("reply", say)
 
 
-def test_half_a_sentence_starts_nothing() -> None:
-    listening = _normalize(_raw("listen", _CARD_TALK, turn="cut_off"), _ctx("no task"))
-    assert listening.action == "listen"
-    asked = _normalize(_raw("listen", _CARD_TALK, turn="cut_off"), _ctx("no task", final_call=True))
-    assert (asked.action, asked.say) == ("clarify", VOICE_CHECKIN_TEXT)
+@pytest.mark.parametrize("say", ["Which card layout, home or settings?", _LIVE_2])
+def test_a_question_is_never_touched(say: str) -> None:
+    decision = _normalize(_raw("clarify", say), _ctx("working"))
+    assert (decision.action, decision.say) == ("clarify", say)
+
+
+@pytest.mark.parametrize("say", [_LIVE_1, ""])
+def test_work_is_acknowledged_without_a_card_and_never_in_silence(say: str) -> None:
+    for action, progress in (("start_task", None), ("steer", PROGRESS)):
+        decision = _normalize(_raw(action, say, "Send it"), _ctx("no task", progress=progress))
+        assert (decision.action, decision.say, decision.request) == (action, ON_IT_TEXT, "Send it")
+    # The coding agent's voice is as it was.
+    assert _normalize(_raw("start_task", say, "Send it"), _ctx("")).say == say
 
 
 def test_an_open_card_may_be_mentioned() -> None:
