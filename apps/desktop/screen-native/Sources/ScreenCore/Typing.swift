@@ -39,3 +39,10 @@ public func typingRefusal(_ text: String, role: String, secure: Bool) -> ActionR
         ActionRefusal(reason: secure ? .refused : .notPossible, sentence: $0)
     }
 }
+
+/// Whether a field that isn't empty shows nothing all the same: an editor on a web page holds a line
+/// break, or a character without a width, where its first line will be.
+public func isBlankField(_ value: String?) -> Bool {
+    guard let value else { return false }
+    return value.unicodeScalars.allSatisfy { ["\n", "\r", "\u{200B}", "\u{FEFF}"].contains($0) }
+}

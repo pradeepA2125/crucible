@@ -470,7 +470,7 @@ class Driver:
             if asks_for_money(look):
                 attempt.result = "left_to_user"
                 return _Result(_LEFT_TO_USER, look)
-            fresh = await self._count_down(run, attempt, "Clicking", look)
+            fresh = await self._count_down(run, attempt, f"Clicking in {attempt.app}", look)
             if window_of(fresh) != window_of(look):
                 return _Result(_CHANGED_MEANWHILE, fresh)
             attempt.look = fresh

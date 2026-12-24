@@ -29,6 +29,7 @@ enum WindowPicture {
                       let place = pictureRect(of: frames[index], in: look.info.frame, size: size, margin: 0) else { return }
                 let window = windows[index]
                 taken.place = place
+                taken.isElsewhere = !window.isOnScreen
                 let configuration = SCStreamConfiguration()
                 configuration.width = max(1, Int(place.width.rounded()))
                 configuration.height = max(1, Int(place.height.rounded()))
@@ -40,7 +41,9 @@ enum WindowPicture {
         }
         guard finished.wait(timeout: .now() + seconds) == .success, let image = taken.image,
               let png = blackened(image, at: taken.place, look: look, size: size) else {
-            return .failure(ScreenError("A picture of that window couldn't be taken."))
+            // macOS takes none of a window in a space that isn't in front.
+            return .failure(ScreenError(taken.isElsewhere ? "That window is in another space, so there is no picture of it."
+                                                          : "A picture of that window couldn't be taken."))
         }
         return .success((png, size))
     }
@@ -98,4 +101,4 @@ struct ScreenError: Error {
 }
 
 /// Written once before the semaphore is signalled and read after it.
-private final class Taken: @unchecked Sendable { var image: CGImage?; var place = Rect(x: 0, y: 0, width: 0, height: 0); var displays: [DisplayPicture] = [] }
+private final class Taken: @unchecked Sendable { var image: CGImage?; var place = Rect(x: 0, y: 0, width: 0, height: 0); var isElsewhere = false; var displays: [DisplayPicture] = [] }

@@ -28,6 +28,10 @@ public struct KeyChord: Equatable {
     /// ⌘D alone is "Don't Save" in a save dialog.
     private static let withCommandShiftOnly: Set<Key> = [.d]
 
+    /// For placing the cursor in a field: the app's own, which no request can ask for.
+    public static let selectAll = KeyChord(key: .a, command: true, shift: false)
+    public static let toTheEnd = KeyChord(key: .down, command: true, shift: false)
+
     /// `return`, or `cmd+k`, or `cmd+shift+d`; nil for every other chord.
     public static func parse(_ text: String) -> KeyChord? {
         var parts = text.components(separatedBy: "+")

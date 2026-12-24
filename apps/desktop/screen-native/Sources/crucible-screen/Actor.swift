@@ -341,7 +341,7 @@ struct Actor {
     private func placeCursor(in field: AXElement, selectAll: Bool, _ look: Look, _ step: Step) throws -> Bool {
         let field = AXElement(element: field.element, budget: newBudget())
         guard let length = field.textLength else { throw impossible("That field's text couldn't be read, so nothing was typed.") }
-        if length == 0 { return false }
+        if length == 0 || isBlankField(field.value) { return false }
         var wanted = selectAll ? CFRange(location: 0, length: length) : CFRange(location: length, length: 0)
         guard let value = AXValueCreate(.cfRange, &wanted) else { throw impossible("Crucible couldn't do that.") }
         try guarded(step, slowChecks: { try checkCursor(in: field, look) }) {
@@ -350,8 +350,19 @@ struct Actor {
         let isPlaced = try wait(step, until: {
             field.selection.map { $0.location == wanted.location && $0.length == wanted.length } ?? false
         })
-        if !isPlaced { throw impossible("The cursor couldn't be placed in that field, so nothing was typed.") }
+        if !isPlaced { try placeCursorByKey(in: field, selectAll: selectAll, look, step) }
         return true
+    }
+
+    /// An editor on a web page can have the cursor and still not let it be set.
+    private func placeCursorByKey(in field: AXElement, selectAll: Bool, _ look: Look, _ step: Step) throws {
+        let chord = selectAll ? KeyChord.selectAll : .toTheEnd
+        guard let key = poster.resolve(chord.key) else {
+            throw impossible("The cursor couldn't be placed in that field, so nothing was typed.")
+        }
+        let keys = try ready(poster.chord(chord, key: key, to: look.app.pid))
+        try guarded(step, slowChecks: { try checkCursor(in: field, look) }, post: keys.post)
+        Thread.sleep(forTimeInterval: Actor.chunkPauseSeconds)
     }
 
     // MARK: Opening

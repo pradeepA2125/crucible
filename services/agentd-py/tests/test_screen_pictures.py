@@ -107,6 +107,14 @@ async def test_without_pictures_it_works_as_before(why: str, can_see: dict[str, 
 
 
 @pytest.mark.asyncio
+async def test_a_window_in_another_space_is_asked_for_again() -> None:
+    mac = _Eyes(chat(**DM), picture=HostRequestError(
+        "That window is in another space, so there is no picture of it."))
+    await _run(_Seeing(OBSERVE, OBSERVE, OBSERVE, OBSERVE, _done("Ready.")), mac)
+    assert len(mac.asked) == 4
+
+
+@pytest.mark.asyncio
 async def test_an_endpoint_that_takes_no_pictures_is_asked_without_one() -> None:
     model = _Seeing(OBSERVE, RuntimeError("bad request"), _done("Ready."))
     model._replies[1].status_code = 400  # type: ignore[union-attr]

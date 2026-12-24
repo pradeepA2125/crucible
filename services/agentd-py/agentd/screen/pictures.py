@@ -28,6 +28,8 @@ from agentd.screen.run import ScreenRun, ask, raise_if_stopped
 logger = logging.getLogger(__name__)
 
 _MAX_FAILURES = 2  # then this run goes on without
+# The helper's sentence (WindowPicture.swift). It is over once the app is brought to the front.
+_IN_ANOTHER_SPACE = "That window is in another space, so there is no picture of it."
 
 
 class _Answer(BaseModel):
@@ -80,7 +82,7 @@ class Pictures:
                 self._requests, _Answer, "screen.picture", {"observation": look.observation})
         except HostRequestError as exc:
             raise_if_stopped(exc)
-            run.picture_failures += 1
+            run.picture_failures += str(exc) != _IN_ANOTHER_SPACE
             run.has_no_pictures = run.picture_failures >= _MAX_FAILURES
             logger.info("[screen] no picture of the window: %s", exc)
             return None
