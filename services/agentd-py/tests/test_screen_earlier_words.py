@@ -65,31 +65,27 @@ def test_only_what_the_user_wrote_or_asked_for_aloud_counts() -> None:
         _said("  "), _said(_AGAIN)) == (_HELLO,)
 
 
-def test_nothing_before_a_spoken_correction_counts() -> None:
-    """It isn't given, so what it corrected must not seem to be the last word."""
-    first, correction = _said("Send hello to Priya"), _said("No, to Ben", voice="exchange")
-    assert _earlier(first, correction, _said(_AGAIN)) == ()
-    assert _earlier(first, correction, _said("Thanks"), _said(_AGAIN)) == ("Thanks",)
-    assert _earlier(first, _said(_AGAIN), correction) == ()
-    # What the voice says is no correction.
-    assert _earlier(first, _agent("Sent.", voice="narration"), _said(_AGAIN)) == (first.content,)
+def test_a_spoken_correction_stands_where_it_was_said() -> None:
+    """Whichever model answered it: it is the user's own word, and the later one counts."""
+    first, correction = _said("Send hello to Priya", 3), _said("No, to Ben", 2, voice="exchange")
+    assert _earlier(first, correction, _said(_AGAIN)) == (first.content, correction.content)
 
 
 def test_nothing_older_than_ten_minutes_counts() -> None:
     assert _earlier(_said("old", 10.1), _said("new", 9.9), _said(_AGAIN)) == ("new",)
 
 
-def test_the_last_five_count() -> None:
-    said = [_said(str(n)) for n in range(8)]
-    assert _earlier(*said, _said(_AGAIN)) == ("3", "4", "5", "6", "7")
+def test_the_last_eight_count() -> None:
+    said = [_said(str(n)) for n in range(11)]
+    assert _earlier(*said, _said(_AGAIN)) == tuple("3456789") + ("10",)
 
 
 def test_a_message_that_does_not_fit_is_left_out_whole_with_all_before_it() -> None:
     """Cut short it could say something else, and without it "again" would seem to mean the
     message before."""
-    assert _earlier(_said("first"), _said("x" * 996), _said("last"), _said(_AGAIN)) == (
-        "x" * 996, "last")
-    assert _earlier(_said("first"), _said("x" * 1000), _said("last"), _said(_AGAIN)) == ("last",)
+    assert _earlier(_said("first"), _said("x" * 1496), _said("last"), _said(_AGAIN)) == (
+        "x" * 1496, "last")
+    assert _earlier(_said("first"), _said("x" * 1500), _said("last"), _said(_AGAIN)) == ("last",)
 
 
 # ------------------------------------------------------------------ from the chat to the operator

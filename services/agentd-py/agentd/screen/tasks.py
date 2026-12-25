@@ -81,7 +81,8 @@ def _usage_owner(thread_id: str) -> str:
 
 
 async def _look(operator: ScreenOperator, task: _ScreenTask, utterance: str,
-                so_far: StepsSoFar, earlier_words: Sequence[str]) -> ScreenOutcome:
+                so_far: StepsSoFar, earlier_words: Sequence[str],
+                findings: Sequence[str]) -> ScreenOutcome:
     # Local to this asyncio task: the driver's turn keeps its own owner, and with it its own
     # counts and prompt-cache stream.
     USAGE_OWNER.set(_usage_owner(task.thread_id))
@@ -89,7 +90,7 @@ async def _look(operator: ScreenOperator, task: _ScreenTask, utterance: str,
         task.gate.note_step("")  # the strip is there while the model thinks about its first step
     return await operator.run(
         task.goal, utterance, task.mode, task.note_step, marked=task.marked,
-        so_far=so_far, earlier_words=earlier_words)
+        so_far=so_far, earlier_words=earlier_words, findings=findings)
 
 
 def _outcome(task: _ScreenTask, ended: asyncio.Task[ScreenOutcome]) -> ScreenOutcome:
@@ -122,9 +123,11 @@ class ScreenTasks:
         self._so_far: tuple[tuple[str, str], StepsSoFar] = (("", ""), StepsSoFar())
 
     def start(self, thread_id: str, goal: str, utterance: str, mode: ScreenMode, *,
-              marked: bool = False, earlier_words: Sequence[str] = ()) -> str:
+              marked: bool = False, earlier_words: Sequence[str] = (),
+              findings: Sequence[str] = ()) -> str:
         """Start looking and return the task's id. Sync: nothing can start between the
-        check and the start. `marked` and `earlier_words` are as for `ScreenOperator.run`."""
+        check and the start. `marked`, `earlier_words` and `findings` are as for
+        `ScreenOperator.run`."""
         if self._closed:
             raise ScreenClosed
         if self._running is not None:
@@ -136,7 +139,7 @@ class ScreenTasks:
         if self._so_far[0] != (thread_id, utterance):
             self._so_far = ((thread_id, utterance), StepsSoFar())
         running = asyncio.create_task(_look(
-            operator, task, utterance, self._so_far[1], earlier_words))
+            operator, task, utterance, self._so_far[1], earlier_words, findings))
         self._running = (task, running)
         self._latest[thread_id] = task
         # A callback, not code in the coroutine: a task cancelled before its first step

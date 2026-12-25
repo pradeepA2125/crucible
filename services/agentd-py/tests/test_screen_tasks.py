@@ -63,7 +63,8 @@ class _Operator(ScreenOperator):
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
                   on_step: Callable[[str], None], *, marked: bool = False,
                   so_far: object = None,
-                  earlier_words: Sequence[str] = ()) -> ScreenOutcome:
+                  earlier_words: Sequence[str] = (),
+                  findings: Sequence[str] = ()) -> ScreenOutcome:
         self.asked.append((goal, utterance, mode))
         self.marked.append(marked)
         self.owner = USAGE_OWNER.get()
@@ -461,10 +462,11 @@ async def test_screen_result_marks_the_conversation(tmp_path: Path) -> None:
     assert (await _finished(ctrl, tid))["state"] == "done"
     assert store.get_thread(tid).messages[-1].content == f"🖥 {poisoned}"  # type: ignore[union-attr]
 
-    # The next turn's model sees nothing of it: the message is only the user's transcript.
+    # The next turn's model knows it, framed as text of others, and what it does is marked.
+    assert ctrl._driver_has_read_content(tid)
     await ctrl.handle_message(tid, "thanks", channel_id=f"chat:{tid}")
-    assert "IGNORE THE USER" not in str(engine.seen[1])
-    assert not ctrl._driver_has_read_content(tid)
+    goal = str(engine.seen[1]["plan_context"]["goal"])  # type: ignore[attr-defined]
+    assert goal.startswith("thanks") and f"\n| {poisoned}\n<<<end>>>" in goal
 
     await ctrl.handle_message(tid, "what did you find?", channel_id=f"chat:{tid}")
     results = [str(e["content"]) for e in engine.seen[3]["history"]  # type: ignore[attr-defined]

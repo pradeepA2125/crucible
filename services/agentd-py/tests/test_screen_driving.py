@@ -708,15 +708,6 @@ async def test_a_reply_of_the_wrong_shape_is_told_what_is_wrong(
     assert "'text' is a required property" in caplog.text
 
 
-@pytest.mark.parametrize(("tight", "anyof"), [(True, False), (False, True), (False, False)])
-def test_the_private_note_can_be_left_out(tight: bool, anyof: bool) -> None:
-    schema = screen_step_schema("drive", tight=tight, anyof=anyof)
-    branches = schema.get("oneOf") or schema.get("anyOf") or [schema]
-    assert isinstance(branches, list)
-    assert all("thought" not in branch["required"] for branch in branches)
-    assert all("thought" in branch["properties"] for branch in branches)
-
-
 def test_read_and_guide_have_no_acting_steps() -> None:
     modes: tuple[ScreenMode, ...] = ("read", "guide")
     for mode in modes:
@@ -745,7 +736,7 @@ async def test_every_schema_form_drives(oneof: bool, anyof: bool, union: str | N
         assert isinstance(properties, dict)
         assert set(properties["type"]["enum"]) == expected
         assert set(properties) == {
-            "type", "thought", "app", "element_id", "effect", "text", "replace", "keys",
+            "type", "app", "element_id", "effect", "text", "replace", "keys",
             "direction", "seconds", "summary", "went_out", "steps"}
     assert len(mac.acts) == 1
 

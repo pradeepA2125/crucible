@@ -114,7 +114,8 @@ class _Looking(ScreenOperator):
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
                   on_step: Callable[[str], None], *, marked: bool = False,
                   so_far: object = None,
-                  earlier_words: Sequence[str] = ()) -> ScreenOutcome:
+                  earlier_words: Sequence[str] = (),
+                  findings: Sequence[str] = ()) -> ScreenOutcome:
         self.started.set()
         try:
             await asyncio.Event().wait()

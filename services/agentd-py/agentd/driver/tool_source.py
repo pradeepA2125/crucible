@@ -205,8 +205,10 @@ class DriverToolSource:
                  turn_kind: Callable[[], str],
                  history_read_content: Callable[[], bool],
                  screen: ScreenTasks | None = None, thread_id: str = "",
-                 earlier_words: Callable[[], Sequence[str]] = tuple) -> None:
-        """`earlier_words`: what the user said before `utterance`, for a screen task."""
+                 earlier_words: Callable[[], Sequence[str]] = tuple,
+                 findings: Callable[[], Sequence[str]] = tuple) -> None:
+        """For a screen task: `earlier_words`, what the user said before `utterance`, and
+        `findings`, what the tasks before it found, framed."""
         self._requests = requests
         self._utterance = utterance
         self._turn_kind = turn_kind
@@ -215,6 +217,7 @@ class DriverToolSource:
         self._screen = screen
         self._thread_id = thread_id
         self._earlier_words = earlier_words
+        self._findings = findings
 
     @property
     def marked(self) -> bool:
@@ -418,7 +421,8 @@ class DriverToolSource:
         try:
             self._screen_tasks().start(
                 self._thread_id, goal.strip(), utterance, cast(ScreenMode, mode),
-                marked=self.marked, earlier_words=self._earlier_words())
+                marked=self.marked, earlier_words=self._earlier_words(),
+                findings=self._findings())
         except ScreenBusy as busy:
             return self._working_on(busy)
         except ScreenClosed:

@@ -233,6 +233,11 @@ def _normalize(raw: dict[str, object], ctx: VoiceContext) -> VoiceDecision:
     if (action in ("start_task", "steer") and not is_passed_on
             and _unresolved_reference(ctx.utterance, request)):
         action, say = "clarify", VOICE_WHICH_CHANGE_TEXT
+    if (is_passed_on and turn == "complete" and action in ("reply", "clarify")
+            and _asks(say) and _has_just_asked(ctx.history)):
+        # Whatever is still unclear, asking again is worse than letting the driver try.
+        action, say = "start_task" if ctx.progress is None else "steer", ""
+        request = request or ctx.utterance
     if action in ("reply", "clarify") and not say:
         action, say = "clarify", VOICE_CHECKIN_TEXT
     is_work = action in ("start_task", "steer")
@@ -241,6 +246,14 @@ def _normalize(raw: dict[str, object], ctx: VoiceContext) -> VoiceDecision:
     if action not in ("start_task", "steer"):
         basis = ""
     return VoiceDecision(turn=str(turn), action=action, say=say, request=request, basis=basis)
+
+
+def _asks(text: str) -> bool:
+    return text.rstrip().endswith("?")
+
+
+def _has_just_asked(history: list[dict[str, str]]) -> bool:
+    return bool(history) and history[-1]["role"] == "you" and _asks(history[-1]["text"])
 
 
 def _words(text: str) -> list[str]:

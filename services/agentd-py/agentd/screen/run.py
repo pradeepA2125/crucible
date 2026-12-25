@@ -107,6 +107,7 @@ class ScreenRun:
     is_goal_marked: bool = False  # whoever wrote the goal had read other text before
     # What the user said before the utterance: for choosing steps, never for allowing one.
     earlier_words: tuple[str, ...] = ()
+    findings: tuple[str, ...] = ()  # of the tasks before this one, framed
     history: list[dict[str, object]] = field(default_factory=list)
     look: Observation | None = None  # the latest
     steps: int = 0

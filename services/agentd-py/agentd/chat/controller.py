@@ -106,6 +106,13 @@ from agentd.domain.models import (
 from agentd.driver.earlier_words import earlier_user_words
 from agentd.driver.prompts import SCREEN_ENDED_LINE, screen_running_line
 from agentd.driver.requests import HostRequests
+from agentd.driver.shared_memory import (
+    carries_screen_note,
+    conversation_for_voice,
+    earlier_findings,
+    has_seen_screen,
+    since_last_request,
+)
 from agentd.driver.tool_source import CONTENT_READS, SCREEN_STARTED, DriverToolSource
 from agentd.driver.voice_screen import screen_for_voice
 from agentd.instructions.loader import ProjectInstructionsLoader
@@ -461,6 +468,7 @@ def turn_starts_tainted(plan_context: dict[str, object]) -> bool:
     return bool(plan_context.get("notice_turn")
                 or plan_context.get("untrusted_project_notes")
                 or carries_mentions(str(plan_context.get("goal") or ""))
+                or carries_screen_note(str(plan_context.get("goal") or ""))
                 or carries_driver_note(str(plan_context.get("goal") or "")))
 
 
@@ -818,7 +826,8 @@ class ChatController:
         turn_id = self._conversation.active_turn_id(thread_id)
         ctx = VoiceContext(
             utterance=utterance, silence_ms=silence_ms, final_call=final_call,
-            history=voice_history(thread.messages),
+            history=(conversation_for_voice(thread.messages) if self.driver_requests is not None
+                     else voice_history(thread.messages)),
             progress=self._conversation.active_snapshot(thread_id),
             project=Path(self._workspace_path).name, model_override=voice_model,
             screen=self._screen_for_voice(thread_id))
@@ -1006,6 +1015,7 @@ class ChatController:
                 self.driver_requests,
                 utterance=partial(self._driver_users_words, thread_id),
                 earlier_words=partial(self._driver_earlier_words, thread_id),
+                findings=partial(self._driver_findings, thread_id),
                 turn_kind=lambda: self._turn_kinds.get(thread_id, "user"),
                 history_read_content=partial(self._driver_has_read_content, thread_id),
                 screen=self.screen_tasks, thread_id=thread_id)])
@@ -1180,8 +1190,11 @@ class ChatController:
             turn_message += driver_request_block(driver_reading, marked=driver_marked)
         if voice_request:
             reading, basis = self._voice_basis.pop(thread_id, ("", ""))
-            turn_message += voice_request_block(
-                voice_request, basis if reading == voice_request else "")
+            # God mode's driver gets the exchange itself, with all that was said (below).
+            is_quoted = reading == voice_request and self.driver_requests is None
+            turn_message += voice_request_block(voice_request, basis if is_quoted else "")
+        if self.driver_requests is not None:
+            turn_message += since_last_request(thread.messages)
         await self._run_user_turn(
             thread, thread_id, anchor_message_id, turn_message,
             channel_id, step_review=step_review, plan_mode=plan_mode,
@@ -2883,6 +2896,12 @@ class ChatController:
         return earlier_user_words(
             thread.messages if thread is not None else [], datetime.now(UTC))
 
+    def _driver_findings(self, thread_id: str) -> tuple[str, ...]:
+        """What the last screen tasks told the user, for the next one."""
+        thread = self._store.get_thread(thread_id)
+        return earlier_findings(
+            thread.messages if thread is not None else [], datetime.now(UTC))
+
     def _latest_user_text(self, thread_id: str) -> str:
         """The user's newest message, word for word: what a driver send carries as theirs."""
         thread = self._store.get_thread(thread_id)
@@ -2897,6 +2916,8 @@ class ChatController:
         replayed history, or folded into the compaction summary once that history was
         evicted."""
         thread = self._store.get_thread(thread_id)
+        if thread is not None and has_seen_screen(thread.messages):
+            return True  # it comes with the next request (since_last_request)
         history = (thread.controller_conversation_history if thread is not None else None) or []
         if any(entry.get("role") == "tool_result" and entry.get("tool") in CONTENT_READS
                for entry in history):

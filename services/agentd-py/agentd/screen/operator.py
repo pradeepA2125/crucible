@@ -20,6 +20,7 @@ from agentd.private_call import error_kinds, private_call
 from agentd.providers.availability import find_context_overflow, is_provider_unavailable
 from agentd.providers.contracts import ModelJsonTransport
 from agentd.providers.plan_access import describe_access_stop, find_access_stop
+from agentd.providers.refusal import find_refusal
 from agentd.screen.driving import Driver, DrivingGate
 from agentd.screen.judging import Judge, usage_option
 from agentd.screen.names import name_or_kind
@@ -75,6 +76,8 @@ _MAX_STEPS: dict[ScreenMode, int] = {"read": 20, "guide": 20, "drive": 40}
 
 _OUT_OF_STEPS = "I ran out of steps before finishing."
 _NO_USABLE_REPLY = "The model kept replying in a way I could not use, so I had to stop."
+_MODEL_REFUSED = ("The model declined to help with this, so I had to stop. Another model in "
+                  "Settings, under God mode, may do it.")
 _PROVIDER_FAILED = "The model provider returned an error, so I had to stop."
 _BLIND = "The model in use can't look at pictures."
 _NO_TIME_LEFT = (
@@ -138,7 +141,8 @@ class ScreenOperator:
     async def run(self, goal: str, utterance: str, mode: ScreenMode,
                   on_step: Callable[[str], None], *, marked: bool = False,
                   so_far: StepsSoFar | None = None,
-                  earlier_words: Sequence[str] = ()) -> ScreenOutcome:
+                  earlier_words: Sequence[str] = (),
+                  findings: Sequence[str] = ()) -> ScreenOutcome:
         """Go on until the goal is met. Cancelling the task that runs this ends it with a
         `stopped` outcome instead of raising.
 
@@ -148,12 +152,16 @@ class ScreenOperator:
         `so_far`: what was already sent for the same words. This run adds to it.
 
         `earlier_words`: what the user said before the utterance. They only help to
-        understand it."""
+        understand it.
+
+        `findings`: what the tasks before this one told the user, framed as screen text."""
         run = ScreenRun(
             framed_reading(goal) if marked else goal, utterance, mode, on_step,
             system_prompt=screen_system_prompt(
-                mode, framed=marked or is_injection_defense_enabled(), marked=marked),
+                mode, framed=marked or bool(findings) or is_injection_defense_enabled(),
+                marked=marked),
             is_goal_marked=marked, earlier_words=tuple(earlier_words),
+            findings=tuple(findings),
             so_far=so_far or StepsSoFar())
         with private_call():  # its requests and replies hold what is on the screen
             if mode == "drive":
@@ -247,7 +255,7 @@ class ScreenOperator:
                 user_payload=build_step_payload(
                     run.goal, run.utterance, run.mode, run.history,
                     step=run.steps, max_steps=self._steps_allowed(run),
-                    earlier_words=run.earlier_words,
+                    earlier_words=run.earlier_words, findings=run.findings,
                     picture_size=(picture.width, picture.height) if picture else None,
                     shows_screen=bool(screens)),
                 **_seen(picture, screens),
@@ -256,6 +264,11 @@ class ScreenOperator:
             stop = find_access_stop(exc)
             if stop is not None:
                 raise RunFailed(describe_access_stop(stop)) from exc
+            refusal = find_refusal(exc)
+            if refusal is not None:
+                logger.warning("[screen] refused: model=%s mode=%s step=%d category=%s",
+                               self._model, run.mode, run.steps, refusal.category)
+                raise RunFailed(_MODEL_REFUSED) from exc
             unusable = _is_unusable_output(exc)
             problem = _SCHEMA_PROBLEM.search(str(exc)) if unusable else None
             logger.warning("[screen] %s: model=%s mode=%s step=%d/%d error=%s",

@@ -380,14 +380,13 @@ def test_driver_prompt_covers_the_screen_and_its_three_modes() -> None:
     assert "never use the screen for\n  terminals or code editors" in DRIVER_SYSTEM_PROMPT
     for old_limit in ("only looks", "cannot click"):
         assert old_limit not in DRIVER_SYSTEM_PROMPT
-    # The front-man is not given what was found, so those questions reach the driver.
-    assert "on the user's screen" in DRIVER_VOICE_RULES
-    # Nor can it do anything there.
-    assert "do something in an app" in DRIVER_VOICE_RULES
+    # The front-man knows what was found, but can't look again or do anything itself.
+    assert "whatever needs a new look or an action" in DRIVER_VOICE_RULES
+    assert "doing something in an app" in DRIVER_VOICE_RULES
     # Neither of them names a part the user has never heard of, or claims not to see the screen.
     assert "driver" not in DRIVER_VOICE_RULES
-    for prompt in (flat, DRIVER_VOICE_RULES):
-        assert "Never say that you can't see the screen" in prompt
+    assert "Never say that you can't see the screen" in flat
+    assert "Never say that you can't see or control the screen" in DRIVER_VOICE_RULES
     # There are no cards on the screen to talk about.
     assert "A screen task has no approval cards" in DRIVER_VOICE_RULES
 
