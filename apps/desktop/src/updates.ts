@@ -8,6 +8,8 @@ import {githubJSON,downloadUpdate} from "./update-download.js";
 import {extractUpdate} from "./update-archive.js";
 import {bundleIdentity,prepareInstall,installPlan,treeDigest,verifyApplicationSeal} from "./update-install.js";
 import type {DesktopUpdateState} from "./update-protocol.js";
+/** When the app can't replace itself, for instance because macOS runs it from a copy whose origin is unknown. */
+const BY_HAND='The update is downloaded, but Crucible can’t replace itself where it is now. Show the downloaded app in Finder, quit Crucible, then drag the new app into Applications and choose Replace.';
 export interface UpdateOptions {profile:string;resources:string;currentApp?:string|undefined;currentVersion:string;target:string;bundleId:string;publish:(state:DesktopUpdateState)=>void;fetcher?:typeof fetch;}
 export class DesktopUpdates {
  private disposed=false;private initialized:Promise<void>;
@@ -37,7 +39,7 @@ export class DesktopUpdates {
  try{const root=join(this.options.profile,'updates');await mkdir(root,{recursive:true,mode:0o700});if(await realpath(root)!==root)throw Error('The update cache folder changed.');cache=await mkdtemp(join(root,'download-'));await writeFile(join(cache,'.crucible-download'),'1',{mode:0o600});const archive=join(cache,'application.zip');let last=0;
  await downloadUpdate(releaseAsset(candidate.tag,candidate.asset),archive,candidate,controller.signal,received=>{if(Date.now()-last>100){last=Date.now();this.set({received});}},this.options.fetcher);
  const extracted=join(cache,'extracted');await mkdir(extracted,{mode:0o700});const app=await extractUpdate(archive,extracted,controller.signal);const identity=await bundleIdentity(app);await verifyApplicationSeal(app);if(identity.bundleId!==candidate.bundleId||identity.version!==candidate.version||!identity.architectures.some(arch=>arch===candidate.target.split('-')[1]))throw Error('Downloaded application identity does not match its release.');controller.signal.throwIfAborted();const digest=await treeDigest(app);controller.signal.throwIfAborted();
- if(this.cache)await rm(this.cache,{recursive:true,force:true});this.cache=cache;cache=undefined;this.staged=app;this.stagedDigest=digest;this.set({phase:'ready',message:'Update verified and ready.',received:candidate.size,canInstall:await this.installable(),canDownload:false});
+ if(this.cache)await rm(this.cache,{recursive:true,force:true});this.cache=cache;cache=undefined;this.staged=app;this.stagedDigest=digest;const canInstall=await this.installable();this.set({phase:'ready',message:canInstall?'Update verified and ready.':BY_HAND,received:candidate.size,canInstall,canDownload:false});
  }catch(e){if(cache)await rm(cache,{recursive:true,force:true});this.set({phase:'error',message:controller.signal.aborted?'Download cancelled.':e instanceof Error?e.message:'Download failed.',canDownload:true,canInstall:false});}
  finally{clearTimeout(timeout);this.finished();}}
  cancel(){this.flight?.abort();}

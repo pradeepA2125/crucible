@@ -54,6 +54,7 @@ import { driverRoot, godModeEnabled, isDriverRoot } from "./driver/project.js";
 import { UserPresence } from "./screen/presence.js";
 import { driverHandlerFor, driverProjects, enableGodMode, talkKeyPorts, voiceScreenTaskFor } from "./driver/wiring.js";
 import { StripWindow, panelNative, panelOptions } from "./strip-window.js";
+import { installedApp } from "./translocation.js";
 import { SCREEN_LINE_MAX, ScreenHelper, screenHelperPath, type ScreenHelperEvent, type UserInputKind } from "./screen/helper.js";
 import { TalkKey } from "./screen/talk-key.js";
 import { LineWorker } from "./voice/workers.js";
@@ -740,7 +741,7 @@ else {
     meta = new JsonState(join(app.getPath("userData"), "preferences.json"));
     godModePreferences = new GodModePreferences(meta);
     diagnose=localDiagnostics(app.getPath("userData"));diagnose("main-start");
-    const currentApp=app.isPackaged&&process.platform==="darwin"?dirname(dirname(dirname(app.getPath("exe")))):undefined;
+    const currentApp=app.isPackaged&&process.platform==="darwin"?await installedApp(dirname(dirname(dirname(app.getPath("exe"))))):undefined;
     updates=new DesktopUpdates({profile:app.getPath("userData"),resources:join(__dirname,"resources"),currentApp,currentVersion:app.getVersion(),target:`${process.platform}-${process.arch}`,bundleId:currentApp&&basename(currentApp)==="Crucible Preview.app"?"io.crucible.desktop.preview":"io.crucible.desktop",publish:state=>post({type:"desktop/updateStatus",state})});
     delivery=lifecyclePrefs().notifications==="off"?"Notifications are off.":"Enabled. System delivery has not been tested in this session.";
     if(meta.get("desktop.legacyCredentialCandidate")===undefined){
