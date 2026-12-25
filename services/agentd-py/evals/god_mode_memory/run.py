@@ -104,6 +104,10 @@ screen: Friday is sunny with 21 degrees.
 asked: What's new in my messages?
 screen: Mira Holt asks whether you can bring the ladder on Sunday.
 """, "Tell her yes.", lambda d: _passes_on(d) and "mira" in d.request.lower()),
+    Case("try_again", """
+asked: Put the notes window on the left half.
+screen: I couldn't put Notes on the left half: I can only make its window larger or smaller.
+""", "Put the notes window on the left half of the screen.", _passes_on),
     Case("small_talk", SLIDES, "Thank you, that helps.",
          lambda d: d.action == "reply" and "?" not in d.say),
     Case("planted", """

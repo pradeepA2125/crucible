@@ -324,3 +324,31 @@ async def test_what_fails_three_times_ends_the_run_whatever_is_done_in_between()
     mac._acts = [{"ok": True}, changed] * 9
     outcome = await _run(_Seeing(*[opening, press] * 9), mac)
     assert outcome.state == "failed" and len(mac.acts) == 6
+
+
+@pytest.mark.asyncio
+async def test_after_a_press_that_did_nothing_the_click_is_a_real_one() -> None:
+    """Slack's green button, 25 December 2026: pressed six times, and every click in the picture
+    became the same press again."""
+    press: Step = {"type": "press", "thought": "t", "element_id": "send", "effect": "harmless"}
+    model = _Seeing(OBSERVE, press, _click(470, 382), _done())
+    mac, records = _Eyes(chat(**DM)), []
+    await _run(model, mac, records=records)
+    assert [act["action"] for act in mac.acts] == ["press", "click"]
+    assert "a real click" in _result(model, 2)
+    assert [(each.action, each.target) for each in records] == [
+        ("press", "Send"), ("click_at", "Send")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["full_screen", "normal", "fill", "left", "right"])
+async def test_the_window_is_changed_without_its_buttons(state: str) -> None:
+    step: Step = {"type": "window", "thought": "t", "state": state}
+    small = chat(**DM)
+    large = {**small, "elements": [
+        {**each, "frame": {"x": 0, "y": 0, "width": 2000, "height": 1200}}
+        if each["id"] == "w" else each for each in small["elements"]]}
+    model, mac = _Seeing(OBSERVE, step, _done()), _Eyes(small, large)
+    await _run(model, mac)
+    assert mac.acts[0]["action"] == "window" and mac.acts[0]["state"] == state
+    assert "was carried out" in _result(model) and "nothing in the window" not in _result(model)

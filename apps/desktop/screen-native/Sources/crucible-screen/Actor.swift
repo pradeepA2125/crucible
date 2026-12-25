@@ -156,6 +156,7 @@ struct Actor {
         case let .scroll(id, direction): try scroll(id, direction, look, step)
         case let .click(x, y): try click(x: x, y: y, look, step)
         case let .drag(x, y, toX, toY): try drag(from: Spot(x: x, y: y), to: Spot(x: toX, y: toY), look, step)
+        case let .window(state): try setWindow(state, look, step)
         case .open: break
         }
     }
@@ -307,6 +308,41 @@ struct Actor {
         }
         if isWithin(AXElement(element: found, budget: element.budget), element.element) { return .itself }
         return isWithin(element, found) ? .holder : .other
+    }
+
+    // MARK: The window
+
+    private func setWindow(_ state: WindowState, _ look: Look, _ step: Step) throws {
+        try bringForward(look, step)
+        let cannot = impossible("\(look.app.name) doesn't let that window be changed this way.")
+        let fullScreen = "AXFullScreen" as CFString
+        var isFull: CFTypeRef?, canChange: DarwinBoolean = false
+        AXUIElementCopyAttributeValue(look.window, fullScreen, &isFull)
+        if state == .fullScreen || state == .normal || isFull as? Bool == true {
+            guard AXUIElementIsAttributeSettable(look.window, fullScreen, &canChange) == .success, canChange.boolValue else { throw cannot }
+            var status = AXError.failure
+            try guarded(step, slowChecks: { try check(step) }) {
+                status = AXUIElementSetAttributeValue(look.window, fullScreen, state == .fullScreen ? kCFBooleanTrue : kCFBooleanFalse)
+            }
+            // Leaving full screen takes a moment, so filling comes with the next look.
+            guard status == .success else { throw cannot }
+            return
+        }
+        let screens = NSScreen.screens
+        guard let main = screens.first else { throw cannot }
+        let middle = CGPoint(x: look.info.frame.x + look.info.frame.width / 2, y: main.frame.height - look.info.frame.y - look.info.frame.height / 2)
+        let visible = (screens.first { $0.frame.contains(middle) } ?? main).visibleFrame
+        let frame = windowFrame(state, visible: Rect(x: visible.minX, y: visible.minY, width: visible.width, height: visible.height), mainHeight: main.frame.height)
+        var origin = CGPoint(x: frame.x, y: frame.y), size = CGSize(width: frame.width, height: frame.height)
+        guard let place = AXValueCreate(.cgPoint, &origin), let extent = AXValueCreate(.cgSize, &size) else { throw cannot }
+        var status = AXError.failure
+        try guarded(step, slowChecks: { try check(step) }) {
+            AXUIElementSetAttributeValue(look.window, kAXPositionAttribute as CFString, place)
+            status = AXUIElementSetAttributeValue(look.window, kAXSizeAttribute as CFString, extent)
+            // A window that was too wide for its new place is moved back by some apps.
+            AXUIElementSetAttributeValue(look.window, kAXPositionAttribute as CFString, place)
+        }
+        guard status == .success else { throw cannot }
     }
 
     // MARK: Keyboard

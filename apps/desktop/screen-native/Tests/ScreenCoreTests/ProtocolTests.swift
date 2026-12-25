@@ -103,6 +103,8 @@ final class ProtocolTests: XCTestCase {
                        .act(id: "a1", observation: 7, action: .key(KeyChord.parse("cmd+shift+d")!)))
         XCTAssertEqual(act(#""action":"scroll","element":"e3","direction":"up""#),
                        .act(id: "a1", observation: 7, action: .scroll(element: "e3", direction: .up)))
+        XCTAssertEqual(act(#""action":"window","state":"full_screen""#), .act(id: "a1", observation: 7, action: .window(.fullScreen)))
+        XCTAssertEqual(act(#""action":"window","state":"closed""#), .invalid(id: "a1", error: "The act request has no usable action."))
         XCTAssertEqual(act(#""action":"open","app":"Mail""#), .act(id: "a1", observation: 7, action: .open(app: "Mail")))
     }
 

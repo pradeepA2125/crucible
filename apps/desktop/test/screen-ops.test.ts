@@ -59,6 +59,7 @@ describe("screen operations", () => {
       { observation: 3, action: "key", key: "cmd+return" },
       { observation: 3, action: "scroll", element: "e3", direction: "down" },
       { observation: 3, action: "open", app: "Slack" },
+      { observation: 3, action: "window", state: "full_screen" },
     ];
     for (const action of actions) {
       expect(await handle("screen.act", action)).toEqual({ ok: true, result: { ok: true } });

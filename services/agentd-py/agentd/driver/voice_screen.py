@@ -17,6 +17,7 @@ _STEP_KINDS = {
     "Scrolling": "scrolling", "Clicking": "pressing", "Dragging": "dragging",
     "Sending": "about to send", "Deleting": "about to delete", "Sharing": "about to share",
     "Replacing": "typing",
+    "Changing": "changing the window",
     "Pointing": "pointing", "Clearing": "pointing",
 }
 

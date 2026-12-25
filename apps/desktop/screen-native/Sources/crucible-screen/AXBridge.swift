@@ -56,7 +56,9 @@ struct AXElement: RawElement {
 
     var role: String { string(kAXRoleAttribute) ?? "AXUnknown" }
     var subrole: String? { string(kAXSubroleAttribute) }
-    var label: String? { string(kAXTitleAttribute) ?? string(kAXDescriptionAttribute) }
+    var label: String? {
+        string(kAXTitleAttribute) ?? string(kAXDescriptionAttribute) ?? subrole.flatMap(windowButtonName)
+    }
     var value: String? {
         // Never read the value of a secure field, not even to discard it.
         if subrole == secureSubrole { return nil }

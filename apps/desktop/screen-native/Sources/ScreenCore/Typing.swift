@@ -50,3 +50,18 @@ public func isBlankField(_ value: String?) -> Bool {
     guard let value else { return false }
     return value.unicodeScalars.allSatisfy { ["\n", "\r", "\u{200B}", "\u{FEFF}"].contains($0) }
 }
+
+/// What a window's own buttons are called, since they come without a name.
+public func windowButtonName(_ subrole: String) -> String? {
+    ["AXCloseButton": "close window", "AXMinimizeButton": "minimise window",
+     "AXFullScreenButton": "full screen", "AXZoomButton": "zoom window"][subrole]
+}
+
+/// Where a window goes in what a display leaves free (`visible`), in coordinates counted from the top of the main
+/// display. AppKit's count from its bottom.
+public func windowFrame(_ state: WindowState, visible: Rect, mainHeight: Double) -> Rect {
+    let isHalf = state == .left || state == .right
+    let width = isHalf ? (visible.width / 2).rounded(.down) : visible.width
+    return Rect(x: state == .right ? visible.x + visible.width - width : visible.x,
+                y: mainHeight - visible.y - visible.height, width: width, height: visible.height)
+}

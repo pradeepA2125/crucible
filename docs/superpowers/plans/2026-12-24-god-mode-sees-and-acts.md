@@ -81,5 +81,7 @@ Then ten apps never tried before: `docs/superpowers/evals/2026-12-24-god-mode-te
 - [x] **One memory** for the voice, the driver and the operator (`docs/superpowers/evals/2026-12-25-god-mode-one-memory.md`).
 - [ ] **Remember what was read earlier in the same task:** only the last two listings stay, so Sonnet 5.5 forgets a mail once
   its reply window is open.
-- [ ] **Full screen and other window buttons:** Slack ignores the silent press of its green button, and a click in the picture
+- [ ] **A request while a task runs** ("cover the left" while it leaves full screen) is only answered with "ask me again".
+  It should come next by itself.
+- [x] **Full screen and other window buttons:** Slack ignores the silent press of its green button, and a click in the picture
   is turned back into that press. After a press that did nothing, click for real.

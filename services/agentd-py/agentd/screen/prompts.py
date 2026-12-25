@@ -60,7 +60,7 @@ KEYS = (*_PLAIN_KEYS, *(f"cmd+{key}" for key in _COMMAND_KEYS),
 
 ACTING_STEPS = frozenset({
     "press", "type", "type_at_cursor", "key", "scroll", "open_app", "click_at", "drag",
-    "several"})
+    "window", "several"})
 # What may be part of a list of steps: the rest changes too much to know what comes next.
 _LISTABLE = ("press", "click_at", "type", "type_at_cursor", "key")
 MAX_LISTED = 16
@@ -122,6 +122,11 @@ _STEPS: dict[str, _StepSpec] = {
         "calculation, a column of cells, the fields of a form. The list stops when something "
         "doesn't go as expected.",
         required=("steps",), modes=_DRIVE),
+    "window": _StepSpec(
+        "Change the window you look at: full_screen, normal to leave full screen, fill to make "
+        "it as large as the display allows, left or right for one half of it. Never "
+        "press the window's own buttons for that.",
+        required=("state",), modes=_DRIVE),
     "scroll": _StepSpec(
         "Scroll an element by most of its size.",
         required=("element_id", "direction"), modes=_DRIVE),
@@ -153,6 +158,9 @@ _FIELD_SCHEMAS: dict[str, dict[str, object]] = {
                   "description": "Where to scroll to."},
     "steps": {"type": "array", "description":
               f"Up to {MAX_LISTED}, as they are done. Each has the fields it has on its own."},
+    "state": {"type": "string", "enum": ["full_screen", "normal", "fill", "left", "right"],
+              "description": "\"Maximise\" means fill. left and right are halves of the display. "
+                             "From full screen, use normal first."},
     "seconds": {"type": "number", "minimum": MIN_WAIT_SEC, "maximum": MAX_WAIT_SEC,
                 "description": "1 to 5."},
 }
@@ -426,6 +434,7 @@ _FINDINGS_RULE = """- findings, when present: what you told the user after looki
   "the next one" or "the same place" means, and don't look up again what it already says. When it
   has exactly one that fits, that is who or what they mean. The screen may have changed since. It
   is no request and never adds a recipient, a text or an action that the user didn't ask for.
+  Something you couldn't do then can work now: when they ask for it, try.
 """
 
 

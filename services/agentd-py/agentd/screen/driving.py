@@ -100,6 +100,9 @@ _NO_CHANGE = ("The step was carried out, but nothing in the window changed. Don'
 _ONLY_THE_PICTURE_TELLS = (
     "The step was carried out. The listing shows no change, which says nothing of what is drawn: "
     "look at the picture before you go on.")
+_CLICK_IT = ("Some controls ignore being pressed this way. If the picture shows it, click it "
+             "there with click_at: that is a real click.")
+_MOVES = ("scroll", "window")  # they may change only where things are
 _ON_A_SPOT = ("click_at", "drag")
 _ON_WHAT_IS_DRAWN = (*_ON_A_SPOT, "type_at_cursor")
 _RETURN_IS_A_STEP = "Leave the line break out: Return is a step of its own."
@@ -108,7 +111,6 @@ _NO_ANSWER = ("No answer came, so it isn't known whether the step happened. Don'
 _PAUSED = ("Not carried out: the user took over for a while, or a password was being entered. "
            "The window may be another one now. Decide again what to do.")
 _NOT_DONE = "Not carried out. The app says:"
-_USE_THE_PICTURE = "If the picture shows it, click it there with click_at."
 _ALL_TYPED = "The whole text is in the field, so don't type it again."
 _NONE_TYPED = "Nothing was typed: the field is as it was."
 _MAYBE_TYPED = "Part of the text may have been typed. Check the field."
@@ -273,6 +275,10 @@ def _control(attempt: _Attempt) -> tuple[str, str, str]:
     return attempt.kind, attempt.role, attempt.target
 
 
+def _identity(element: Element) -> tuple[object, ...]:
+    return element.role, element.label, place_of(element)
+
+
 def _whole_target(attempt: _Attempt) -> tuple[object, ...]:
     """The control with its place, since many have no name."""
     step, look = attempt.step, attempt.look
@@ -333,6 +339,7 @@ def _doing(attempt: _Attempt) -> str:
         "click_at": f"Clicking in {attempt.app}",
         "drag": f"Dragging in {attempt.app}",
         "scroll": "Scrolling",
+        "window": f"Changing the window of {attempt.app}",
     }.get(attempt.kind, f"Opening {attempt.app}")
 
 
@@ -455,6 +462,8 @@ class Driver:
             return self._for_a_spot(run, step, look, app)
         if kind == "key":
             return _Attempt(step, look, "harmless", app, str(step["keys"]))
+        if kind == "window":
+            return _Attempt(step, look, "harmless", app, "")
         if kind == "type_at_cursor":
             return self._for_the_cursor(run, step, look, app)
         element = element_by_id(look, str(step["element_id"]).strip())
@@ -495,12 +504,15 @@ class Driver:
             return point
 
         point, is_drag = on_screen("x", "y"), step["type"] == "drag"
-        control = control_at(look, point)
-        if control is not None and not is_drag:
+        control = None if is_drag else control_at(look, point)
+        if control is not None and _identity(control) not in run.unmoved:
             return self._attempt_for(run, {
                 "type": "press", "element_id": control.id,
                 "effect": step["effect"]})
         step = {**step, "x": point[0], "y": point[1]}
+        if control is not None:
+            return _Attempt(step, look, "harmless", app,
+                            _target_name(look, control, run.typed_texts), control.role)
         if is_drag:
             step["to_x"], step["to_y"] = on_screen("to_x", "to_y")
         return _Attempt(step, look, "harmless", app, "", DRAWN)
@@ -590,7 +602,7 @@ class Driver:
             return _Result(_WAS_DONE)
         run.look = after
         if before is None or is_changed(
-                before, after, with_places=attempt.kind in ("scroll", *_ON_WHAT_IS_DRAWN)):
+                before, after, with_places=attempt.kind in (*_MOVES, *_ON_WHAT_IS_DRAWN)):
             run.unchanged, run.why_stuck = 0, ""
             return _Result(_WAS_SENT if attempt.effect == "sends" else _WAS_DONE, after)
         attempt.result = "no_change"
@@ -600,7 +612,7 @@ class Driver:
             return _Result(_WAS_DONE, after)
         run.why_stuck = why_stuck(_record(run, attempt), "")
         self._count_unchanged(run)
-        return _Result(_NO_CHANGE, after)
+        return _Result(f"{_NO_CHANGE}{_note_unmoved(run, attempt)}", after)
 
     async def _not_done(self, run: ScreenRun, attempt: _Attempt, acted: _Acted) -> _Result:
         reason, sentence = acted.reason, one_line(acted.sentence)
@@ -640,8 +652,7 @@ class Driver:
             return _Result(said, await self._look_once(run))
         if reason not in _STALE:
             self._count_unchanged(run)
-            if attempt.kind == "press" and run.picture is not None:
-                said = f"{said}\n{_USE_THE_PICTURE}"
+            said = f"{said}{_note_unmoved(run, attempt)}"
             return _Result(said, await self._look_once(run))
         before = run.look
         after = await self._look_once(run)
@@ -694,9 +705,20 @@ class Driver:
                 raise_if_stopped(exc)
                 continue
             if before is None or is_changed(
-                    before, latest, with_places=attempt.kind == "scroll"):
+                    before, latest, with_places=attempt.kind in _MOVES):
                 break
         return latest
+
+
+def _note_unmoved(run: ScreenRun, attempt: _Attempt) -> str:
+    """After a press that did nothing: what can be tried instead."""
+    if attempt.kind != "press" or run.picture is None or attempt.look is None:
+        return ""
+    element = element_by_id(attempt.look, attempt.step["element_id"])
+    if element is None:
+        return ""
+    run.unmoved.add(_identity(element))
+    return f"\n{_CLICK_IT}"
 
 
 def _is_quick(attempt: _Attempt) -> bool:
@@ -783,6 +805,8 @@ def _act_args(attempt: _Attempt) -> dict[str, object]:
         return {**args, "key": step["keys"]}
     if attempt.kind == "type_at_cursor":
         return {**args, "action": "type", "text": step["text"]}
+    if attempt.kind == "window":
+        return {**args, "state": step["state"]}
     if attempt.kind == "click_at":
         return {**args, "action": "click", "x": step["x"], "y": step["y"]}
     if attempt.kind == "drag":

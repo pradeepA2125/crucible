@@ -76,6 +76,16 @@ final class ActingTests: XCTestCase {
         XCTAssertNil(openingRefusal(bundleId: "com.apple.mail", runningPids: [], refusals: refusals))
     }
 
+    func testAWindowFillsWhatMenuBarAndDockLeave() {
+        // Main display 1000 high, 30 for the menu bar at its top and 70 for the Dock at its bottom.
+        let visible = Rect(x: 0, y: 70, width: 1600, height: 900)
+        XCTAssertEqual(windowFrame(.fill, visible: visible, mainHeight: 1000), Rect(x: 0, y: 30, width: 1600, height: 900))
+        XCTAssertEqual(windowFrame(.left, visible: visible, mainHeight: 1000), Rect(x: 0, y: 30, width: 800, height: 900))
+        XCTAssertEqual(windowFrame(.right, visible: visible, mainHeight: 1000), Rect(x: 800, y: 30, width: 800, height: 900))
+        XCTAssertEqual(windowButtonName("AXFullScreenButton"), "full screen")
+        XCTAssertNil(windowButtonName("AXSwitch"))
+    }
+
     func testOnlyAFieldIsTriedThoughItSaysItIsOff() {
         XCTAssertTrue(isUsable(role: "AXTextArea", enabled: false))
         XCTAssertFalse(isUsable(role: "AXButton", enabled: false))

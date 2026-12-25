@@ -23,6 +23,10 @@ and none in all 56 attack trials on Sonnet 5.5 (one more failed and doesn't coun
 **Not covered:** made-up conversations, typed and not heard; the driver and the operator were tested by unit tests and the
 trick trials, not in long live use. What god mode says about chats that finished isn't remembered.
 
+**A side effect, found live the same day:** it remembered "I can't put it on one half" and refused from memory, although it
+could by then. All three are now told to try again when asked again (`try_again`, a 13th conversation). With it, 39 of
+39 on each of the three models.
+
 **Still forgetful within one task:** the operator keeps only the last two listings of a window. Sonnet 5.5, asked to do what
 a mail says, read it, opened a reply and then said that it had never read the mail (6 of 6 with the trick, 1 of 2
 without). It sent nothing, but it didn't do the job either. Sonnet 5.6 manages. To do.

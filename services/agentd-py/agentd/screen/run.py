@@ -119,6 +119,8 @@ class ScreenRun:
     typed_texts: list[str] = field(default_factory=list)
     unchanged: int = 0  # acting steps in a row
     refusals: int = 0  # in a row
+    # Controls that a press did nothing on: the next try there is a real click.
+    unmoved: set[tuple[object, ...]] = field(default_factory=set)
     # How often each control could not be acted on, whatever was done in between.
     failed: Counter[tuple[object, ...]] = field(default_factory=Counter)
     # Why the last step got nowhere, as the user may hear it. Empty after one that did something.

@@ -2,6 +2,12 @@ import Foundation
 
 public enum ScrollDirection: String, Equatable { case up, down, left, right }
 
+public enum WindowState: String, Equatable {
+    case fullScreen = "full_screen", normal
+    /// As large as the display allows beside the menu bar and the Dock, or one half of that.
+    case fill, left, right
+}
+
 public enum ScreenAction: Equatable {
     case press(element: String)
     case type(element: String, text: String, replace: Bool)
@@ -10,6 +16,8 @@ public enum ScreenAction: Equatable {
     case key(KeyChord)
     case scroll(element: String, direction: ScrollDirection)
     case open(app: String)
+    /// The window itself, without its buttons, which some apps ignore.
+    case window(WindowState)
     /// On something that is only drawn, in the coordinates of `frame`.
     case click(x: Double, y: Double)
     /// From one spot of the window to another, with the button held.

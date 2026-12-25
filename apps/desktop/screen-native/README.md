@@ -66,6 +66,7 @@ answer with the Accessibility-permission error when the permission is missing.
 |---|---|---|
 | `press` | `element` | The element's own press action; without one, a click in the middle of what shows of it |
 | `type` | `element`, `text`, `replace` | Puts the cursor at the end of the field, or selects its text with `replace`, and types |
+| `window` | `state`: `full_screen`, `normal`, `fill`, `left`, `right` | Full screen on or off, or the window as large as the display allows, or on one half of it. In full screen the last three only leave it |
 | `type` | `text`, no `element` | Types where the app has its cursor, for a cell that is only drawn. No line breaks |
 | `key` | `key`, e.g. `return`, `cmd+shift+d` | Sent to where the cursor is. The allowed ones are in `Actions.swift` |
 | `scroll` | `element`, `direction` | Most of the element's visible height or width |

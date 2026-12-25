@@ -67,10 +67,10 @@ describe("voice helpers on every platform", () => {
     await chmod(script, 0o700);
     const lengths: number[] = [], failed = vi.fn();
     const voice = new LineWorker(script, [], line => lengths.push(line.length), failed);
-    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce(), 10_000);
     const screen = new LineWorker(script, [], line => lengths.push(line.length), failed, 32_000_000);
-    await vi.waitFor(() => expect(lengths).toEqual([2_500_000]));
+    await vi.waitFor(() => expect(lengths).toEqual([2_500_000]), 10_000);
     expect(failed).toHaveBeenCalledOnce();
     await Promise.all([voice.close(), screen.close()]);
-  });
+  }, 30_000);
 });

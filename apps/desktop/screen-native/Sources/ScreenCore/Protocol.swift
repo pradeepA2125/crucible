@@ -139,6 +139,8 @@ private func decodeAction(_ object: [String: Any]) -> ScreenAction? {
         let places = ["x", "y", "toX", "toY"].compactMap { object[$0] as? Double }.filter(\.isFinite)
         guard places.count == 4 else { return nil }
         return .drag(x: places[0], y: places[1], toX: places[2], toY: places[3])
+    case "window":
+        return text("state").flatMap(WindowState.init(rawValue:)).map { .window($0) }
     case "open":
         return text("app").flatMap { $0.isEmpty ? nil : .open(app: $0) }
     default:
