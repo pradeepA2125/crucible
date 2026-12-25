@@ -28,6 +28,7 @@ from agentd.providers.reasoning_effort import (
     EffortSupport,
     ReasoningEffort,
 )
+from agentd.providers.refusal import ModelRefused
 from agentd.providers.usage import METER, USAGE_OWNER
 
 IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude."
@@ -354,6 +355,10 @@ class ClaudeSubscriptionTransport:
                 on_usage(prompt, usage.get("output_tokens", 0))
             if result.get("stop_reason") == "model_context_window_exceeded":
                 raise ContextWindowExceeded("Claude reached the model's context window.")
+            if result.get("stop_reason") == "refusal":
+                details = result.get("stop_details")
+                category = details.get("category") if isinstance(details, dict) else None
+                raise ModelRefused("Claude", category if isinstance(category, str) else "")
             if result.get("stop_reason") == "max_tokens":
                 raise RuntimeError("Claude's response was truncated at its output limit.")
             return result

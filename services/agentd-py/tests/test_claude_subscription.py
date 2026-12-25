@@ -285,6 +285,7 @@ async def test_native_history_cache_isolated_agents_and_usage():
         (stream_response({"ok": "wrong"}), "does not match"),
         (stream_response(name="run_command"), "exactly one"),
         (stream_response(stop="max_tokens"), "truncated"),
+        (stream_response(stop="refusal"), "declined this request"),
         (stream_response(complete=False), "before completion"),
     ],
 )

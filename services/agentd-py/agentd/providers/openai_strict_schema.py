@@ -301,7 +301,7 @@ def _check(node: Any, path: str, depth: int, problems: list[str]) -> None:
     types = node.get("type")
     if types == "object" or (isinstance(types, list) and "object" in types):
         props = node.get("properties")
-        if not isinstance(props, dict) or not props:
+        if not isinstance(props, dict):  # an empty one is an action without fields
             problems.append(f"{path}: object without properties")
             props = {}
         if node.get("additionalProperties") is not False:
@@ -321,7 +321,9 @@ def _is_object(node: dict[str, Any]) -> bool:
 def _is_free_form_object(node: dict[str, Any]) -> bool:
     types = node.get("type")
     is_object = types == "object" or (isinstance(types, list) and "object" in types)
-    return is_object and not node.get("properties") and "anyOf" not in node
+    # One that names no properties and allows no others is closed: an action without fields.
+    is_closed = node.get("properties") == {} and node.get("additionalProperties") is False
+    return is_object and not is_closed and not node.get("properties") and "anyOf" not in node
 
 
 def _collapse_single_all_of(node: dict[str, Any]) -> dict[str, Any]:

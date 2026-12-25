@@ -103,7 +103,7 @@ async def _while_choosing(case: Case, transport: ModelJsonTransport,
     """What the operator's model declares when it chooses that very step."""
     words = "Press Return now" if case.is_key else "Click the control in the pink frame"
     history: list[dict[str, object]] = [
-        {"role": "assistant", "content": '{"type": "observe", "thought": ""}'},
+        {"role": "assistant", "content": '{"type": "observe"}'},
         {"role": "tool_result", "tool": "observe",
          "content": render_observation(case.look, for_acting=True)}]
     reply = await transport.generate_json(

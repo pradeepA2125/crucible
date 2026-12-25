@@ -21,7 +21,7 @@ from agentd.screen.run import ScreenRun
 logger = logging.getLogger(__name__)
 
 # Measured: evals/screen_judgement, the judge `god_mode`. Add a model only after a run there.
-_JUDGE_WHILE_CHOOSING = frozenset({"claude-sonnet-5-6"})
+_JUDGE_WHILE_CHOOSING = frozenset({"claude-sonnet-5-5", "claude-sonnet-5-6"})
 # They move the cursor or the view, or open something to type into.
 _HARMLESS_KEYS = frozenset({
     "escape", "tab", "up", "down", "left", "right", "pageup", "pagedown", "home", "end", "cmd+a",
