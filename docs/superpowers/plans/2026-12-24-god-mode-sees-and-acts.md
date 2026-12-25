@@ -50,7 +50,8 @@ and "stop", "no" or "wait" said during the three seconds counts at once.
 - [ ] **7. Live, by Claude first:** a Slack message, a Gmail draft and a Calendar question, each up to the card, three times. Then
   Pradeep: click, then voice.
 
-Later: local models that see (Ollama), trick tests with orders inside a picture, Mural and Monday, background mode.
+Later: local models that see (Ollama), trick tests with orders inside a picture, Mural and Monday.
+**Background mode is dropped** (Pradeep, 25 December 2026: "i think live is good"): god mode works in front, where the user sees it.
 
 ## Accepted costs
 - An address can hide data in its path or host name. Queries are caught, paths are not.
