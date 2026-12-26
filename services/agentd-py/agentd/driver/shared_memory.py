@@ -4,18 +4,27 @@ To the user god mode is one assistant. Behind it are three models: the voice, wh
 things at once, the driver, which acts, and the screen operator. All of them read what was said
 and seen from here, so none asks for what another one was told or has just told the user.
 
-What was found on the screen is text of other people, so it always comes framed, as information."""
+What was found on the screen is text of other people, and what a chat answered is text of another
+conversation, so both always come framed, as information."""
 from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from agentd.chat.models import SCREEN_MARKER, ChatMessage, is_screen_message, is_voice_message
+from agentd.chat.models import (
+    SCREEN_MARKER,
+    ChatMessage,
+    is_chat_news,
+    is_chat_result,
+    is_screen_message,
+    is_voice_message,
+)
 from agentd.subagents.framing import frame
 from agentd.trust.invisible import scan_invisible
 
 SCREEN_KIND = "screen"
-_SCREEN_HEADER = f'kind="{SCREEN_KIND}"'
+CHAT_KIND = "chat"
+_FRAMED_HEADERS = tuple(f'kind="{kind}"' for kind in (SCREEN_KIND, CHAT_KIND))
 
 # For the voice, which has to answer within a second or two.
 _VOICE_CHARS = 16_000
@@ -51,13 +60,28 @@ def _found(message: ChatMessage, limit: int) -> str:
                  source="what you found on the user's screen")
 
 
+def _answered(message: ChatMessage, limit: int) -> str:
+    return frame("chat", CHAT_KIND, _clip(scan_invisible(message.content).text, limit),
+                 source="what you told the user about a chat that finished")
+
+
+def _entry(message: ChatMessage, limit: int) -> tuple[str, str]:
+    """Who said it, as the voice reads it, and the text, framed when others wrote it."""
+    if is_screen_message(message):
+        return "you, from the screen", _found(message, limit)
+    if is_chat_result(message):
+        return "you, from a chat", _answered(message, limit)
+    return "user" if message.role == "user" else "you", _clip(message.content, limit)
+
+
 def _is_narration(message: ChatMessage) -> bool:
     return message.metadata.get("voice") == "narration"
 
 
-def carries_screen_note(text: str) -> bool:
-    """The text holds something found on the screen: untrusted from the turn's first step."""
-    return "<<<agent-content " in text and _SCREEN_HEADER in text
+def carries_memory_note(text: str) -> bool:
+    """The text holds something found on the screen or answered by a chat: untrusted from the
+    turn's first step."""
+    return "<<<agent-content " in text and any(header in text for header in _FRAMED_HEADERS)
 
 
 def conversation_for_voice(messages: Sequence[ChatMessage]) -> list[dict[str, str]]:
@@ -69,10 +93,8 @@ def conversation_for_voice(messages: Sequence[ChatMessage]) -> list[dict[str, st
     for message in reversed([each for each in messages if _is_part(each)]):
         is_old = room <= 0
         limit = _VOICE_OLD_ENTRY_CHARS if is_old else _VOICE_ENTRY_CHARS
-        is_seen = is_screen_message(message)
-        text = _found(message, limit) if is_seen else _clip(message.content, limit)
-        entry = {"at": f"{message.timestamp:%H:%M}", "role": "you, from the screen" if is_seen
-                 else "user" if message.role == "user" else "you", "text": text}
+        role, text = _entry(message, limit)
+        entry = {"at": f"{message.timestamp:%H:%M}", "role": role, "text": text}
         if not is_old:
             room -= len(text)
             recent.append(entry)
@@ -86,21 +108,23 @@ def conversation_for_voice(messages: Sequence[ChatMessage]) -> list[dict[str, st
 
 def since_last_request(messages: Sequence[ChatMessage]) -> str:
     """For the driver, whose own history holds its requests and answers: what the voice said and
-    heard and what was found on the screen after its last request. "" when that is nothing.
+    heard, what was found on the screen and what the chats answered after its last request. "" when
+    that is nothing.
     It stays in the driver's history with the request it comes with."""
     last = max((at for at, each in enumerate(messages)
                 if each.role == "user" and not is_voice_message(each)), default=-1)
     lines: list[str] = []
     room = _BETWEEN_CHARS
     for message in reversed(messages[last + 1:]):
-        is_seen = is_screen_message(message)
         # A narration repeats an answer of the driver's own.
         if not _is_part(message) or _is_narration(message) or not (
-                is_seen or is_voice_message(message)):
+                is_screen_message(message) or is_chat_news(message)
+                or is_voice_message(message)):
             continue
-        line = (f"You found on the screen:\n{_found(message, _BETWEEN_ENTRY_CHARS)}" if is_seen
-                else f"{'User' if message.role == 'user' else 'You'}: "
-                     f"{_clip(message.content, _BETWEEN_ENTRY_CHARS)}")
+        role, text = _entry(message, _BETWEEN_ENTRY_CHARS)
+        line = (f"You found on the screen:\n{text}" if is_screen_message(message)
+                else f"You told the user about a chat:\n{text}" if is_chat_result(message)
+                else f"{role.capitalize()}: {text}")
         room -= len(line)
         if room < 0:
             break
@@ -115,5 +139,6 @@ def earlier_findings(messages: Sequence[ChatMessage], now: datetime) -> tuple[st
     return tuple(_found(each, _FINDING_CHARS) for each in found[-_FINDINGS:])
 
 
-def has_seen_screen(messages: Sequence[ChatMessage]) -> bool:
-    return any(is_screen_message(each) for each in messages)
+def holds_others_text(messages: Sequence[ChatMessage]) -> bool:
+    """Something found on the screen or answered by a chat is part of this conversation."""
+    return any(is_screen_message(each) or is_chat_result(each) for each in messages)

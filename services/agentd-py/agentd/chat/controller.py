@@ -80,6 +80,7 @@ from agentd.chat.models import (
     NoticeRecord,
     PendingGate,
     TurnOutcome,
+    is_chat_news,
     is_screen_message,
     is_voice_message,
 )
@@ -94,7 +95,12 @@ from agentd.chat.rewind import RewindStore
 from agentd.chat.todo_ledger import TodoLedger
 from agentd.chat.todo_source import TodoToolSource
 from agentd.chat.turn_control import ChatTurnControl
-from agentd.chat.voice_agent import VoiceAgent, VoiceContext, voice_history
+from agentd.chat.voice_agent import (
+    VoiceAgent,
+    VoiceAgentUnavailable,
+    VoiceContext,
+    voice_history,
+)
 from agentd.domain.models import (
     ApprovalOutcome,
     CommandDecision,
@@ -103,14 +109,21 @@ from agentd.domain.models import (
     McpToolDecision,
     ShellPolicy,
 )
+from agentd.driver.chat_news import (
+    NEWS_SYSTEM,
+    ChatNewsBody,
+    ChatStatus,
+    chats_for_voice,
+    news_message,
+)
 from agentd.driver.earlier_words import earlier_user_words
 from agentd.driver.prompts import SCREEN_ENDED_LINE, screen_running_line
 from agentd.driver.requests import HostRequests
 from agentd.driver.shared_memory import (
-    carries_screen_note,
+    carries_memory_note,
     conversation_for_voice,
     earlier_findings,
-    has_seen_screen,
+    holds_others_text,
     since_last_request,
 )
 from agentd.driver.tool_source import CONTENT_READS, SCREEN_STARTED, DriverToolSource
@@ -468,7 +481,7 @@ def turn_starts_tainted(plan_context: dict[str, object]) -> bool:
     return bool(plan_context.get("notice_turn")
                 or plan_context.get("untrusted_project_notes")
                 or carries_mentions(str(plan_context.get("goal") or ""))
-                or carries_screen_note(str(plan_context.get("goal") or ""))
+                or carries_memory_note(str(plan_context.get("goal") or ""))
                 or carries_driver_note(str(plan_context.get("goal") or "")))
 
 
@@ -752,6 +765,8 @@ class ChatController:
         self._voice_pending: OrderedDict[str, _VoiceDecisionEntry] = OrderedDict()
         # thread -> (reading, basis) of the last committed spoken task, until its message.
         self._voice_basis: dict[str, tuple[str, str]] = {}
+        # God mode only: how the chats it sent work to stand, as the app last reported it.
+        self._chats: list[ChatStatus] = []
         self._clock: Callable[[], float] = time.monotonic
 
     def _conversation_transport(self) -> tuple[object, str] | None:
@@ -830,7 +845,8 @@ class ChatController:
                      else voice_history(thread.messages)),
             progress=self._conversation.active_snapshot(thread_id),
             project=Path(self._workspace_path).name, model_override=voice_model,
-            screen=self._screen_for_voice(thread_id))
+            screen=self._screen_for_voice(thread_id),
+            chats=chats_for_voice(self._chats, datetime.now(UTC)))
         decision = await self._voice.decide(thread_id, ctx)
         decision_id = uuid4().hex
         self._voice_pending[decision_id] = _VoiceDecisionEntry(
@@ -909,10 +925,30 @@ class ChatController:
         answer_id = next((m.id for m in reversed(thread.messages if thread else [])
                           if m.role == "agent" and m.type == "text" and m.content.strip()
                           and not m.metadata.get("breadcrumb") and not is_voice_message(m)
-                          and not is_screen_message(m)), None)
+                          and not is_screen_message(m) and not is_chat_news(m)), None)
         self._save_voice_message(thread_id, ChatMessage(
             role="agent", content=spoken, metadata={"voice": "narration", "answer_id": answer_id}))
         return spoken
+
+    def note_chats(self, chats: list[ChatStatus]) -> None:
+        self._chats = chats
+
+    async def tell_news(self, thread_id: str, news: ChatNewsBody) -> str:
+        """What to say, unasked, about the chats god mode works through. It joins the
+        conversation, so a question about it later is answered from there."""
+        told = ""
+        if news.results:
+            try:
+                told = await self._voice.tell(thread_id, NEWS_SYSTEM, {
+                    "chats": [each.model_dump() for each in news.results]})
+            except VoiceAgentUnavailable as exc:
+                logger.warning("[driver] a finished chat is told without its result: %s", exc)
+        if told:
+            self._store.append_message(thread_id, news_message(told, holds_answer=True))
+        plain = " ".join(part for part in ("" if told else news.plain, news.others) if part)
+        if plain:
+            self._store.append_message(thread_id, news_message(plain, holds_answer=False))
+        return " ".join(part for part in (told, plain) if part)
 
     async def voice_vocabulary(self) -> list[str]:
         """Project words for Whisper; the snapshot parse runs off the event loop."""
@@ -2916,7 +2952,7 @@ class ChatController:
         replayed history, or folded into the compaction summary once that history was
         evicted."""
         thread = self._store.get_thread(thread_id)
-        if thread is not None and has_seen_screen(thread.messages):
+        if thread is not None and holds_others_text(thread.messages):
             return True  # it comes with the next request (since_last_request)
         history = (thread.controller_conversation_history if thread is not None else None) or []
         if any(entry.get("role") == "tool_result" and entry.get("tool") in CONTENT_READS

@@ -767,7 +767,7 @@ else {
       const projects=()=>driverProjects({recents:registry.list(),hostOf:id=>pool.get(id),isDriver,woken:id=>pool.resumed(id)});
       const feed=new GodModeFeed({projects,admission:project=>bridge.admission(project),now:Date.now});
       enableGodMode({isDriver,handle:(op,args)=>bridge.handle(op,args),
-        observe:(op,args,ok)=>{feed.noteOp(op,args);godMode?.observed(op,ok);}});
+        observe:(op,args,ok)=>{feed.noteOp(op,args);godMode?.observed(op,ok,args.chat_id);}});
       stripWindow=new StripWindow({
         create:()=>panelNative(new BrowserWindow(panelOptions({...WINDOW_SECURITY,preload:join(__dirname,"preload.cjs"),session:session.fromPartition("persist:crucible-desktop"),devTools:!app.isPackaged}))),
         control:screenOfDriver,

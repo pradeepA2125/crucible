@@ -21,6 +21,8 @@ export interface FeedThread {
   threadId: string; title: string; turnActive: boolean; pendingGates: number; gateKinds: string[];
   turnStartedAt: string | null; doing: string;
   lastTurn: { outcome: TurnOutcome; endedAt: string; turnKind: TurnKind | null } | null; updatedAt: string;
+  /** God mode sent the chat's newest request, so it owes the user the outcome. */
+  driven: boolean;
 }
 /** `threads: null` means the project has never been looked at (a paused project, usually). */
 export interface ProjectFeed { id: string; name: string; paused: boolean; readOnly: string; threads: FeedThread[] | null }

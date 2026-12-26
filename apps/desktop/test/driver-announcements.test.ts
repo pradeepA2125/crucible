@@ -5,14 +5,14 @@ import type { FeedThread, ProjectFeed } from "../src/god-mode-protocol.js";
 const A = "a".repeat(64), B = "b".repeat(64);
 const chat = (patch: Partial<FeedThread> = {}): FeedThread => ({ threadId: "chat-00000000000a", title: "Hero scene rewrite",
   turnActive: false, pendingGates: 0, gateKinds: [], turnStartedAt: null, doing: "", lastTurn: null,
-  updatedAt: "2026-11-16T09:00:00Z", ...patch });
+  updatedAt: "2026-11-16T09:00:00Z", driven: false, ...patch });
 const ended = (endedAt: string, outcome: "completed" | "failed" | "stopped" | "provider_stopped" = "completed",
   turnKind: "user" | "continuation" | "notice" | null = "user") => ({ outcome, endedAt, turnKind });
 const project = (threads: FeedThread[] | null, patch: Partial<ProjectFeed> = {}): ProjectFeed =>
   ({ id: A, name: "crucible", paused: false, readOnly: "", threads, ...patch });
 const event = (patch: Partial<AnnouncementEvent> = {}): AnnouncementEvent => ({ projectId: A, projectName: "crucible",
   threadId: "chat-00000000000a", title: "Hero scene rewrite", kind: "completed", gateKind: null,
-  endedAt: "2026-11-16T09:05:00Z", seenAt: 0, ...patch });
+  endedAt: "2026-11-16T09:05:00Z", seenAt: 0, driven: false, ...patch });
 
 describe("AnnouncementDetector", () => {
   it("the first read is baseline", () => {

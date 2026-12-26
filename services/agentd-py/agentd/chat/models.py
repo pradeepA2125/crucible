@@ -91,6 +91,17 @@ def is_screen_message(message: ChatMessage) -> bool:
     return "screen_task" in message.metadata
 
 
+def is_chat_news(message: ChatMessage) -> bool:
+    """What god mode told the user about a chat, unasked (driver/chat_news.py)."""
+    return "chat_news" in message.metadata
+
+
+def is_chat_result(message: ChatMessage) -> bool:
+    """News that retells what a chat answered: text of another conversation, so every model
+    gets it framed."""
+    return message.metadata.get("chat_news") == "result"
+
+
 class AgentRecord(BaseModel):
     """One sub-agent (spec §3.1) — a `chat_agents` row. v2 makes it a durable record that
     can run more than once (activations), so the model history and the definition it was

@@ -10,7 +10,7 @@ import { JsonState } from "../src/store.js";
 
 const P1 = "1".repeat(64), P2 = "2".repeat(64);
 const thread = (patch: Partial<FeedThread>): FeedThread => ({ threadId: "chat-000000000001", title: "t", turnActive: false, pendingGates: 0,
-  gateKinds: [], turnStartedAt: null, doing: "", lastTurn: null, updatedAt: "2026-11-15T09:00:00Z", ...patch });
+  gateKinds: [], turnStartedAt: null, doing: "", lastTurn: null, updatedAt: "2026-11-15T09:00:00Z", driven: false, ...patch });
 const FEED: ProjectFeed[] = [
   { id: P1, name: "crucible", paused: false, readOnly: "", threads: [thread({ threadId: "chat-00000000000a" }),
     thread({ threadId: "chat-00000000000b", pendingGates: 1, gateKinds: ["command"] })] },
@@ -33,7 +33,7 @@ function fixture(patch: { setUp?: boolean; running?: boolean } = {}) {
   let busy = false, clock = 0, liveStep: unknown = null, screenTask: unknown = null;
   const ports: GodModeSessionPorts = {
     view: { mode: () => mode, show: vi.fn(async next => { mode = next; }), hide: vi.fn(() => { mode = "off"; }), post: vi.fn(payload => { overlay.push(payload); }) },
-    feed: { poll: vi.fn(async () => FEED), discussed: vi.fn(() => null), reset: vi.fn() },
+    feed: { poll: vi.fn(async () => FEED), discussed: vi.fn(() => null), reset: vi.fn(), answer: vi.fn(async (): Promise<{ request: string; answer: string } | undefined> => ({ request: "review it", answer: "Three gaps." })) },
     driver: () => driver as never, keep: vi.fn(), endVoice: vi.fn(), endViewVoice: vi.fn(),
     openChat: vi.fn(async () => {}), openProjectPicker: vi.fn(async () => {}), openSettings: vi.fn(),
     postWindow: vi.fn(payload => { window.push(payload); }),
@@ -461,6 +461,114 @@ describe("announcements (god mode plan 6)", () => {
     await expect(h.session.command("godMode/openTile", { projectId: P1 })).rejects.toThrow();
     await h.session.command("godMode/quiet", { quiet: false });
     expect(h.states().at(-1)).toMatchObject({ notice: "crucible is not set up yet." });
+  });
+});
+
+describe("news from the chats god mode sent work to", () => {
+  const A = "chat-00000000000a";
+  const doneAt = "2026-12-26T08:10:27Z";
+  const working = thread({ threadId: A, title: "Review", driven: true, turnActive: true, turnStartedAt: "2026-12-26T08:06:29Z" });
+  const done = thread({ threadId: A, title: "Review", driven: true, lastTurn: { outcome: "completed", endedAt: doneAt, turnKind: "user" } });
+  const feedOf = (...threads: FeedThread[]): ProjectFeed[] => [{ id: P1, name: "orchard", paused: false, readOnly: "", threads }];
+  async function entered(told: { status: number; body: unknown } = { status: 200, body: { say: "The review is done: three gaps." } }) {
+    const h = fixture();
+    let current = feedOf(working);
+    (h.ports.feed.poll as ReturnType<typeof vi.fn>).mockImplementation(async () => current);
+    const other = h.driver.request.getMockImplementation()!;
+    (h.driver.request as ReturnType<typeof vi.fn>).mockImplementation(async (method: string, path: string) =>
+      path === "/v1/driver/news" ? told : path === "/v1/driver/chats" ? { status: 200, body: {} } : other(method, path));
+    await h.session.enter();
+    const posted = (path: string) => (h.driver.request as ReturnType<typeof vi.fn>).mock.calls.filter(call => call[1] === path).map(call => call[2].body);
+    return { ...h, posted, show: async (next: ProjectFeed[], at: number) => { h.at(at); current = next; await h.session.refresh(); } };
+  }
+  const said = (h: { ports: GodModeSessionPorts }) => (h.ports.say as ReturnType<typeof vi.fn>).mock.calls.map(call => call[0]);
+
+  it("says what came out, also while that chat is on screen", async () => {
+    const h = await entered();
+    await h.session.command("godMode/openTile", { projectId: P1 });
+    (h.ports.onScreen as ReturnType<typeof vi.fn>).mockReturnValue({ projectId: P1, threadId: A });
+    await h.show(feedOf(done), 0);
+    await h.show(feedOf(done), 3000);
+    await vi.waitFor(() => expect(said(h)).toEqual(["The review is done: three gaps."]));
+    expect(h.posted("/v1/driver/news")).toEqual([{ results: [{ project: "orchard", title: "Review", request: "review it", answer: "Three gaps." }],
+      plain: 'orchard finished "Review".', others: "" }]);
+    await h.show(feedOf(done), 6000);
+    expect(said(h)).toHaveLength(1);
+  });
+
+  it("waits until nobody talks, however long that takes", async () => {
+    const h = await entered();
+    await h.session.command("godMode/quiet", { quiet: false });
+    await h.show(feedOf(done), 0);
+    await h.show(feedOf(done), 900_000);
+    expect(said(h)).toEqual([]);
+    await h.session.command("godMode/quiet", { quiet: true });
+    await vi.waitFor(() => expect(said(h)).toEqual(["The review is done: three gaps."]));
+  });
+
+  it("keeps what it was about to say when the user starts talking meanwhile", async () => {
+    const h = await entered();
+    let release!: () => void;
+    (h.ports.feed.answer as ReturnType<typeof vi.fn>).mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ request: "r", answer: "a" }); }));
+    await h.show(feedOf(done), 0);
+    await h.show(feedOf(done), 3000);
+    await h.session.command("godMode/quiet", { quiet: false });
+    release();
+    await vi.waitFor(() => expect(h.posted("/v1/driver/news")).toHaveLength(1));
+    await h.session.refresh();
+    expect(said(h)).toEqual([]);
+    await h.session.command("godMode/quiet", { quiet: true });
+    expect(said(h)).toEqual(["The review is done: three gaps."]);
+  });
+
+  it("without the driver's words, or without the answer, it still says that it is done", async () => {
+    const broken = await entered({ status: 500, body: {} });
+    await broken.show(feedOf(done), 0);
+    await broken.show(feedOf(done), 3000);
+    await vi.waitFor(() => expect(said(broken)).toEqual(['orchard finished "Review".']));
+    const unread = await entered();
+    (unread.ports.feed.answer as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    await unread.show(feedOf(done), 0);
+    await unread.show(feedOf(done), 3000);
+    await vi.waitFor(() => expect(unread.posted("/v1/driver/news")).toEqual([{ results: [], plain: "", others: 'orchard finished "Review".' }]));
+  });
+
+  it("is not told again when the user asked and the driver looked it up", async () => {
+    const h = await entered();
+    h.work(true);
+    await h.show(feedOf(done), 0);
+    h.session.observed("chat_summary", true, A);
+    h.work(false);
+    await h.show(feedOf(done), 3000);
+    await h.show(feedOf(done), 6000);
+    expect(said(h)).toEqual([]);
+    expect(h.posted("/v1/driver/news")).toEqual([]);
+  });
+
+  it("after 'be quiet' it says nothing but remembers", async () => {
+    const h = await entered();
+    h.session.setAnnouncements(false);
+    await h.show(feedOf(done), 0);
+    await vi.waitFor(() => expect(h.posted("/v1/driver/news")).toEqual([{ results: [], plain: "", others: 'orchard finished "Review".' }]));
+    await h.show(feedOf(done), 3000);
+    expect(said(h)).toEqual([]);
+  });
+
+  it("a card is said at once and remembered", async () => {
+    const h = await entered();
+    const waiting = { ...working, pendingGates: 1, gateKinds: ["command"] };
+    await h.show(feedOf(waiting), 0);
+    await h.show(feedOf(waiting), 3000);
+    expect(said(h)).toEqual(['orchard is waiting on a command card in "Review".']);
+    expect(h.posted("/v1/driver/news")).toEqual([{ results: [], plain: "", others: 'orchard is waiting on a command card in "Review".' }]);
+  });
+
+  it("tells the driver how its chats stand whenever that changes", async () => {
+    const h = await entered();
+    await h.session.refresh();
+    expect(h.posted("/v1/driver/chats")).toEqual([{ chats: [{ project: "orchard", title: "Review", state: "working", since: "2026-12-26T08:06:29Z" }] }]);
+    await h.show(feedOf(done, thread({ threadId: "chat-00000000000c", title: "Mine" })), 0);
+    expect(h.posted("/v1/driver/chats").at(-1)).toEqual({ chats: [{ project: "orchard", title: "Review", state: "completed", since: doneAt }] });
   });
 });
 

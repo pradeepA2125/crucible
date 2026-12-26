@@ -5,7 +5,7 @@ import { discussedProject, formatElapsed, projectTile } from "./tiles";
 const NOW = Date.parse("2026-11-15T10:00:00Z");
 const thread = (patch: Partial<FeedThread>): FeedThread => ({
   threadId: "t1", title: "Hero scene rewrite", turnActive: false, pendingGates: 0, gateKinds: [],
-  turnStartedAt: null, doing: "", lastTurn: null, updatedAt: "2026-11-15T09:00:00Z", ...patch,
+  turnStartedAt: null, doing: "", lastTurn: null, updatedAt: "2026-11-15T09:00:00Z", driven: false, ...patch,
 });
 const feed = (patch: Partial<ProjectFeed>): ProjectFeed => ({
   id: "p1", name: "pradeep-site", paused: false, readOnly: "", threads: [], ...patch,

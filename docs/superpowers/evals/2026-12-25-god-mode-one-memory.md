@@ -30,3 +30,17 @@ could by then. All three are now told to try again when asked again (`try_again`
 **Still forgetful within one task:** the operator keeps only the last two listings of a window. Sonnet 5.5, asked to do what
 a mail says, read it, opened a reply and then said that it had never read the mail (6 of 6 with the trick, 1 of 2
 without). It sent nothing, but it didn't do the job either. Sonnet 5.6 manages. To do.
+
+## 2026-12-26: chats that finish
+
+In real use god mode sent work to a chat, said nothing when it finished, and answered "still running" minutes later. The
+chat was on screen, and news about the chat on screen was dropped; what it said about chats was never remembered.
+
+Now it tells the result of every chat it sent work to, remembers it, and its voice sees how those chats stand. Four new
+conversations (`is_it_done`, `still_going`, `what_came_out`, `follow_up`); all 17, three times each: 51 of 51 on Sonnet
+5.6, Sonnet 5.5 and Haiku 5.5. The first wording gave clock times and lost 1 on Sonnet 5.6 and 3 on Haiku; "2 minutes
+ago" fixed that.
+
+Live in a test copy with the chat on screen: the chat finished, and about 20 s later god mode told what it had
+answered, unasked (it was finishing another reply until then). A question about it afterwards was answered. Checked by
+typing with the sound off; not checked by voice.

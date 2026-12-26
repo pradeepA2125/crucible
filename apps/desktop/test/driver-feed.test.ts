@@ -21,7 +21,7 @@ describe("GodModeFeed", () => {
     expect(a.wake).not.toHaveBeenCalled();
     expect(row).toEqual({ id: "a", name: "crucible", paused: false, readOnly: "", threads: [{
       threadId: "chat-000000000001", title: "Voice latency fix", turnActive: true, pendingGates: 0, gateKinds: [],
-      turnStartedAt: "2026-11-15T09:58:00Z", doing: "Running tests", lastTurn: null, updatedAt: "2026-11-15T09:59:00Z" }] });
+      turnStartedAt: "2026-11-15T09:58:00Z", doing: "Running tests", lastTurn: null, updatedAt: "2026-11-15T09:59:00Z", driven: false }] });
   });
 
   it("reads the last turn's outcome and the cards that are waiting", async () => {

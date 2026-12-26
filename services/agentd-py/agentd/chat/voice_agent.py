@@ -18,7 +18,7 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from agentd.chat.conversation import TransportSource
@@ -46,6 +46,9 @@ _SAY_MAX_CHARS = 400
 # where an 8 s limit failed turns that would have been answered. The desktop host gives up
 # at 15 s, so this stays under it.
 VOICE_DECIDE_TIMEOUT_SEC = 12.0
+# The app gives up on the news route after 15 s: past that it says its own sentence, and this one
+# would be remembered without having been said.
+_TELL_TIMEOUT_SEC = 12.0
 _BASIS_MAX_CHARS = 2000
 VOICE_WHICH_CHANGE_TEXT = "Which change should I make?"
 # Words that only point at something said earlier ("do it", "yeah, go ahead", "yes please").
@@ -164,6 +167,8 @@ class VoiceContext:
     model_override: str = ""  # the user's voice model choice for this provider, "" = automatic
     # God mode only: how the screen task stands (driver/voice_screen.py). "" elsewhere.
     screen: str = ""
+    # God mode only: how the chats it sent work to stand (driver/chat_news.py).
+    chats: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -410,6 +415,8 @@ class VoiceAgent:
             "project": ctx.project}
         if ctx.screen:
             payload["screen"] = ctx.screen
+        if ctx.chats:
+            payload["chats"] = ctx.chats
         if ctx.final_call:
             payload["instruction"] = _FINAL_CALL_INSTRUCTION
         for attempt in range(2):
@@ -430,13 +437,22 @@ class VoiceAgent:
 
     async def narrate(self, thread_id: str, heard: str, answer: str,
                       model_override: str = "") -> str:
-        timeout = _timeout("CRUCIBLE_VOICE_NARRATE_TIMEOUT_SEC", 15.0)
+        return await self._retell(
+            thread_id, _NARRATE_SYSTEM, {"heard": heard, "answer": answer[:_NARRATE_INPUT_CHARS]},
+            model_override)
+
+    async def tell(self, thread_id: str, system: str, payload: dict[str, object]) -> str:
+        """Spoken sentences for something the user did not just ask about."""
+        return await self._retell(thread_id, system, payload, "", _TELL_TIMEOUT_SEC)
+
+    async def _retell(self, thread_id: str, system: str, payload: dict[str, object],
+                      model_override: str, longest: float = 15.0) -> str:
+        timeout = min(longest, _timeout("CRUCIBLE_VOICE_NARRATE_TIMEOUT_SEC", 15.0))
         started = time.monotonic()
         try:
             raw, _ = await asyncio.wait_for(self._call(
-                thread_id, "generate_text", model_override, system_instructions=_NARRATE_SYSTEM,
-                user_payload={"heard": heard, "answer": answer[:_NARRATE_INPUT_CHARS]}),
-                timeout)
+                thread_id, "generate_text", model_override, system_instructions=system,
+                user_payload=payload), timeout)
         except TimeoutError as exc:
             logger.warning("[voice] narrate timed out after %.1fs", timeout)
             raise VoiceAgentUnavailable(
@@ -444,6 +460,6 @@ class VoiceAgent:
         spoken = raw.strip() if isinstance(raw, str) else ""
         if not spoken:
             raise VoiceAgentUnavailable("the voice model returned nothing to say")
-        logger.info("[voice] narrate ms=%d answer_chars=%d said=%r",
-                    (time.monotonic() - started) * 1000, len(answer), _clip(spoken))
+        logger.info("[voice] narrate ms=%d said=%r",
+                    (time.monotonic() - started) * 1000, _clip(spoken))
         return spoken

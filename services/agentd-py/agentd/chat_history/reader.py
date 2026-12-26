@@ -186,6 +186,18 @@ def summarize_chat(thread: ChatThread, *, anchor_md: str | None,
     return "\n\n".join(sections) or "This chat has no messages yet."
 
 
+def last_answer(thread: ChatThread) -> tuple[str, str]:
+    """The user's newest request and what the agent finally answered to it, in full; ""
+    for an answer that isn't there."""
+    at = max((index for index, message in readable_messages(thread) if message.role == "user"),
+             default=-1)
+    if at < 0:
+        return "", ""
+    answer = next((message.content for index, message in reversed(readable_messages(thread))
+                   if index > at and message.role == "agent"), "")
+    return thread.messages[at].content, answer
+
+
 def _snippet(text: str, term: str) -> str:
     flat = one_line(text)
     found = flat.casefold().find(term)

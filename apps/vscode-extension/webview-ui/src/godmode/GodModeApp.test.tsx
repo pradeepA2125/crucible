@@ -6,7 +6,7 @@ import { GodModeApp } from "./GodModeApp";
 const PROJECT = "a".repeat(64);
 const FEED: ProjectFeed = { id: PROJECT, name: "crucible", paused: false, readOnly: "", threads: [{
   threadId: "t1", title: "Voice latency fix", turnActive: false, pendingGates: 0, gateKinds: [], turnStartedAt: null, doing: "",
-  lastTurn: { outcome: "completed", endedAt: "2026-11-15T09:00:00Z", turnKind: "user" }, updatedAt: "2026-11-15T09:00:00Z" }] };
+  lastTurn: { outcome: "completed", endedAt: "2026-11-15T09:00:00Z", turnKind: "user" }, updatedAt: "2026-11-15T09:00:00Z", driven: false }] };
 const state = (patch: Partial<GodModeState> = {}): GodModeState & { type: string } => ({ type: "godMode/state", mode: "stage",
   driverThreadId: "driver-1", unavailable: "", projects: [FEED], discussed: null, notice: "", busy: false, step: "", screenTask: false, announcements: true, microphone: "open", ...patch });
 const receive = (data: unknown) => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });

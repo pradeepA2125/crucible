@@ -26,7 +26,7 @@ function feedThread(raw: Record<string, unknown>): FeedThread | undefined {
     turnStartedAt: text(raw.turn_started_at) || null, doing: text(raw.doing),
     lastTurn: outcome && text(last.ended_at)
       ? { outcome, endedAt: text(last.ended_at), turnKind: KINDS.find(kind => kind === last.turn_kind) ?? null } : null,
-    updatedAt: text(raw.updated_at),
+    updatedAt: text(raw.updated_at), driven: raw.driven === true,
   };
 }
 
@@ -56,6 +56,17 @@ export class GodModeFeed {
       return { id: project.id, name: project.name, paused: !running, readOnly: this.reasons.get(project.id) ?? "",
         threads: this.seen.get(project.id) ?? null };
     }));
+  }
+
+  /** What a chat finally answered to its newest request, or undefined when it can't be read. */
+  async answer(projectId: string, threadId: string): Promise<{ request: string; answer: string } | undefined> {
+    const project = this.deps.projects().find(each => each.id === projectId);
+    if (!project?.running()) return undefined;
+    try {
+      const reply = await project.request("GET", `/v1/chat/threads/${encodeURIComponent(threadId)}/summary`);
+      const body = record(reply.body), answer = text(body.answer).trim();
+      return reply.status === 200 && answer ? { request: text(body.request), answer } : undefined;
+    } catch { return undefined; }
   }
 
   /** The driver did something in a project: that project is the one being discussed. */

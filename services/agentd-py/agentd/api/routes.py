@@ -1655,6 +1655,8 @@ def build_router(
                     summary["last_turn"] = None  # no outcome yet; turn_active says the rest
                 summary["turn_started_at"] = snapshot.get("started_at") if snapshot else None
                 summary["doing"] = activity_line(snapshot)
+                # God mode sent the newest request: it owes the user the outcome.
+                summary["driven"] = t.thread_id in getattr(_chat_agent, "_driven", ())
                 summaries.append(summary)
             return {"threads": summaries}
 
@@ -1701,6 +1703,7 @@ def build_router(
             from agentd.chat_history.reader import (
                 chat_state,
                 finished_outcome,
+                last_answer,
                 state_label,
                 summarize_chat,
             )
@@ -1708,8 +1711,9 @@ def build_router(
             agent = _history_agent()
             thread = _own_chat(agent, thread_id)
             state, gate_kinds = chat_state(thread, agent._active_turns.keys())
+            request, answer = last_answer(thread)
             return {
-                "title": thread.title,
+                "title": thread.title, "request": request, "answer": answer,
                 "state_label": state_label(state, gate_kinds, finished_outcome(thread)),
                 "text": summarize_chat(
                     thread, anchor_md=agent._memory_harness.anchor_markdown(thread_id),

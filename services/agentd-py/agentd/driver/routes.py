@@ -3,14 +3,24 @@ asks for the reserved conversation. Every route is a POST: taking requests and c
 thread change state, and a GET must never write (backend auth spec §4)."""
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Protocol
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from agentd.chat.storage import ChatThreadStore
+from agentd.driver.chat_news import ChatNewsBody, ChatStatus, ChatStatusBody
 from agentd.driver.requests import AlreadyAnswered, HostRequests, UnknownRequest
 from agentd.driver.thread import driver_thread_id, reset_driver_thread
 from agentd.screen.gate import PauseReason
 from agentd.screen.tasks import ScreenTasks
+
+
+class NewsTeller(Protocol):
+    def note_chats(self, chats: list[ChatStatus]) -> None: ...
+
+    async def tell_news(self, thread_id: str, news: ChatNewsBody) -> str: ...
 
 
 class _PauseBody(BaseModel):
@@ -73,10 +83,26 @@ def _add_screen_routes(router: APIRouter, tasks: ScreenTasks) -> None:
         return {}
 
 
+def _add_news_routes(router: APIRouter, teller: NewsTeller, thread_id: Callable[[], str]) -> None:
+    """What the app sees happen in the projects' chats."""
+
+    @router.post("/news")
+    async def tell_news(body: ChatNewsBody) -> dict[str, str]:
+        """The words for it, which are remembered as said."""
+        return {"say": await teller.tell_news(thread_id(), body)}
+
+    @router.post("/chats")
+    async def note_chats(body: ChatStatusBody) -> dict[str, object]:
+        """How the chats god mode sent work to stand now."""
+        teller.note_chats(body.chats)
+        return {}
+
+
 def build_driver_router(requests: HostRequests, store: ChatThreadStore,
                         workspace: str, *,
                         screen_requests: HostRequests | None = None,
-                        screen_tasks: ScreenTasks | None = None) -> APIRouter:
+                        screen_tasks: ScreenTasks | None = None,
+                        teller: NewsTeller | None = None) -> APIRouter:
     router = APIRouter(prefix="/v1/driver")
     _add_request_routes(router, requests, "/requests")
     if screen_requests is not None:
@@ -85,6 +111,9 @@ def build_driver_router(requests: HostRequests, store: ChatThreadStore,
 
     if screen_tasks is not None:
         _add_screen_routes(router, screen_tasks)
+
+    if teller is not None:
+        _add_news_routes(router, teller, lambda: driver_thread_id(store, workspace))
 
     @router.post("/thread")
     async def current_thread() -> dict[str, str]:

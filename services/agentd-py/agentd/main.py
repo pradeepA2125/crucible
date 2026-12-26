@@ -471,7 +471,7 @@ if _driver_requests is not None:
     app.include_router(build_driver_router(
         _driver_requests, _chat_thread_store, _chat_workspace_path,
         screen_requests=getattr(_chat_agent, "screen_requests", None),
-        screen_tasks=getattr(_chat_agent, "screen_tasks", None)))
+        screen_tasks=getattr(_chat_agent, "screen_tasks", None), teller=_chat_agent))
 
 _screen_tasks = getattr(_chat_agent, "screen_tasks", None)
 if _screen_tasks is not None:

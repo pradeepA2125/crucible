@@ -6,7 +6,7 @@ import type { VoiceThread } from "./voice/host.js";
 import type { BackendReply, RequestOptions } from "./driver/bridge.js";
 import { stepText, type DriverStep } from "./driver/steps.js";
 import { pickTileThread, type GodModeChoices, type GodModeHistoryMessage, type ProjectFeed } from "./god-mode-protocol.js";
-import { ANNOUNCE_BATCH_MS, ANNOUNCE_MAX_AGE_MS, AnnouncementDetector, announcementText, stillTrue,
+import { ANNOUNCE_BATCH_MS, ANNOUNCE_MAX_AGE_MS, AnnouncementDetector, announcementText, drivenChats, stillTrue,
   type AnnouncementEvent } from "./driver/announcements.js";
 
 export interface DriverHostPort {
@@ -23,7 +23,9 @@ export interface DriverHostPort {
 }
 export interface GodModeSessionPorts {
   view: { mode(): "off" | "stage" | "bar"; show(mode: "stage" | "bar"): Promise<void>; hide(): void; post(payload: Record<string, unknown>): void };
-  feed: { poll(): Promise<ProjectFeed[]>; discussed(): string | null; reset(): void };
+  feed: { poll(): Promise<ProjectFeed[]>; discussed(): string | null; reset(): void;
+    /** What a chat finally answered; undefined when it can't be read. */
+    answer(projectId: string, threadId: string): Promise<{ request: string; answer: string } | undefined> };
   driver(): DriverHostPort | undefined;
   /** Keep god mode's backend from being paused for idleness while god mode is on. */
   keep(on: boolean): void;
@@ -58,6 +60,8 @@ const STARTING = "God mode is starting.";
 const STOPPED = "God mode's backend stopped. Leave God mode and enter again to restart it.";
 const NOT_SET_UP = "God mode needs its own provider. Choose God mode to set it up.";
 const FEED_MS = 2000;
+/** The news route's limits; three spoken results are as many as anyone can follow. */
+const ANSWER_MAX = 16_000, RESULTS_MAX = 3;
 const sentence = (error: unknown, fallback: string): string => (error instanceof Error && error.message ? error.message : fallback);
 
 /** The chat a tile opens: the same rule the tile's words come from. */
@@ -90,6 +94,12 @@ export class GodModeSession {
   /** The overlay's report: the user is not speaking and no typed request waits. */
   private overlayQuiet = true;
   private announced = 0;
+  /** The words for what happened are being fetched; what happens meanwhile waits its turn. */
+  private isWording = false;
+  /** Worded news not said yet: somebody began to talk meanwhile. */
+  private news = "";
+  /** The chat states the driver was last told, as sent. */
+  private toldChats = "";
   // Screen tasks (god mode eyes plan 1): the driver works on the Mac while the talk goes on.
   /** `/live` was read once since entering: a task that had ended by that first
    *  read is old news. */
@@ -189,20 +199,25 @@ export class GodModeSession {
 
   private forgetAnnouncements(): void {
     this.detector.reset(); this.queued.clear(); this.firstQueuedAt = undefined;
-    this.announcing = true; this.overlayQuiet = true;
+    this.announcing = true; this.overlayQuiet = true; this.isWording = false; this.news = ""; this.toldChats = "";
   }
 
   /** "Be quiet" and "speak up again" (the driver's set_announcements). False when god mode is off. */
   setAnnouncements(on: boolean): boolean {
     if (this.mode() === "off") return false;
     this.announcing = on;
-    if (!on) { this.queued.clear(); this.firstQueuedAt = undefined; }
+    if (!on) { this.queued.clear(); this.firstQueuedAt = undefined; this.news = ""; }
     this.publish();
     return true;
   }
 
   private queue(events: AnnouncementEvent[]): void {
-    if (!this.announcing) return;
+    if (!this.announcing) {
+      // "Be quiet" is about speaking: asked later, god mode still knows.
+      const driven = events.filter(event => event.driven);
+      if (driven.length) void this.worded([], announcementText(driven));
+      return;
+    }
     for (const event of events) {
       // A newer outcome for a chat replaces the older; a card and an outcome are two parts.
       this.queued.set(`${event.threadId}|${event.kind === "card" ? "card" : "outcome"}`, event);
@@ -226,14 +241,75 @@ export class GodModeSession {
       this.speak(summary);
       return;
     }
-    if (!this.queued.size || this.firstQueuedAt === undefined) return;
+    if (this.news) {
+      const news = this.news;
+      this.news = "";
+      this.speak(news);
+      return;
+    }
+    if (this.isWording || !this.queued.size || this.firstQueuedAt === undefined) return;
     const now = this.ports.now();
     if (now - this.firstQueuedAt < ANNOUNCE_BATCH_MS) return;
     const feeds = this.projects ?? [], screen = this.mode() === "bar" ? this.ports.onScreen() : null;
-    const items = [...this.queued.values()].filter(event => stillTrue(event, feeds) && now - event.seenAt <= ANNOUNCE_MAX_AGE_MS &&
-      !(screen && event.projectId === screen.projectId && event.threadId === screen.threadId));
+    // A chat god mode sent work to is told about however late it is and even when it is on screen:
+    // the user is waiting to hear it from god mode. The others are news only while they are new.
+    const items = [...this.queued.values()].filter(event => stillTrue(event, feeds) && (event.driven || (now - event.seenAt <= ANNOUNCE_MAX_AGE_MS &&
+      !(screen && event.projectId === screen.projectId && event.threadId === screen.threadId))));
     this.queued.clear(); this.firstQueuedAt = undefined;
-    if (items.length) this.speak(announcementText(items));
+    if (!items.length) return;
+    const finished = items.filter(event => event.driven && event.kind === "completed");
+    if (finished.length) { void this.tell(finished, items.filter(event => !finished.includes(event))); return; }
+    const text = announcementText(items);
+    this.speak(text);
+    void this.worded([], text);
+  }
+
+  /** Put what happened into words, have them remembered, and say them once it is quiet. */
+  private async tell(finished: AnnouncementEvent[], others: AnnouncementEvent[]): Promise<void> {
+    const epoch = this.epoch;
+    this.isWording = true;
+    const said = await this.worded(finished, announcementText(others));
+    if (epoch !== this.epoch || this.mode() === "off") return;
+    this.isWording = false;
+    if (!this.announcing) return;
+    this.news = said;
+    this.flush();
+  }
+
+  /** The driver backend's words for it, kept in god mode's conversation; the app's own sentence
+   *  when that backend can't be reached. Never rejects. */
+  private async worded(finished: AnnouncementEvent[], others: string): Promise<string> {
+    const retold: AnnouncementEvent[] = [], results: Record<string, string>[] = [];
+    for (const event of finished.slice(0, RESULTS_MAX)) {
+      const found = await this.ports.feed.answer(event.projectId, event.threadId);
+      if (!found) continue;
+      retold.push(event);
+      results.push({ project: event.projectName.slice(0, 200), title: event.title.slice(0, 300),
+        request: found.request.slice(0, ANSWER_MAX), answer: found.answer.slice(0, ANSWER_MAX) });
+    }
+    const plain = announcementText(retold);
+    // One it could not read, or one too many, is told without its result.
+    const rest = [announcementText(finished.filter(event => !retold.includes(event))), others].filter(Boolean).join(" ");
+    try {
+      const driver = this.ports.driver();
+      if (!driver?.backendRunning()) throw new Error("God mode's backend is not running.");
+      const reply = await driver.request("POST", "/v1/driver/news", { body: { results, plain, others: rest } });
+      const say = (reply.body as { say?: unknown } | null)?.say;
+      if (reply.status !== 200 || typeof say !== "string" || !say) throw new Error(`the backend answered ${reply.status}`);
+      return say;
+    } catch (error) {
+      this.ports.log(`[god mode] news was told without the driver: ${sentence(error, "unknown")}\n`);
+      return [plain, rest].filter(Boolean).join(" ");
+    }
+  }
+
+  /** Keep the driver's picture of the chats it sent work to current. */
+  private async reportChats(driver: DriverHostPort, projects: ProjectFeed[]): Promise<void> {
+    const chats = drivenChats(projects), key = JSON.stringify(chats);
+    if (key === this.toldChats) return;
+    try {
+      if ((await driver.request("POST", "/v1/driver/chats", { body: { chats } })).status === 200) this.toldChats = key;
+    } catch { /* the next read tries again */ }
   }
 
   private speak(text: string): void {
@@ -272,12 +348,15 @@ export class GodModeSession {
     let driverThreadId: string | null = null, unavailable = "", busy = false, step = "", isOnScreen = false;
     /** Undefined while `/live` was not read. */
     let task: ScreenTask | null | undefined;
+    // A backend started anew knows nothing of the chats.
+    if (!driver?.backendRunning()) this.toldChats = "";
     if (!driver) unavailable = "God mode is not available in this app.";
     else if (!driver.backendRunning()) unavailable = this.waking ? STARTING : this.stuck || (this.ran ? STOPPED : STARTING);
     else {
       this.ran = true;
       try { driverThreadId = await driver.driverThreadId(); this.stuck = ""; }
       catch (error) { unavailable = sentence(error, "God mode's conversation is unavailable."); }
+      if (fresh) await this.reportChats(driver, fresh);
       if (driverThreadId) {
         try {
           const live = await driver.request("GET", `/v1/chat/threads/${encodeURIComponent(driverThreadId)}/live`);
@@ -308,8 +387,10 @@ export class GodModeSession {
   }
 
   /** The driver did something for the user. Asked to open a chat, god mode steps aside. */
-  observed(op: string, ok: boolean): void {
+  observed(op: string, ok: boolean, chatId?: unknown): void {
     if (this.mode() === "off") return;
+    // The user asked and is being told right now: not once more afterwards.
+    if (ok && (op === "chat_summary" || op === "read_chat") && typeof chatId === "string") this.queued.delete(`${chatId}|outcome`);
     if (op === "open_chat" && ok && this.mode() === "stage") void this.show("bar").catch(error => this.ports.log(`[god mode] ${sentence(error, "bar")}\n`));
     else this.window();
   }

@@ -12,6 +12,8 @@ export type AnnouncementKind = "completed" | "failed" | "provider_stopped" | "ca
 export interface AnnouncementEvent {
   projectId: string; projectName: string; threadId: string; title: string;
   kind: AnnouncementKind; gateKind: string | null; endedAt: string | null; seenAt: number;
+  /** God mode sent this chat its newest request: the user is waiting to hear from god mode. */
+  driven: boolean;
 }
 
 /** A finished turn is news only when it carried out the user's own request; the user stopping
@@ -37,7 +39,7 @@ export class AnnouncementDetector {
       for (const thread of feed.threads) {
         const seen: Seen = { endedAt: thread.lastTurn?.endedAt ?? null, waiting: thread.pendingGates > 0 };
         const before = known?.get(thread.threadId);
-        const base = { projectId: feed.id, projectName: feed.name, threadId: thread.threadId, title: thread.title, seenAt: now };
+        const base = { projectId: feed.id, projectName: feed.name, threadId: thread.threadId, title: thread.title, seenAt: now, driven: thread.driven };
         if (before && seen.endedAt && seen.endedAt !== before.endedAt && announceable(thread)) {
           events.push({ ...base, kind: thread.lastTurn!.outcome as AnnouncementKind, gateKind: null, endedAt: seen.endedAt });
         }
@@ -61,6 +63,23 @@ export function stillTrue(event: AnnouncementEvent, feeds: ProjectFeed[]): boole
   const thread = feeds.find(feed => feed.id === event.projectId)?.threads?.find(item => item.threadId === event.threadId);
   if (!thread) return false;
   return event.kind === "card" ? thread.pendingGates > 0 : thread.lastTurn?.endedAt === event.endedAt;
+}
+
+export interface ChatStatus {
+  project: string; title: string; state: "working" | "waiting" | TurnOutcome; since?: string;
+}
+const CHATS_MAX = 8;
+/** How the chats god mode sent work to stand, newest first, for its voice: asked "is it done?" it
+ *  must not go by what it said earlier. */
+export function drivenChats(feeds: ProjectFeed[]): ChatStatus[] {
+  const chats = feeds.flatMap(feed => (feed.threads ?? []).filter(thread => thread.driven).map(thread => ({ feed, thread })));
+  chats.sort((left, right) => right.thread.updatedAt.localeCompare(left.thread.updatedAt));
+  return chats.slice(0, CHATS_MAX).flatMap(({ feed, thread }): ChatStatus[] => {
+    const named = { project: feed.name.slice(0, 200), title: thread.title.slice(0, 300) };
+    if (thread.pendingGates > 0) return [{ ...named, state: "waiting" }];
+    if (thread.turnActive) return [{ ...named, state: "working", ...(thread.turnStartedAt ? { since: thread.turnStartedAt } : {}) }];
+    return thread.lastTurn ? [{ ...named, state: thread.lastTurn.outcome, since: thread.lastTurn.endedAt }] : [];
+  });
 }
 
 /** A title as a name: one line, at most 60 characters, its own double quotes made single so
