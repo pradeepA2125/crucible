@@ -18,13 +18,18 @@ export type TranscriptItem =
 // Edit outcomes written before metadata.edit_outcome existed are only recognisable by text.
 const LEGACY_OUTCOME_PREFIXES = ["✓ Edit accepted:", "✗ Edit rejected:", "✗ Not applied:"];
 
+// A command, website, tool or search the user let through is part of the work it let through.
+// "✗" lines (rejected, refused, blocked) changed what happened, so they stay visible between groups.
+const APPROVAL = /^✓ (?:[^:]+ approved|Network access allowed|Allowed outside the sandbox): /;
+export function isApprovalText(text: string): boolean { return APPROVAL.test(text); }
+
 function toolEvents(msg: ChatMsg): ToolEventView[] {
   return (msg.metadata?.tool_events as ToolEventView[] | undefined) ?? [];
 }
 
 function isOutcome(msg: ChatMsg): boolean {
   if (msg.metadata?.breadcrumb !== true) return false;
-  return msg.metadata?.edit_outcome === true || LEGACY_OUTCOME_PREFIXES.some((p) => msg.content.startsWith(p));
+  return msg.metadata?.edit_outcome === true || isApprovalText(msg.content) || LEGACY_OUTCOME_PREFIXES.some((p) => msg.content.startsWith(p));
 }
 
 function isPillsOnly(msg: ChatMsg): boolean {

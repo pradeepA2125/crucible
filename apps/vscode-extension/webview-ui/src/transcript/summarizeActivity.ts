@@ -1,5 +1,5 @@
 import type { ToolEventView } from "../types";
-import type { ActivityStep } from "./groupTranscript";
+import { isApprovalText, type ActivityStep } from "./groupTranscript";
 
 interface Phrase { one: string; many: (count: number) => string }
 
@@ -107,7 +107,8 @@ export function summarizeActivity(steps: ActivityStep[]): string {
   const text = shown.join(", ");
   if (!text) return outcomeFallback(steps);
   const sentence = text.charAt(0).toUpperCase() + text.slice(1);
-  return failed ? `${sentence} · ${failed} failed` : sentence;
+  const approved = steps.filter((step) => step.type === "outcome" && isApprovalText(step.text)).length;
+  return [sentence, ...(failed ? [`${failed} failed`] : []), ...(approved ? [`${approved} approved`] : [])].join(" · ");
 }
 
 /** One activity line's words (spec §2): a verb, then a muted target. Present tense while

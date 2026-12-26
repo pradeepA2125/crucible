@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMsg } from "../types";
 import { groupTranscript } from "./groupTranscript";
+import { summarizeActivity } from "./summarizeActivity";
 
 const t = "2026-10-13T00:00:00Z";
 const user = (content: string): ChatMsg => ({ role: "user", content, type: "text", timestamp: t, metadata: {} });
@@ -24,6 +25,20 @@ describe("groupTranscript", () => {
     expect(items.map((i) => i.kind)).toEqual(["message", "activity", "changes"]);
     const group = items[1];
     expect(group.kind === "activity" && group.steps.map((s) => s.type)).toEqual(["tools", "edit", "outcome", "tools"]);
+  });
+
+  it("keeps approvals inside the group they let through", () => {
+    const items = groupTranscript([user("go"), crumb("✓ Command approved: ls"), pills("run_command"), crumb("✓ Network access allowed: a.example.com"),
+      crumb("✓ Web search approved: Exa.web_search"), pills("web_search"), crumb("✓ MCP tool approved: git.log"), crumb("✓ Allowed outside the sandbox: npm"), pills("run_command")]);
+    expect(items.map((i) => i.kind)).toEqual(["message", "activity"]);
+    expect(items[1].kind === "activity" && summarizeActivity(items[1].steps)).toBe("Ran 2 commands, searched the web once · 5 approved");
+  });
+
+  it("keeps what was refused, and other decisions, visible between groups", () => {
+    for (const text of ["✗ Command rejected: rm", "✗ Network access refused: a.example.com", "✗ Auto blocked: rm -rf / — deletes your system", "✓ Implement chosen", "❓ Which one? → b"]) {
+      const items = groupTranscript([user("go"), pills("run_command"), crumb(text), pills("run_command")]);
+      expect(items.map((i) => i.kind)).toEqual(["message", "activity", "message", "activity"]);
+    }
   });
 
   it("splits groups at progress notes and answers, and keeps them as messages", () => {

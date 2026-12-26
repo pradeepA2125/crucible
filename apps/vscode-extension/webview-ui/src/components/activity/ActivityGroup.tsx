@@ -13,13 +13,10 @@ function firstActionIcon(steps: ActivityStep[]): IconName {
   for (const step of steps) {
     if (step.type === "tools" && step.events.length) return toolIcon(step.events[0].tool);
     if (step.type === "edit" && step.entries.length) return "diff";
-    if (step.type === "outcome") {
-      if (step.text.startsWith("✗")) return "x";
-      if (step.text.startsWith("✓")) return "check";
-      return "bolt";
-    }
   }
-  return "list";
+  const outcome = steps.find((step) => step.type === "outcome");
+  if (outcome?.type !== "outcome") return "list";
+  return outcome.text.startsWith("✗") ? "x" : outcome.text.startsWith("✓") ? "check" : "bolt";
 }
 
 // A tool batch emits every member with the same step thought, so a run of events sharing
