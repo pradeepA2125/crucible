@@ -10,11 +10,14 @@ from agentd.approvals.auto_rules import (
     deny_reason,
     is_outward,
     is_safe,
+    is_unreadable,
+    may_send,
+    names_risky_tool,
     reaches_remote,
     rules_cover,
     writes_protected,
 )
-from agentd.approvals.command_parse import ASSIGNMENT, parse_command
+from agentd.approvals.command_parse import ASSIGNMENT, ParsedCommand, parse_command
 from agentd.approvals.types import (
     AutoDecision,
     CommandJudge,
@@ -22,6 +25,7 @@ from agentd.approvals.types import (
     PendingAction,
     PendingActionKind,
 )
+from agentd.chat.protected_paths import command_mentions_protected
 from agentd.domain.models import Escalation
 from agentd.tools.command_rules import CommandRuleStore
 from agentd.trust.config import is_injection_defense_enabled
@@ -93,6 +97,8 @@ class AutoGate:
             return AutoDecision("ask", PROTECTED_WRITE_REASON, None)
         if rules_cover(CommandRuleStore(self._workspace).load(), command, args, self._workspace):
             return AutoDecision("run", "", None)
+        if sandboxed and is_unreadable(parsed) and not names_risky_tool(parsed.line):
+            return AutoDecision("run", "", None)
         if _tainted(request) and (is_outward(parsed) or reaches_remote(parsed)):
             # The command line, or the request it sends, may have come from what was read.
             return AutoDecision("ask", TAINTED_REASON, None)
@@ -106,9 +112,12 @@ class AutoGate:
         return await self.judge.judge(request, action)
 
     async def decide_escalation(self, escalation: Escalation, command: str, args: list[str],
-                                request: JudgeRequest) -> AutoDecision:
+                                request: JudgeRequest,
+                                hosts_allowed: bool = False) -> AutoDecision:
         """Leaving the sandbox, or reaching hosts it blocks: the deny list still denies,
-        then the judge always decides (no judge → ask)."""
+        then the judge always decides (no judge → ask). With `hosts_allowed` the user already
+        allowed these hosts in this chat: a download from them runs, an upload is still looked
+        at."""
         parsed = parse_command(command, args, self._workspace)
         reason = deny_reason(parsed, workspace=self._workspace, home=self._home)
         if reason is not None:
@@ -117,6 +126,11 @@ class AutoGate:
         if (escalation.kind == "outside_sandbox"
                 and writes_protected(parsed, workspace=self._workspace, home=self._home)):
             return AutoDecision("ask", PROTECTED_WRITE_REASON, None)
+        if hosts_allowed and escalation.kind == "allow_hosts":
+            if command_mentions_protected(parsed.line, []):
+                return AutoDecision("ask", PROTECTED_WRITE_REASON, None)
+            if _only_downloads(parsed):
+                return AutoDecision("run", "", None)
         if _tainted(request):
             return AutoDecision("ask", TAINTED_REASON, None)
         if self.judge is None:
@@ -159,6 +173,11 @@ class AutoGate:
             return AutoDecision("ask", NO_JUDGE_REASON, None)
         summary = f"{server}.{tool}({json.dumps(args, sort_keys=True, default=str)})"
         return await self.judge.judge(request, PendingAction.build(kind, summary, ""))
+
+
+def _only_downloads(parsed: ParsedCommand) -> bool:
+    """Nothing on the line uploads, signs in, publishes or opens another kind of connection."""
+    return not may_send(parsed.line) and (is_unreadable(parsed) or not is_outward(parsed))
 
 
 def _tainted(request: JudgeRequest) -> bool:

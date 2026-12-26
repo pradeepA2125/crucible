@@ -7,6 +7,7 @@ covered by a rule, and counts as a protected write when it names a protected pat
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -89,10 +90,14 @@ _GIT_OUTWARD = frozenset({"push", "send-pack"})
 _ALWAYS_ASK_IN_HOME = (".crucible/*", ".claude/agents/*", ".claude/skills/*")
 
 
+_SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!", "{"})
+
+
 def _command_words(segment: tuple[str, ...]) -> tuple[str, ...]:
-    """Skip `sudo`-style prefixes so `sudo rm -rf /` is judged as `rm -rf /`."""
+    """Skip `sudo`-style prefixes so `sudo rm -rf /` is judged as `rm -rf /`, and the words of a
+    loop or condition, so `do ssh host` is judged as `ssh host`."""
     words = segment
-    while words and Path(words[0]).name in _PASSTHROUGH:
+    while words and (words[0] in _SHELL_KEYWORDS or Path(words[0]).name in _PASSTHROUGH):
         words = words[1:]
         while words and words[0].startswith("-"):
             words = words[1:]
@@ -496,6 +501,48 @@ def is_outward(parsed: ParsedCommand) -> bool:
         elif _publishes(words) or _runs_git_push(words):
             return True
     return False
+
+
+_URL_SCHEME = re.compile(r"https?://", re.IGNORECASE)
+_QUOTING = str.maketrans("", "", "\"'\\")
+_WORD = re.compile(r"[\w.+-]+")
+
+
+def is_unreadable(parsed: ParsedCommand) -> bool:
+    """Loops, `$(…)`, heredocs and other syntax the parser gives up on: no segments to check."""
+    return parsed.parse_failed or parsed.has_substitution
+
+
+def names_risky_tool(line: str) -> bool:
+    """An unreadable line that mentions, anywhere, a tool that sends data, publishes, opens a
+    connection or deletes folders. Those keep the strict path. A line that names none runs in the
+    sandbox: a loop can leave it no more than the `python -c` that runs there anyway."""
+    words = set(_WORD.findall(_URL_SCHEME.sub(" ", line.translate(_QUOTING))))
+    if words & (_HTTP_CLIENTS | _REMOTE_CLIENTS | {"gh", "glab", "eval"}):
+        return True
+    if "git" in words and (words & _GIT_REMOTE or any(w.startswith("alias.") for w in words)):
+        return True
+    if words & _PUBLISHING_TOOLS and words & _PUBLISHING_WORDS:
+        return True
+    return "rm" in words and any(
+        w == "--recursive" or (w.startswith("-") and not w.startswith("--") and "r" in w.lower())
+        for w in words)
+
+
+def may_send(line: str) -> bool:
+    """An unreadable line that could upload, sign in or publish. Its curl and wget calls are read
+    by their options wherever they stand; every other risky tool counts as sending."""
+    words = [w for w in re.split(r"[\s;|&()`]+", line.translate(_QUOTING)) if w]
+    names = {Path(w).name for w in words}
+    clients = {"curl", "wget"} & names
+    if not clients:
+        return names_risky_tool(line)
+    others = " ".join(w for w in words if Path(w).name not in clients)
+    if names_risky_tool(others) or _CONFIG_VARIABLES.intersection(
+            w.split("=", 1)[0] for w in words if "=" in w):
+        return True
+    return any(_sends_data(tuple(words[at:])) for at, w in enumerate(words)
+               if Path(w).name in clients)
 
 
 def is_safe(parsed: ParsedCommand, *, workspace: Path, cwd: str = "") -> bool:

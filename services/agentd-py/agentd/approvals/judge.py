@@ -25,6 +25,7 @@ from agentd.approvals.judge_context import JudgeContext
 from agentd.approvals.judge_policy import JUDGE_POLICY, JUDGE_SCHEMA, verdict_to_decision
 from agentd.approvals.judge_session import JudgeSessions, preferred_judge_model
 from agentd.approvals.types import AutoDecision, JudgeRequest, PendingAction
+from agentd.providers.claude_subscription import ClaudeReplyMismatch
 from agentd.providers.context_overflow import ContextWindowExceeded
 from agentd.providers.plan_access import ProviderAccessStopped
 from agentd.providers.reasoning_effort import EFFORT_OVERRIDE
@@ -277,10 +278,15 @@ class AutoJudge:
             {"on_usage": record_usage} if accepts_kwarg(generate, "on_usage") else {})
         for _ in range(MAX_CHECKS + 1):
             payload = session.payload(context, action, checks, _instruction(len(checks)))
-            response = await transport.generate_json(
-                model=model, schema_name="auto_judge", schema=JUDGE_SCHEMA,
-                system_instructions=JUDGE_POLICY, user_payload=payload, on_retry=_abort_retry,
-                **usage_kwargs)
+            try:
+                response = await transport.generate_json(
+                    model=model, schema_name="auto_judge", schema=JUDGE_SCHEMA,
+                    system_instructions=JUDGE_POLICY, user_payload=payload,
+                    on_retry=_abort_retry, **usage_kwargs)
+            except ClaudeReplyMismatch as exc:
+                # Haiku left out a verdict's empty "check" or added a field in 2 of 4 real
+                # judgments (2026-12-26). `_decision` checks everything a verdict needs.
+                response = exc.reply
             responses.append(response)
             if not isinstance(response, dict):
                 raise _MalformedVerdict("judge returned no object")

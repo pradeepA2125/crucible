@@ -767,6 +767,9 @@ class ChatController:
         self._voice_basis: dict[str, tuple[str, str]] = {}
         # God mode only: how the chats it sent work to stand, as the app last reported it.
         self._chats: list[ChatStatus] = []
+        # thread -> hosts the user let a command reach there. Auto doesn't ask for them again in
+        # that chat; "remember" keeps them for the workspace instead. Gone with the process.
+        self._chat_hosts: dict[str, set[str]] = {}
         self._clock: Callable[[], float] = time.monotonic
 
     def _conversation_transport(self) -> tuple[object, str] | None:
@@ -2368,7 +2371,8 @@ class ChatController:
         auto_reason: str | None = None
         if self._policy_for(thread_id, child) == ShellPolicy.AUTO:
             decision = await self._auto_gate.decide_escalation(
-                escalation, command, args, self._judge_request(thread_id, child))
+                escalation, command, args, self._judge_request(thread_id, child),
+                hosts_allowed=set(escalation.hosts) <= self._chat_hosts.get(thread_id, set()))
             if self._policy_for(thread_id, child) != ShellPolicy.AUTO:
                 return await self._escalation_approval_cb(
                     thread_id, channel_id, escalation, command, args, cwd, child=child)
@@ -2456,6 +2460,8 @@ class ChatController:
               and self._sandbox is not None):
             for host in escalation.hosts:
                 self._sandbox.store.add_host(host)
+        if decision.approve and escalation is not None and escalation.kind == "allow_hosts":
+            self._chat_hosts.setdefault(thread_id, set()).update(escalation.hosts)
         self._note_auto_ask(thread_id, auto_reason, decision.approve)
         self._gate_breadcrumb(thread_id, channel_id,
                               _decision_breadcrumb(command, escalation, decision.approve), child)

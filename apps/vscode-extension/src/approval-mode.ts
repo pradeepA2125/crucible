@@ -321,8 +321,21 @@ export class ApprovalCoordinator {
       await this.applySandbox(enabled, false);
     }
   }
-  /** Trust only enables an explicit future selection; it never promotes old policy. */
-  trustGranted(): Promise<void> { this.publish({});return this.connect(); }
+  /** A trust change puts the backend on Ask. The user's own last choice comes back, except Full
+   * access, which always has to be picked again. */
+  async trustGranted(): Promise<void> {
+    this.publish({});
+    await this.connect();
+    await this.enqueue(async () => {
+      const saved = this.deps.savedMode(), before = this.view.snapshot;
+      if (!this.deps.isTrusted() || (saved !== "auto" && saved !== "accept_edits") || this.view.tier !== "supported" ||
+        !this.view.confirmed || !before || this.endpointChanged()) return;
+      const mode = this.allowedMode(saved, before);
+      if (mode === this.view.mode) return;
+      this.adopt(await this.deps.client().setApprovalMode({ ...policyFor(mode), ...this.sandboxField(before), resolveWaiting: false,
+        expectedProcessId: before.processId, expectedVersion: before.version }));
+    });
+  }
   /** A user's own Full access choice in this workspace is its confirmation; no first-send dialog follows. */
   async acknowledgeUserSelection(): Promise<void> {
     if (this.view.mode !== "full_access") return;

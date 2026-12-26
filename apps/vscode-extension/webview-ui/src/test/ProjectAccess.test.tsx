@@ -3,7 +3,7 @@ import{ProjectAccess}from"../desktop/ProjectAccess";import{vscode}from"../vscode
 const post=(data:unknown)=>act(()=>window.dispatchEvent(new MessageEvent("message",{data})));
 it("offers an explicit trust action only to the current controlling project and keeps shared title separate",()=>{
  render(<ProjectAccess threadId="a" title="Backend title"/>);post({type:"desktop/access",state:"owner",workspace:"/project",processId:"p",pid:42,client:"Desktop",trusted:false,message:"Session controlled here"});fireEvent.click(screen.getByRole("button",{name:"Owner · Untrusted"}));
- expect(screen.getByRole("dialog",{name:"Project access"})).toBeInTheDocument();expect(screen.getByText(/does not select Full access/)).toBeInTheDocument();fireEvent.click(screen.getByRole("button",{name:"Trust this project session"}));expect(vscode.postMessage).toHaveBeenCalledWith({type:"desktop/trust",processId:"p",trusted:true});
+ expect(screen.getByRole("dialog",{name:"Project access"})).toBeInTheDocument();expect(screen.getByText(/except Full access, which you pick again/)).toBeInTheDocument();fireEvent.click(screen.getByRole("button",{name:"Trust this project session"}));expect(vscode.postMessage).toHaveBeenCalledWith({type:"desktop/trust",processId:"p",trusted:true});
  post({type:"desktop/accessError",message:"Wait for current project work"});expect(screen.getByRole("alert")).toHaveTextContent("Wait for current project work");
  fireEvent.change(screen.getByRole("textbox",{name:"Shared conversation title"}),{target:{value:"Shared title"}});fireEvent.click(screen.getByRole("button",{name:"Save shared title"}));expect(vscode.postMessage).toHaveBeenCalledWith({type:"desktop/renameShared",threadId:"a",title:"Shared title"});
 });

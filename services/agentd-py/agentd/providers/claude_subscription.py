@@ -111,6 +111,16 @@ def messages_from_items(items: list[dict]) -> list[dict]:
     return messages
 
 
+class ClaudeReplyMismatch(RuntimeError):
+    """The action does not match the schema. `reply` is what came, for a caller that can tell
+    whether it is usable all the same."""
+
+    def __init__(self, problem: str, reply: dict[str, Any]) -> None:
+        super().__init__(
+            f"Claude returned an action that does not match the requested schema: {problem}.")
+        self.reply = reply
+
+
 class ClaudeToolChoiceRefused(ClaudeRequestError):
     """The model does not accept a forced tool_choice (Sonnet 5.5, measured 2026-11-10)."""
 
@@ -274,9 +284,7 @@ class ClaudeSubscriptionTransport:
         if problem:
             # The text reaches the model as its correction, so it has to say what to fix:
             # Sonnet batched 12 calls against maxItems 8 four times on a generic message.
-            raise RuntimeError(
-                f"Claude returned an action that does not match the requested schema: {problem}."
-            )
+            raise ClaudeReplyMismatch(problem, result)
         if key:
             self.sessions.commit(key, items, sent)
         return result

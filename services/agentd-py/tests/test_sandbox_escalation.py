@@ -107,6 +107,25 @@ async def test_auto_judge_host_approval_not_remembered(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_host_the_user_allowed_is_not_asked_about_again_in_that_chat(tmp_path):
+    ctrl, store, tid = _setup(tmp_path, ShellPolicy.AUTO)
+    judge = _ScriptedJudge(AutoDecision("ask", "a new site", None))
+    ctrl._auto_gate = AutoGate(tmp_path, Path("/Users/u"), judge=judge)
+    task = asyncio.create_task(_esc(ctrl, tid, HOSTS, "python", ["a.py"]))
+    gate = await _gate(store, tid)
+    await ctrl.resolve_command(tid, CommandDecision(approve=True), gate.gate_id)
+    assert (await task).approved
+    assert (await _esc(ctrl, tid, HOSTS, "python", ["b.py"])).approved
+    assert len(judge.actions) == 1 and ctrl._sandbox.store.hosts() == []
+    # Another chat asks for itself.
+    other = store.create_thread(str(tmp_path), title="other").thread_id
+    task = asyncio.create_task(_esc(ctrl, other, HOSTS, "python", ["b.py"]))
+    gate = await _gate(store, other)
+    await ctrl.resolve_command(other, CommandDecision(approve=False), gate.gate_id)
+    assert not (await task).approved
+
+
+@pytest.mark.asyncio
 async def test_auto_escalation_deny_list_still_denies(tmp_path):
     ctrl, store, tid = _setup(tmp_path, ShellPolicy.AUTO)
     judge = _ScriptedJudge(AutoDecision("run", "ok", "Auto: ok"))

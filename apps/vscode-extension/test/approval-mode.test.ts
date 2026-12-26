@@ -239,6 +239,29 @@ describe("workspace trust", () => {
     expect(t.c.current()).toMatchObject({ mode: "ask", trusted: true });
     expect(t.acknowledged()).toBe(false);
   });
+  it.each([["auto", "auto"], ["accept_edits", "accept_edits"], ["ask", "ask"], ["full_access", "ask"]] as const)(
+    "trust put the backend on Ask: a last choice of %s gives %s", async (saved, mode) => {
+      const t = setup({ saved, trusted: false, policies: ["ask", "allow_all", "auto"] }); await t.c.connect();
+      t.trust(); t.setState(state({ owned: true, version: 9, shellPolicies: ["ask", "allow_all", "auto"] }));
+      t.saveMode.mockClear();
+      await t.c.trustGranted();
+      expect(t.c.current().mode).toBe(mode);
+      expect(t.setApprovalMode.mock.calls.every(([request]) => !request.resolveWaiting)).toBe(true);
+      expect(t.saveMode.mock.calls.every(([kept]) => kept === mode)).toBe(true);
+    });
+  it("a backend without Auto gets Accept edits after trust, and Auto stays the saved choice", async () => {
+    const t = setup({ saved: "auto", trusted: false }); await t.c.connect();
+    t.trust(); t.setState(state({ owned: true, version: 9 }));
+    await t.c.trustGranted();
+    expect(t.c.current().mode).toBe("accept_edits");
+    expect(t.saveMode).not.toHaveBeenCalledWith("accept_edits");
+  });
+  it("revoking trust restores nothing", async () => {
+    const t = setup({ saved: "auto", trusted: false, policies: ["ask", "auto"] }); await t.c.connect();
+    t.setState(state({ owned: true, version: 9, shellPolicies: ["ask", "auto"] }));
+    await t.c.trustGranted();
+    expect(t.c.current().mode).toBe("ask");
+  });
 });
 
 describe("first send under Full access", () => {
