@@ -1,4 +1,4 @@
-import{afterEach,expect,it,vi}from'vitest';import{mkdtemp,mkdir,writeFile,readFile,chmod,rm,rename,realpath,symlink,lstat}from'node:fs/promises';import{join}from'node:path';import{tmpdir}from'node:os';import{spawn,execFile}from'node:child_process';import{promisify}from'node:util';import{prepareInstall,performSwap,waitForParentExit,treeDigest}from'../src/update-install.js';
+import{afterEach,expect,it,vi}from'vitest';import{mkdtemp,mkdir,writeFile,readFile,chmod,rm,rename,realpath,symlink,lstat,readdir,utimes}from'node:fs/promises';import{join}from'node:path';import{tmpdir}from'node:os';import{spawn,execFile}from'node:child_process';import{promisify}from'node:util';import{clearOlderBackups,prepareInstall,performSwap,waitForParentExit,treeDigest}from'../src/update-install.js';
 const dirs:string[]=[];afterEach(async()=>{await Promise.all(dirs.splice(0).map(d=>rm(d,{recursive:true,force:true})));});
 async function app(root:string,version:string){const p=join(root,'Crucible Preview.app');await mkdir(join(p,'Contents/MacOS'),{recursive:true});await mkdir(join(p,'Contents/Resources/app'),{recursive:true});await writeFile(join(p,'Contents/Info.plist'),`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>io.crucible.desktop.preview</string><key>CFBundleShortVersionString</key><string>${version}</string><key>CFBundleExecutable</key><string>Crucible Preview</string></dict></plist>`);await writeFile(join(p,'Contents/MacOS/Crucible Preview'),await readFile('/usr/bin/true'));await chmod(join(p,'Contents/MacOS/Crucible Preview'),0o755);await writeFile(join(p,'Contents/Resources/app/package.json'),JSON.stringify({main:'dist/main.cjs',version}));await promisify(execFile)('/usr/bin/codesign',['--force','--sign','-','--timestamp=none',p]);return p;}
 async function fixture(){const p=await realpath(await mkdtemp(join(tmpdir(),'cp13u-swap-')));dirs.push(p);const current=await app(join(p,'install'),'0.1.0'),candidate=await app(join(p,'download'),'0.2.0'),profile=join(p,'profile');await mkdir(join(profile,'updates'),{recursive:true});await writeFile(join(profile,'preferences.json'),'KEEP SETTINGS');return{p,current,candidate,profile};}
@@ -11,3 +11,29 @@ it('rolls back an actual first rename when the second rename fails without touch
 it('waits for an actual parent fixture to exit and refuses replacement while a live parent remains',async()=>{const child=spawn(process.execPath,['-e','setTimeout(()=>{}, 300)'],{stdio:'ignore'});let exited=false;child.once('exit',()=>{exited=true;});try{await waitForParentExit(child.pid!,Date.now()+5000);expect(exited).toBe(true);await expect(waitForParentExit(process.pid,Date.now()+10)).rejects.toThrow(/still running/);}finally{if(child.exitCode===null)child.kill('SIGKILL');}});
 
 it('unambiguously binds the original adversarial two-tree pair and file/directory/link kinds',async()=>{const p=await mkdtemp(join(tmpdir(),'cp13u-framing-'));dirs.push(p);const left=join(p,'left'),right=join(p,'right');await mkdir(left);await mkdir(right);await writeFile(join(left,'a'),JSON.stringify(['b',0o644])+'PAYLOAD',{mode:0o644});await writeFile(join(right,'a'),'',{mode:0o644});await writeFile(join(right,'b'),'PAYLOAD',{mode:0o644});expect(await treeDigest(left)).not.toBe(await treeDigest(right));expect(await treeDigest(left)).toBe(await treeDigest(left));const emptyFile=join(p,'file'),emptyDir=join(p,'dir');await mkdir(emptyFile);await mkdir(emptyDir);await writeFile(join(emptyFile,'a'),'');await chmod(join(emptyFile,'a'),0o755);await mkdir(join(emptyDir,'a'),{mode:0o755});expect(await treeDigest(emptyFile)).not.toBe(await treeDigest(emptyDir));if(process.platform!=='win32'){const linked=join(p,'link'),data=join(p,'data');await mkdir(linked);await mkdir(data);await symlink('target',join(linked,'a'));await writeFile(join(data,'a'),'link:target');await chmod(join(data,'a'),(await lstat(join(linked,'a'))).mode&0o777);expect(await treeDigest(linked)).not.toBe(await treeDigest(data));}});
+
+it('any number of updates in a row install, and only the newest previous app is kept',async()=>{if(process.platform!=='darwin')return;
+ const f=await fixture(),installed=join(f.p,'install');
+ for(const version of ['0.2.0','0.3.0','0.4.0','0.5.0']){
+  const candidate=version==='0.2.0'?f.candidate:await app(join(f.p,`download-${version}`),version);
+  const plan=await prepareInstall(f.current,candidate,f.profile,process.pid);
+  await writeFile(join(plan.work,'request.json'),JSON.stringify(plan));
+  await performSwap(plan,async()=>{});
+ }
+ expect(await readFile(join(f.current,'Contents/Resources/app/package.json'),'utf8')).toContain('0.5.0');
+ // The one made by the last update, and the one it found.
+ const kept=(await readdir(installed)).filter(name=>name.startsWith('.crucible-update-'));
+ expect((await Promise.all(kept.map(async name=>JSON.parse(await readFile(join(installed,name,'previous','Crucible Preview.app','Contents/Resources/app/package.json'),'utf8')).version))).sort()).toEqual(['0.3.0','0.4.0']);
+});
+it('clears only backups this app and profile made',async()=>{if(process.platform!=='darwin')return;
+ const f=await fixture(),parent=join(f.p,'install');
+ const plan=await prepareInstall(f.current,f.candidate,f.profile,process.pid);
+ const folder=async(name:string,patch:Record<string,unknown>,at:number)=>{const work=join(parent,`.crucible-update-${name}`),backup=join(work,'previous','Crucible Preview.app');
+  await mkdir(backup,{recursive:true});await writeFile(join(work,'request.json'),JSON.stringify({...plan,work,backup,...patch}));await utimes(join(work,'request.json'),at,at);return work;};
+ const older=await folder('aaaaaa',{},1000),newest=await folder('bbbbbb',{},2000),elsewhere=await folder('cccccc',{profile:'/other'},500),moved=await folder('dddddd',{work:join(parent,'.crucible-update-zzzzzz')},500);
+ const unknown=join(parent,'.crucible-update-eeeeee');await mkdir(unknown);const link=join(parent,'.crucible-update-ffffff');await symlink(older,link);
+ await clearOlderBackups(parent,f.current,f.profile);
+ const left=await readdir(parent);
+ expect(left).not.toContain('.crucible-update-aaaaaa');
+ for(const path of [newest,elsewhere,moved,unknown,link,f.current])expect(left).toContain(path.slice(parent.length+1));
+});

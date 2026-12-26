@@ -28,10 +28,32 @@ const fingerprint=(s:Awaited<ReturnType<typeof stat>>)=>({dev:s.dev,ino:s.ino});
 export const installPlan=z.object({version:z.literal(1),parentPid:z.number().int().positive(),current:z.string(),candidate:z.string(),backup:z.string(),work:z.string(),result:z.string(),profile:z.string(),old:z.object({bundleId:z.string(),version:z.string()}),next:z.object({bundleId:z.string(),version:z.string()}),currentIdentity:z.object({dev:z.number(),ino:z.number()}),candidateDigest:z.string().regex(/^[a-f0-9]{64}$/),currentDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 export type InstallPlan=z.infer<typeof installPlan>;
 export async function waitForParentExit(pid:number,deadline:number){while(true){let alive=true;try{process.kill(pid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')alive=false;else throw e;}if(!alive)return;if(Date.now()>=deadline)throw Error('Original application is still running. Update was not installed.');await new Promise(r=>setTimeout(r,200));}}
+/** Every update leaves the app it replaced beside the new one. Only the newest is of use, to go
+ * back to; without clearing the rest, each update would add half a gigabyte. A folder counts only
+ * when its own record says that this app and this profile made it. */
+export async function clearOlderBackups(parent:string,current:string,profile:string):Promise<void>{
+ const ours:{work:string;at:number;hasApp:boolean}[]=[];
+ for(const name of await readdir(parent)){
+  if(!/^\.crucible-update-[a-zA-Z0-9]{6}$/.test(name))continue;
+  const work=join(parent,name),request=join(work,'request.json');
+  try{
+   if(!(await lstat(work)).isDirectory())continue;
+   const record=installPlan.parse(JSON.parse(await readFile(request,'utf8')));
+   if(record.work!==work||record.current!==current||record.profile!==profile)continue;
+   ours.push({work,at:(await stat(request)).mtimeMs,hasApp:await lstat(record.backup).then(entry=>entry.isDirectory(),()=>false)});
+  }catch{/* not a record of ours: left alone */}
+ }
+ const newest=ours.filter(each=>each.hasApp).sort((left,right)=>right.at-left.at)[0];
+ for(const each of ours){
+  if(each===newest)continue;
+  // A backup that can't be removed costs space, never the update.
+  await rm(each.work,{recursive:true,force:true}).catch(error=>console.error('[updates] an older backup could not be removed:',error));
+ }
+}
 export async function prepareInstall(current:string,candidate:string,profile:string,parentPid:number):Promise<InstallPlan>{
  const old=await bundleIdentity(current),next=await bundleIdentity(candidate);await verifyApplicationSeal(candidate);if(old.bundleId!==next.bundleId||!newer(next.version,old.version))throw Error('Updates must keep the same application identity.');
  const parent=dirname(current);if(await realpath(parent)!==parent)throw Error('Symbolic installation folders are unsupported.');await access(parent,constants.W_OK);
- let retained=0;for(const name of await readdir(parent)){if(!/^\.crucible-update-[a-zA-Z0-9]{6}$/.test(name))continue;try{const record=installPlan.parse(JSON.parse(await readFile(join(parent,name,'request.json'),'utf8')));if(record.current===current&&record.profile===profile)retained++;}catch{}}if(retained>=2)throw Error('Two earlier update backups are retained. Clear older app backups or install the downloaded app manually.');
+ await clearOlderBackups(parent,current,profile);
  const work=await mkdtemp(join(parent,'.crucible-update-'));const staged=join(work,basename(current));try{await cp(candidate,staged,{recursive:true,verbatimSymlinks:true,errorOnExist:true,force:false});
  await bundleIdentity(staged);await verifyApplicationSeal(staged);await quarantineDownload(staged);return installPlan.parse({version:1,parentPid,current,candidate:staged,backup:join(work,'previous',basename(current)),work,result:join(profile,'updates','last-install.json'),profile,old,next,currentIdentity:fingerprint(await stat(current)),candidateDigest:await treeDigest(staged),currentDigest:await treeDigest(current)});
  }catch(e){await rm(work,{recursive:true,force:true});throw e;}
