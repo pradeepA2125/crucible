@@ -865,14 +865,16 @@ else {
       !!window && (contents === window.webContents || !!godModeView?.owns(contents.id)) && !!voice?.canUseMicrophone &&
       voiceOwner.owner()?.contentsId === contents.id);
     const savedWindow=restoredWindow(meta.get("desktop.window"),screen.getAllDisplays().map(d=>d.workArea));
-    window = new BrowserWindow({ ...savedWindow.bounds, minWidth: Math.min(720,savedWindow.bounds.width), minHeight: Math.min(560,savedWindow.bounds.height), title: "Crucible", backgroundColor: "#181818",
+    // A Mac window shows the app bundle's icon; Windows and Linux windows carry their own.
+    const windowIcon=process.platform==="darwin"?{}:{icon:join(__dirname,"resources/icon.png")};
+    window = new BrowserWindow({ ...windowIcon, ...savedWindow.bounds, minWidth: Math.min(720,savedWindow.bounds.width), minHeight: Math.min(560,savedWindow.bounds.height), title: "Crucible", backgroundColor: "#181818",
       webPreferences: { ...WINDOW_SECURITY, preload: join(__dirname, "preload.cjs"), session: dedicated, devTools: !app.isPackaged },
     });
     if(savedWindow.maximized)window.maximize();
     windowMemory=rememberWindow(window,state=>meta.update("desktop.window",state),()=>diagnose("window-state-error"));
-    inspectors = new Inspectors((kind, threadId) => new BrowserWindow({ parent: window!, width: 1080, height: 760, minWidth: 620, minHeight: 460, title: `${kind === "memory" ? "Crucible Memory Inspector" : "AXON · Dependency Space"} · ${threadId}`, backgroundColor: "#181818",
+    inspectors = new Inspectors((kind, threadId) => new BrowserWindow({ ...windowIcon, parent: window!, width: 1080, height: 760, minWidth: 620, minHeight: 460, title: `${kind === "memory" ? "Crucible Memory Inspector" : "AXON · Dependency Space"} · ${threadId}`, backgroundColor: "#181818",
       webPreferences: { ...WINDOW_SECURITY, preload: join(__dirname, "preload.cjs"), session: dedicated, devTools: !app.isPackaged } }), themeMessage);
-    lifecycleWindow=new LifecycleWindow(()=>new BrowserWindow({parent:window!,modal:true,width:740,height:560,minWidth:440,minHeight:420,show:false,title:"Quit Crucible",backgroundColor:nativeTheme.shouldUseDarkColors?"#181818":"#ffffff",
+    lifecycleWindow=new LifecycleWindow(()=>new BrowserWindow({...windowIcon,parent:window!,modal:true,width:740,height:560,minWidth:440,minHeight:420,show:false,title:"Quit Crucible",backgroundColor:nativeTheme.shouldUseDarkColors?"#181818":"#ffffff",
       webPreferences:{...WINDOW_SECURITY,preload:join(__dirname,"preload.cjs"),session:dedicated,devTools:!app.isPackaged}}),themeMessage,quitChoice);
     app.on("activate",restoreMainWindow);
     finder = new NativeFind(window.webContents,()=>context.viewId,post);

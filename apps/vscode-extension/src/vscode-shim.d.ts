@@ -100,6 +100,7 @@ declare module "vscode" {
   export interface WebviewPanel {
     readonly webview: Webview;
     title: string;
+    iconPath?: Uri;
     reveal(viewColumn?: ViewColumn, preserveFocus?: boolean): void;
     onDidDispose(listener: () => unknown): Disposable;
     dispose(): void;

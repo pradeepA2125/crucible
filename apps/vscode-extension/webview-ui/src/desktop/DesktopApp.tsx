@@ -11,6 +11,7 @@ import { vscode } from "../vscodeApi";
 import { FullAccessFirstSendDialog } from "../components/FullAccessFirstSendDialog";
 import { ChatAdmissionStatus, ThreadView, type ThreadWorkspace } from "../components/ThreadView";
 import { Icon } from "../components/Icon";
+import { CrucibleLogo } from "../components/shared/CrucibleLogo";
 import type { ThreadSummary } from "../types";
 import { ReviewDraft, type RegisterReviewDraft, type ReviewDraftSink } from "../drafts/reviewDraft";
 import type { DraftPort } from "../drafts/types";
@@ -210,7 +211,7 @@ export default function DesktopApp({ draftStore, layoutStore, fileStore, changes
     <FullAccessFirstSendDialog />
     {paletteOpen && <CommandPalette items={paletteItems} files={fileStore} openFile={openFile} close={() => setPaletteOpen(false)} /> }
     {sidebar && <aside className={`desktop-sidebar${godMode?.mode === "stage" ? " is-dimmed" : ""}`} aria-label="Conversations">
-      <div className="desktop-brand"><span className="desktop-mark"><Icon name="spark" size={15} /></span><strong>Crucible</strong><span className="desktop-label">Desktop</span></div>
+      <div className="desktop-brand"><CrucibleLogo size={28} /><strong>Crucible</strong><span className="desktop-label">Desktop</span></div>
       <button type="button" className="desktop-new" disabled={locked} onClick={newConversation}><Icon name="plus" size={15} />New conversation</button>
       <button type="button" className="desktop-palette-trigger" onClick={() => setPaletteOpen(true)}><Icon name="search" size={13}/><span>Search everything</span><kbd>⌘/Ctrl K</kbd></button>
       <label className="desktop-search"><Icon name="search" size={13} /><input aria-label="Search conversations" placeholder="Search conversations" value={query} onChange={event => setQuery(event.target.value)} /></label>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import markUrl from "../assets/crucible-mark.svg";
 import { motion } from "framer-motion";
 import { GITHUB_URL } from "../content";
 import { GitHubIcon } from "./ui";
@@ -11,29 +12,7 @@ const LINKS = [
 ];
 
 export function LogoGlyph({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 32 32" className={className} aria-hidden>
-      <rect
-        x="10.5"
-        y="10.5"
-        width="15"
-        height="15"
-        rx="3.5"
-        fill="var(--color-accent)"
-        opacity="0.32"
-      />
-      <rect
-        x="5.5"
-        y="5.5"
-        width="15"
-        height="15"
-        rx="3.5"
-        fill="none"
-        stroke="var(--color-accent-ink)"
-        strokeWidth="2.4"
-      />
-    </svg>
-  );
+  return <img src={markUrl} className={className} alt="" />;
 }
 
 export default function Nav({ onOpenPalette }: { onOpenPalette: () => void }) {

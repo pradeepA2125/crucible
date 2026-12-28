@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Icon } from "./Icon";
+import { CrucibleLogo } from "./shared/CrucibleLogo";
 import type { ThreadSummary } from "../types";
 
 interface Props {
@@ -91,20 +92,7 @@ export function HistoryView({ threads, activeThreadId, navLocked, onSelect, onNe
         className="flex items-center gap-2 px-3 py-2.5 flex-shrink-0"
         style={{ borderBottom: "1px solid var(--color-border)" }}
       >
-        {/* Logo tile */}
-        <span
-          className="flex items-center justify-center rounded-md flex-shrink-0"
-          style={{
-            width: 22,
-            height: 22,
-            background:
-              "linear-gradient(180deg, var(--color-accent-deep), var(--color-accent-hot))",
-            boxShadow: "0 0 10px var(--accent-glow)",
-            color: "#fff",
-          }}
-        >
-          <Icon name="spark" size={12} />
-        </span>
+        <CrucibleLogo size={22} />
 
         {/* Title */}
         <span

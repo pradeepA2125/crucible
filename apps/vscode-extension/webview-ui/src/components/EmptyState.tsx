@@ -1,4 +1,5 @@
 import { Icon } from "./Icon";
+import { CrucibleLogo } from "./shared/CrucibleLogo";
 import type { IconName } from "./Icon";
 
 interface Props {
@@ -26,21 +27,9 @@ const CHIPS: Chip[] = [
 export function EmptyState({ onPick }: Props) {
   return (
     <div className="flex flex-col items-center justify-center gap-3.5 px-6 text-center flex-1">
-      {/* Animated spark tile */}
-      <div
-        className="flex items-center justify-center rounded-[13px]"
-        style={{
-          width: 44,
-          height: 44,
-          background:
-            "linear-gradient(180deg, var(--color-accent-deep), var(--color-accent-hot))",
-          border: "1px solid var(--accent-brd)",
-          color: "var(--color-accent-ink)",
-          animation: "breathe 3.2s ease-in-out infinite",
-        }}
-      >
-        <Icon name="spark" size={20} />
-      </div>
+      <span style={{ animation: "breathe 3.2s ease-in-out infinite" }}>
+        <CrucibleLogo size={44} />
+      </span>
 
       {/* Headline */}
       <h2

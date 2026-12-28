@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/media/shadow-mark.png" alt="" width="120">
+<img src="docs/media/crucible.svg" alt="" width="120">
 
 # Crucible
 

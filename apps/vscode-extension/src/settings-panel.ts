@@ -50,6 +50,7 @@ export class SettingsPanel {
         localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "webview-ui", "dist")],
       }
     );
+    this.panel.iconPath = vscode.Uri.joinPath(this.extensionUri, "resources", "icon.png");
     this.panel.webview.html = this.buildHtml();
     this.themeSubscription?.();
     this.themeSubscription = themeHub.subscribe((message) => {

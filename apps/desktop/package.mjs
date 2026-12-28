@@ -79,9 +79,7 @@ try{
   await rename(join(app,"Contents/MacOS/Electron"),join(app,"Contents/MacOS",name));
   await exec("/usr/bin/plutil",["-replace","CFBundleExecutable","-string",name,plists[0]]);
   for(const suffix of [" Helper"," Helper (GPU)"," Helper (Renderer)"," Helper (Plugin)"]){const original=`Electron${suffix}`,branded=`${name}${suffix}`,directory=join(app,"Contents/Frameworks",`${original}.app`);await rename(join(directory,"Contents/MacOS",original),join(directory,"Contents/MacOS",branded));const plist=join(directory,"Contents/Info.plist");for(const key of ["CFBundleExecutable","CFBundleName","CFBundleDisplayName"])await exec("/usr/bin/plutil",["-replace",key,"-string",branded,plist]);await rename(directory,join(app,"Contents/Frameworks",`${branded}.app`));}
-  const iconset=join(output,"crucible.iconset");await mkdir(iconset);
-  for(const n of [16,32,128,256,512])for(const scale of [1,2])await exec("/usr/bin/sips",["-z",String(n*scale),String(n*scale),join(root,"../vscode-extension/resources/icon.png"),"--out",join(iconset,`icon_${n}x${n}${scale===2?"@2x":""}.png`)]);
-  await exec("/usr/bin/iconutil",["-c","icns",iconset,"-o",join(resources,"crucible.icns")]);await rm(iconset,{recursive:true});
+  await cp(join(root,"resources/crucible.icns"),join(resources,"crucible.icns"));
   await exec("/usr/bin/plutil",["-replace","CFBundleIconFile","-string","crucible.icns",plists[0]]);
   for(const key of ["CFBundleVersion","CFBundleShortVersionString"])await exec("/usr/bin/plutil",["-replace",key,"-string",pkg.version,plists[0]]);
  }else if(process.platform==="win32"){

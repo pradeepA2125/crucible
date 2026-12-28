@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CardShell } from "../components/shared/CardShell";
 import { BtnGhost, BtnPrimary } from "../components/shared/buttons";
 import { Icon } from "../components/Icon";
+import { CrucibleLogo } from "../components/shared/CrucibleLogo";
 import { FIELD } from "../settings/ui";
 import { ContinueWithClaudeButton } from "../components/shared/ClaudeBrand";
 import { ClaudePlanPanel } from "../settings/sections/ClaudePlanPanel";
@@ -257,15 +258,8 @@ export default function SetupApp() {
       {step === "welcome" && (
         <div className="anim-section flex flex-col gap-4">
           <div className="flex items-center gap-3">
-            <span
-              className="flex h-11 w-11 items-center justify-center rounded-[12px]"
-              style={{
-                background: "linear-gradient(180deg, var(--color-accent-deep), var(--color-accent-hot))",
-                color: "var(--on-accent)",
-                animation: "breathe 2.4s ease-in-out infinite",
-              }}
-            >
-              <Icon name="spark" size={20} />
+            <span style={{ animation: "breathe 2.4s ease-in-out infinite" }}>
+              <CrucibleLogo size={44} />
             </span>
             <div>
               <h1 className="text-base font-semibold text-text">Crucible Setup</h1>

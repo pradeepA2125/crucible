@@ -5,6 +5,7 @@ import { focusRefreshPaths } from "../desktop/useProjectFiles";
 import type { DirectoryState } from "../desktop/useProjectFiles";
 import type { WorkspacePort } from "../desktop/workspaceClient";
 import type { BrowserDirectory } from "../../../../desktop/src/workspace-browser";
+import crucibleIcon from "../assets/crucible-icon.svg";
 vi.mock("../vscodeApi", () => ({ vscode: { postMessage: vi.fn() } }));
 const host = (data: unknown) => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
 function ready(id = "a") {
@@ -78,7 +79,7 @@ it("reuses Markdown safely, opens relative file tabs and exposes native file act
   vi.mocked(port.preview).mockImplementation(async path => ({ path, size: 100, kind: "text", truncated: false, text: path === "README.md" ? "# Project guide\n\n[Source](sample.ts)\n\n![remote](https://example.com/image.png)\n\n<script>unsafe()</script>" : "current source" }));
   port.action = vi.fn(async () => ({ message: "Native action completed" }));
   render(<DesktopApp fileStore={port} />); ready(); openFilesWorkspace(); fireEvent.click(await screen.findByRole("button", { name: "README.md" }));
-  expect(await screen.findByRole("heading", { name: "Project guide" })).toBeInTheDocument(); expect(document.querySelector("script")).toBeNull(); expect(document.querySelector("img")).toBeNull();
+  expect(await screen.findByRole("heading", { name: "Project guide" })).toBeInTheDocument(); expect(document.querySelector("script")).toBeNull(); expect([...document.querySelectorAll("img")].filter(image => image.getAttribute("src") !== crucibleIcon)).toEqual([]);
   fireEvent.click(screen.getByRole("button", { name: "View source" })); expect(screen.getByLabelText("Read-only source README.md")).toHaveTextContent("<script>unsafe()</script>");
   fireEvent.click(screen.getByRole("button", { name: "Preview" })); fireEvent.click(screen.getByRole("link", { name: "Source" }));
   expect(await screen.findByLabelText("Read-only source sample.ts")).toHaveTextContent("current source");
